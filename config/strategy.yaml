@@ -1,0 +1,239 @@
+# ==============================================================================
+# A股科技主线龙头选股系统 — 策略与运行配置
+# 聚焦题材：AI人工智能 / 国产替代(半导体+信创) / 华为生态 / 泛科技前沿
+# 适用场景：午盘收盘(11:30) 寻找下午实操买点 | 全天收盘(15:00) 复盘次日计划
+# ==============================================================================
+
+app:
+  name: "A-Share Tech Leader Hunter"
+  timezone: "Asia/Shanghai"
+  db_path: "data/ashare_hunter.db"
+  reports_dir: "reports"
+  f10_cache_ttl_days: 7
+  max_workers: 20
+  request_timeout_sec: 10
+
+# 板块交易权限与基础池过滤（可根据你的证券账户权限灵活开关）
+universe:
+  allow_main_board: true     # 沪深主板 (60 / 00, 10% 涨跌幅)
+  allow_chinext: true        # 创业板 (300 / 301, 20% 涨跌幅)
+  allow_star_market: true    # 科创板 (688, 20% 涨跌幅)
+  allow_bse: false           # 北交所 (8 / 4 / 92, 30% 涨跌幅，默认关闭)
+  exclude_st: true           # 强制剔除 ST / *ST / 退市风险股
+  exclude_new_stock_days: 20 # 剔除上市不满20个交易日的无涨跌幅次新股
+  min_float_mv_yi: 20.0      # 最小流通市值（亿元），过小易操纵
+  max_float_mv_yi: 3000.0    # 最大流通市值（亿元），超大盘蓝筹弹性偏弱
+  min_price: 3.0             # 剔除低价仙股风险（元）
+
+# 四大核心科技主线定义（支持动态匹配东财F10概念板块与新浪板块）
+themes:
+  - id: "ai"
+    name: "AI人工智能"
+    priority: 1.0
+    description: "算力基建、大模型、AI应用/Agent、光模块CPO、液冷与端侧AI"
+    core_keywords:
+      - "人工智能"
+      - "AI智能体"
+      - "AI算力"
+      - "算力概念"
+      - "算力租赁"
+      - "DeepSeek"
+      - "AIGC"
+      - "ChatGPT"
+      - "大模型"
+      - "多模态AI"
+      - "Sora"
+      - "AI语料"
+      - "AI手机"
+      - "AI PC"
+      - "AI眼镜"
+      - "AI芯片"
+      - "AI应用"
+      - "AI医药"
+      - "CPO"
+      - "共封装光学"
+      - "光模块"
+      - "液冷"
+      - "服务器"
+      - "智谱AI"
+      - "豆包"
+      - "Kimi"
+      - "数据中心"
+      - "东数西算"
+      - "边缘计算"
+    secondary_keywords:
+      - "大数据"
+      - "云计算"
+      - "数据要素"
+      - "机器学习"
+      - "机器视觉"
+      - "语音技术"
+      - "数字人"
+      - "软件开发"
+
+  - id: "domestic_sub"
+    name: "国产替代"
+    priority: 1.0
+    description: "半导体设备材料、光刻机、先进封装、存储芯片、信创与自主可控"
+    core_keywords:
+      - "半导体"
+      - "芯片概念"
+      - "国产芯片"
+      - "第三代半导体"
+      - "存储芯片"
+      - "MCU芯片"
+      - "汽车芯片"
+      - "光刻机"
+      - "光刻胶"
+      - "先进封装"
+      - "Chiplet"
+      - "中芯概念"
+      - "国家大基金"
+      - "EDA"
+      - "信创"
+      - "国产软件"
+      - "国产操作系统"
+      - "操作系统"
+      - "数据库"
+      - "自主可控"
+      - "工业母机"
+      - "工业软件"
+      - "量子科技"
+      - "RISC-V"
+    secondary_keywords:
+      - "集成电路"
+      - "电子化学品"
+      - "PCB"
+      - "覆铜板"
+      - "网络安全"
+      - "数据安全"
+      - "仪器仪表"
+
+  - id: "huawei"
+    name: "华为生态"
+    priority: 1.0
+    description: "华为鸿蒙、昇腾算力、海思芯片、鲲鹏、星闪与华为智驾产业链"
+    core_keywords:
+      - "华为概念"
+      - "华为昇腾"
+      - "昇腾"
+      - "华为鸿蒙"
+      - "鸿蒙概念"
+      - "开源鸿蒙"
+      - "华为海思"
+      - "海思"
+      - "华为鲲鹏"
+      - "鲲鹏"
+      - "华为欧拉"
+      - "华为汽车"
+      - "华为智驾"
+      - "星闪"
+      - "华为盘古"
+      - "盘古"
+      - "鸿蒙智行"
+      - "华为超充"
+      - "华为数字能源"
+    secondary_keywords:
+      - "消费电子"
+      - "折叠屏"
+      - "卫星导航"
+      - "5.5G"
+      - "无人驾驶"
+      - "车联网"
+
+  - id: "frontier_tech"
+    name: "泛科技前沿"
+    priority: 0.85
+    description: "人形机器人、具身智能、低空经济、商业航天、脑机接口等高弹性延伸科技"
+    core_keywords:
+      - "人形机器人"
+      - "机器人概念"
+      - "减速器"
+      - "具身智能"
+      - "低空经济"
+      - "飞行汽车"
+      - "eVTOL"
+      - "商业航天"
+      - "卫星互联网"
+      - "脑机接口"
+      - "固态电池"
+      - "无人驾驶"
+      - "智驾"
+      - "可控核聚变"
+      - "6G"
+    secondary_keywords:
+      - "传感器"
+      - "无人机"
+      - "军工信息化"
+      - "消费电子概念"
+
+# 午盘 vs 收盘 差异化扫描参数
+sessions:
+  midday:
+    label: "午盘扫描 (11:30)"
+    amount_scale_factor: 1.70      # 上午2小时成交额折算全天等效系数（A股上午约占全天55%-60%）
+    min_raw_amount_yi: 1.5         # 上午实际成交额下限（亿元）
+    min_est_amount_yi: 2.5         # 折算全天成交额下限（亿元）
+    halfway_main_pct_min: 3.0      # 主板午盘半路最低涨幅（%）
+    halfway_main_pct_max: 8.8      # 主板午盘半路最高涨幅（%，过高已近涨停）
+    halfway_20cm_pct_min: 5.0      # 20cm 午盘半路最低涨幅（%）
+    halfway_20cm_pct_max: 16.5     # 20cm 午盘半路最高涨幅（%）
+    trend_dip_pct_min: -2.0        # 趋势中军低吸区间下限（%）
+    trend_dip_pct_max: 5.5         # 趋势中军低吸区间上限（%）
+    min_above_vwap_ratio: 0.45     # 上午站稳分时均线时间占比参考
+    max_pullback_from_high: 4.5    # 盘中自最高点最大可接受回撤（%）
+    max_bias_ma5: 16.0             # 5日均线最大安全乖离率（%）
+    max_turnover_pct: 38.0         # 上午换手率过热预警阈值（%）
+
+  close:
+    label: "全天收盘复盘 (15:00)"
+    amount_scale_factor: 1.00      # 全天收盘无需折算
+    min_raw_amount_yi: 3.0         # 全天成交额下限（亿元）
+    min_est_amount_yi: 3.0
+    relay_min_turnover: 3.5        # 次日换手接力涨停股最小换手率（过滤一字无量板）
+    relay_max_turnover: 32.0       # 次日换手接力最大健康换手率
+    relay_max_seal_ratio: 0.85     # 封成比上限（过高次日买不到，归入风向标）
+    trend_dip_pct_min: -3.5        # 趋势核心分歧低吸区间（%）
+    trend_dip_pct_max: 8.5
+    max_pullback_from_high: 6.5
+    max_bias_ma5: 18.0
+    max_turnover_pct: 45.0
+
+# 双轨龙头评分权重配置（总分归一化至 0-100）
+scoring:
+  popularity_weights:
+    rank_score: 0.35               # 东财实时人气榜排名 + 飙升速度
+    liquidity_score: 0.30          # 成交额容量与大资金关注度
+    board_gene_score: 0.20         # 连板高度 / 涨停统计 / 近20日涨停基因
+    turnover_health: 0.15          # 换手充分度（活跃但不极端出货）
+
+  rally_weights:
+    relative_strength: 0.30        # 当日涨幅排位 + 近5日相对大盘/双创超额强度
+    intraday_structure: 0.25       # 分时均价线站稳度 + 回撤控制 + 尾段动量
+    pioneer_seal_quality: 0.20     # 早盘首封速度 / 20cm领涨先锋 / 封板质量
+    trend_volume_breakout: 0.25    # MA多头排列 + 放量倍比 + 20日/60日新高突破
+
+  composite_weights:
+    leader_core: 0.60              # max(人气分, 领涨分) * 0.65 + min * 0.35
+    theme_resonance: 0.25          # 主线当日热度 + 多题材叠加纯度
+    buyability_bonus: 0.15         # 可买入健康度（换手、乖离、分时承接）
+
+  output_limits:
+    top_buyable_total: 15          # 最终精选可买入核心标的上限
+    top_popularity: 8              # 人气龙榜单数量
+    top_rally: 8                   # 领涨龙榜单数量
+    top_benchmarks: 8              # 板块风向标（一字板/买不到但决定情绪）数量
+
+# 定时任务配置（北京时间）
+scheduler:
+  midday_time: "11:32"
+  close_time: "15:05"
+  auto_export_html: true
+  auto_export_markdown: true
+  auto_notify: false
+
+# 推送通知配置（默认关闭，填入 Webhook URL 或设置环境变量即可启用）
+notifications:
+  feishu_webhook: ""               # 或环境变量 ASHARE_FEISHU_WEBHOOK
+  dingtalk_webhook: ""             # 或环境变量 ASHARE_DINGTALK_WEBHOOK
+  wecom_webhook: ""                # 或环境变量 ASHARE_WECOM_WEBHOOK

@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+
+import uvicorn
+
+from ashare_hunter.config import load_config
+from ashare_hunter.data.live_provider import LiveMarketDataProvider
+from ashare_hunter.data.mock_provider import MockMarketDataProvider
+from ashare_hunter.engine.scanner import TechLeaderScanner
+from ashare_hunter.models import ScanReport, SessionType
+from ashare_hunter.reporting import (
+    save_html_report,
+    save_markdown_report,
+    send_notifications,
+)
+from ashare_hunter.scheduler import run_scheduler_loop
+from ashare_hunter.storage.cache_db import HunterDatabase
+from ashare_hunter.web.app import create_app
+
+CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def _auto_detect_session() -> SessionType:
+    now = datetime.now(CHINA_TZ)
+    hm = now.hour * 100 + now.minute
+    # Before 14:45 China time defaults to midday analysis; 14:45+ defaults to close review
+    return SessionType.MIDDAY if 930 <= hm < 1445 else SessionType.CLOSE
+
+
+def _print_console_summary(report: ScanReport) -> None:
+    s = report.sentiment
+    print("=" * 88)
+    print(f"A股科技主线龙头扫描 | {report.trade_date} {report.session_label} | 数据源: {report.data_source}")
+    print("=" * 88)
+    if report.indices:
+        idx_line = "  ".join(f"{ix.name} {ix.price:.2f}({ix.pct_chg:+.2f}%)" for ix in report.indices[:4])
+        print(f"核心指数: {idx_line}")
+    print(f"市场情绪: {s.score:.1f}分 [{s.stage}] | 涨停 {s.zt_count} / 炸板 {s.zb_count}({s.broken_rate_pct:.1f}%) / 跌停 {s.dt_count} | 最高 {s.max_lbc}板 | 昨板溢价 {s.yzt_avg_premium_pct:+.2f}%")
+    print(f"仓位建议: {s.position_advice}")
+    print("-" * 88)
+    print("科技主线热度:")
+    for t in report.themes:
+        mark = "★主线" if t.is_mainline else "  轮动"
+        reps = "、".join(t.top_stocks[:3]) if t.top_stocks else "-"
+        print(f"  {mark}  {t.theme_name:<8} 热度 {t.heat_score:>5.1f} | 涨停 {t.zt_count:>2} | 强势 {t.strong_count:>2} | 均涨 {t.avg_pct_chg:+6.2f}% | {reps}")
+
+    print("-" * 88)
+    print(f"精选可买入核心标的 (共 {len(report.buyable_picks)} 只):")
+    if not report.buyable_picks:
+        print("  (当前风控与主线筛选下无理想买点，建议轻仓观望)")
+    for idx, c in enumerate(report.buyable_picks[:12], 1):
+        pop = f"人气#{c.popularity_rank:<3}" if c.popularity_rank else "大资金   "
+        print(
+            f"  {idx:>2}. {c.name:<6}({c.code}) [{c.primary_theme_name:<5}] {c.leader_role:<5} | {c.buy_strategy:<8} | "
+            f"{c.price:>7.2f} ({c.pct_chg:+6.2f}%) | 额{c.amount_yi:>5.1f}亿 | {pop} | 综合{c.score.composite_score:>5.1f}(人{c.score.popularity_score:>4.0f}/领{c.score.rally_score:>4.0f})"
+        )
+
+    if report.benchmarks:
+        print("-" * 88)
+        print("板块情绪风向标 (一字/封死买不到，作主线情绪锚定):")
+        for b in report.benchmarks[:5]:
+            print(f"  - {b.name}({b.code}) [{b.primary_theme_name}] {b.limit_up_days}连板 封单{b.seal_amount_yi:.2f}亿 | {b.unbuyable_reason}")
+    print("=" * 88)
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+    provider = MockMarketDataProvider() if args.mock else LiveMarketDataProvider(cfg, db=db)
+    scanner = TechLeaderScanner(cfg, provider, db=db)
+
+    session = _auto_detect_session() if args.session == "auto" else SessionType(args.session)
+    board_overrides: dict[str, bool] = {}
+    if args.main_only:
+        board_overrides = {
+            "allow_main_board": True,
+            "allow_chinext": False,
+            "allow_star_market": False,
+            "allow_bse": False,
+        }
+    elif args.no_star:
+        board_overrides["allow_star_market"] = False
+
+    theme_filter = [t.strip() for t in args.themes.split(",") if t.strip()] if args.themes else None
+    report = scanner.run_scan(
+        session=session,
+        trade_date=args.date,
+        theme_filter=theme_filter,
+        board_overrides=board_overrides or None,
+        save_to_db=not args.no_save,
+    )
+
+    _print_console_summary(report)
+
+    reports_dir = Path(args.output_dir) if args.output_dir else cfg.resolve_path(cfg.app.reports_dir)
+    if not args.no_export:
+        md_path = save_markdown_report(report, reports_dir)
+        html_path = save_html_report(report, reports_dir)
+        print(f"Markdown 研报已导出: {md_path}")
+        print(f"HTML 独立报告已导出: {html_path}")
+
+    if args.notify:
+        sent = send_notifications(report, cfg)
+        print(f"Webhook 推送结果: {', '.join(sent) if sent else '未配置 Webhook，跳过'}")
+
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    app = create_app(cfg)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def cmd_schedule(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    run_scheduler_loop(cfg, use_mock=args.mock)
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+    rows = db.list_reports(limit=args.limit)
+    if not rows:
+        print("暂无历史复盘存档。")
+        return 0
+    print(f"{'Report ID':<28} {'交易日':<12} {'时段':<8} {'情绪':<12} {'主线':<10} {'可买数':<6}")
+    print("-" * 82)
+    for r in rows:
+        sess = "午盘" if r["session"] == "midday" else "收盘"
+        mood = f"{r['mood_score']:.1f}({r['mood_stage']})"
+        print(f"{r['report_id']:<28} {r['trade_date']:<12} {sess:<8} {mood:<12} {r['top_theme']:<10} {r['buyable_count']:<6}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ashare-hunter",
+        description="A股科技主线龙头选股与午盘/收盘复盘系统（AI / 国产替代 / 华为生态）",
+    )
+    parser.add_argument("--config", default=None, help="自定义策略配置文件路径（默认 config/strategy.yaml）")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_scan = sub.add_parser("scan", help="执行一次午盘或全天收盘科技龙头扫描")
+    p_scan.add_argument("--session", choices=["auto", "midday", "close"], default="auto", help="扫描模式：auto/midday(午盘)/close(收盘)")
+    p_scan.add_argument("--date", default=None, help="可选交易日 YYYYMMDD，默认自动探测最新交易日")
+    p_scan.add_argument("--themes", default=None, help="限定主线 ID，逗号分隔（ai,domestic_sub,huawei,frontier_tech）")
+    p_scan.add_argument("--main-only", action="store_true", help="仅筛选主板 10% 标的（适合无双创权限账户）")
+    p_scan.add_argument("--no-star", action="store_true", help="排除科创板 688 标的")
+    p_scan.add_argument("--mock", action="store_true", help="使用离线模拟行情测试完整流程")
+    p_scan.add_argument("--output-dir", default=None, help="自定义 Markdown/HTML 报告输出目录")
+    p_scan.add_argument("--no-export", action="store_true", help="不导出 Markdown/HTML 文件")
+    p_scan.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
+    p_scan.add_argument("--notify", action="store_true", help="推送摘要至已配置的飞书/钉钉/企微 Webhook")
+    p_scan.set_defaults(func=cmd_scan)
+
+    p_serve = sub.add_parser("serve", help="启动 Web 复盘终端服务")
+    p_serve.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    p_serve.add_argument("--port", type=int, default=8000, help="监听端口（默认 8000）")
+    p_serve.set_defaults(func=cmd_serve)
+
+    p_sched = sub.add_parser("schedule", help="启动交易日自动定时扫描守护（11:32 午盘 / 15:05 收盘）")
+    p_sched.add_argument("--mock", action="store_true", help="使用离线模拟源运行调度器")
+    p_sched.set_defaults(func=cmd_schedule)
+
+    p_hist = sub.add_parser("history", help="查看本地 SQLite 历史复盘存档列表")
+    p_hist.add_argument("--limit", type=int, default=20, help="显示条数")
+    p_hist.set_defaults(func=cmd_history)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

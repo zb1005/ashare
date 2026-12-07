@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from ashare_hunter.config import StrategyConfig
+from ashare_hunter.data.base import DataProvider
+from ashare_hunter.engine.buy_planner import plan_trade_action
+from ashare_hunter.engine.leader_scorer import score_candidate
+from ashare_hunter.engine.market_mood import evaluate_market_sentiment
+from ashare_hunter.engine.technicals import compute_technical_metrics
+from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
+from ashare_hunter.models import (
+    BoardType,
+    LadderTier,
+    MarketSnapshot,
+    ScanReport,
+    SessionType,
+    StockCandidate,
+    StockQuote,
+)
+from ashare_hunter.storage.cache_db import HunterDatabase
+
+CHINA_TZ = timezone(timedelta(hours=8))
+
+BOARD_LABELS = {
+    BoardType.MAIN: "主板 10%",
+    BoardType.CHINEXT: "创业板 20%",
+    BoardType.STAR: "科创板 20%",
+    BoardType.BSE: "北交所 30%",
+}
+
+
+class TechLeaderScanner:
+    """Orchestrates the full midday (11:30) and close (15:00) A-share tech leader discovery pipeline."""
+
+    def __init__(
+        self,
+        config: StrategyConfig,
+        provider: DataProvider,
+        db: HunterDatabase | None = None,
+    ) -> None:
+        self.config = config
+        self.provider = provider
+        self.db = db
+
+    def _board_allowed(self, board: BoardType, board_overrides: dict[str, bool] | None = None) -> bool:
+        u = self.config.universe
+        allow_main = board_overrides.get("allow_main_board", u.allow_main_board) if board_overrides else u.allow_main_board
+        allow_chinext = board_overrides.get("allow_chinext", u.allow_chinext) if board_overrides else u.allow_chinext
+        allow_star = board_overrides.get("allow_star_market", u.allow_star_market) if board_overrides else u.allow_star_market
+        allow_bse = board_overrides.get("allow_bse", u.allow_bse) if board_overrides else u.allow_bse
+        if board == BoardType.MAIN:
+            return allow_main
+        if board == BoardType.CHINEXT:
+            return allow_chinext
+        if board == BoardType.STAR:
+            return allow_star
+        return allow_bse
+
+    def _passes_universe_filter(
+        self,
+        quote: StockQuote,
+        session: SessionType,
+        board_overrides: dict[str, bool] | None = None,
+    ) -> bool:
+        u = self.config.universe
+        if u.exclude_st and quote.is_st:
+            return False
+        if not self._board_allowed(quote.board, board_overrides):
+            return False
+        if quote.price < u.min_price:
+            return False
+        if quote.float_mv_yi > 0:
+            if quote.float_mv_yi < u.min_float_mv_yi or quote.float_mv_yi > u.max_float_mv_yi:
+                return False
+        sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
+        est_amount = quote.amount_yi * sess_cfg.amount_scale_factor
+        # Keep one-word limit-ups even if morning amount is small so they appear as Benchmarks
+        if not quote.is_one_word_limit_up:
+            if quote.amount_yi < sess_cfg.min_raw_amount_yi and est_amount < sess_cfg.min_est_amount_yi:
+                return False
+        return True
+
+    def _build_ladder(
+        self,
+        snapshot: MarketSnapshot,
+        stock_matches: dict[str, ThemeMatchResult],
+    ) -> list[LadderTier]:
+        grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for item in snapshot.zt_pool:
+            if item.limit_up_days < 2:
+                continue
+            tm = stock_matches.get(item.code)
+            grouped[item.limit_up_days].append(
+                {
+                    "code": item.code,
+                    "name": item.name,
+                    "lbc": item.limit_up_days,
+                    "first_seal_time": item.first_seal_time,
+                    "amount_yi": item.amount_yi,
+                    "industry": item.industry,
+                    "is_tech": bool(tm and tm.is_tech),
+                    "theme": tm.primary_theme_name if (tm and tm.is_tech) else (item.industry or "其他"),
+                }
+            )
+        tiers: list[LadderTier] = []
+        for boards in sorted(grouped.keys(), reverse=True):
+            rows = sorted(grouped[boards], key=lambda x: (not x["is_tech"], x["first_seal_time"] or "99:99:99"))
+            tiers.append(LadderTier(boards=boards, stocks=rows[:12]))
+        return tiers
+
+    def run_scan(
+        self,
+        session: SessionType,
+        *,
+        trade_date: str | None = None,
+        theme_filter: list[str] | None = None,
+        board_overrides: dict[str, bool] | None = None,
+        save_to_db: bool = True,
+    ) -> ScanReport:
+        """Execute end-to-end scan and return a structured ScanReport."""
+        # 1. Fetch base market snapshot
+        snapshot = self.provider.fetch_market_snapshot(session=session, trade_date=trade_date)
+
+        # 2. Evaluate market sentiment cycle
+        sentiment = evaluate_market_sentiment(snapshot)
+
+        # 3. Enrich concepts (F10 with SQLite cache) for recalled universe
+        all_quote_codes = [
+            code for code, q in snapshot.quotes.items()
+            if not (self.config.universe.exclude_st and q.is_st)
+        ]
+        concepts_map = self.provider.fetch_stock_concepts(all_quote_codes)
+        snapshot.stock_concepts = concepts_map
+
+        # 4. Match every recalled stock against configured tech themes
+        stock_matches: dict[str, ThemeMatchResult] = {}
+        for code in all_quote_codes:
+            q = snapshot.quotes[code]
+            stock_matches[code] = match_stock_themes(q, concepts_map.get(code), self.config.themes)
+
+        # 5. Compute tech theme heat radar
+        theme_heats = compute_theme_heat(snapshot, stock_matches, self.config)
+        theme_heat_map = {t.theme_id: t for t in theme_heats}
+
+        # 6. Pre-filter tech candidates that pass universe rules before fetching minute/daily bars
+        pop_map = {p.code: p for p in snapshot.popularity_rank}
+        zt_map = {x.code: x for x in snapshot.zt_pool}
+        zb_map = {x.code: x for x in snapshot.zb_pool}
+        qs_map = {x.code: x for x in snapshot.qs_pool}
+
+        tech_pool_codes: list[str] = []
+        allowed_theme_ids = set(theme_filter) if theme_filter else None
+        for code, tm in stock_matches.items():
+            if not tm.is_tech:
+                continue
+            if allowed_theme_ids and not (set(tm.matched_theme_ids) & allowed_theme_ids):
+                continue
+            q = snapshot.quotes.get(code)
+            if not q:
+                continue
+            if not self._passes_universe_filter(q, session, board_overrides=board_overrides):
+                continue
+            tech_pool_codes.append(code)
+
+        # Prioritize top 55 tech stocks by preliminary activity so minute+daily enrichment stays ultra-fast
+        def _prelim_rank(code: str) -> float:
+            q = snapshot.quotes[code]
+            p = pop_map.get(code)
+            bonus = 40.0 if code in zt_map else (25.0 if code in zb_map else (15.0 if code in qs_map else 0.0))
+            pop_b = max(0.0, 50.0 - p.rank * 0.5) if p else 0.0
+            return bonus + pop_b + q.pct_chg * 2.5 + min(q.amount_yi, 60.0) * 0.6
+
+        tech_pool_codes.sort(key=_prelim_rank, reverse=True)
+        selected_for_tech = tech_pool_codes[:55]
+
+        # 7. Fetch minute bars & daily QFQ K-lines concurrently for filtered tech leaders
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fut_min = ex.submit(self.provider.fetch_minute_bars, selected_for_tech)
+            fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 45)
+            minute_map = fut_min.result()
+            daily_map = fut_day.result()
+        snapshot.minute_bars = minute_map
+        snapshot.daily_bars = daily_map
+
+        tech_benchmark_pct = round((sentiment.cyb_pct + sentiment.kc50_pct) / 2.0, 2)
+        sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
+        scale = sess_cfg.amount_scale_factor
+
+        # 8. Score each tech candidate & generate buyability plan
+        all_candidates: list[StockCandidate] = []
+        for code in selected_for_tech:
+            q = snapshot.quotes[code]
+            tm = stock_matches[code]
+            pop_item = pop_map.get(code)
+            zt_item = zt_map.get(code)
+            zb_item = zb_map.get(code)
+            qs_item = qs_map.get(code)
+
+            tech = compute_technical_metrics(
+                quote=q,
+                minute_bars=minute_map.get(code, []),
+                daily_bars=daily_map.get(code, []),
+                session=session,
+                tech_benchmark_pct=tech_benchmark_pct,
+            )
+
+            score, reasons, risk_flags = score_candidate(
+                quote=q,
+                session=session,
+                config=self.config,
+                tech=tech,
+                theme_match=tm,
+                theme_heat_map=theme_heat_map,
+                pop_item=pop_item,
+                zt_item=zt_item,
+                zb_item=zb_item,
+                qs_item=qs_item,
+            )
+
+            plan = plan_trade_action(
+                quote=q,
+                session=session,
+                config=self.config,
+                sentiment=sentiment,
+                score=score,
+                tech=tech,
+                zt_item=zt_item,
+                zb_item=zb_item,
+            )
+
+            combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
+            lbc = zt_item.limit_up_days if zt_item else 0
+            zt_stat_label = ""
+            stat_src = zt_item or zb_item or qs_item
+            if stat_src and stat_src.zt_stat_days > 0 and stat_src.zt_stat_count > 0:
+                zt_stat_label = f"{stat_src.zt_stat_days}天{stat_src.zt_stat_count}板"
+
+            candidate = StockCandidate(
+                code=code,
+                name=q.name,
+                board=q.board,
+                board_label=BOARD_LABELS[q.board],
+                industry=q.industry,
+                price=round(q.price, 2),
+                pct_chg=round(q.pct_chg, 2),
+                amount_yi=round(q.amount_yi, 2),
+                est_amount_yi=round(q.amount_yi * scale, 2),
+                turnover_pct=round(q.turnover_pct, 2),
+                volume_ratio=round(q.volume_ratio, 2),
+                float_mv_yi=round(q.float_mv_yi, 1),
+                popularity_rank=pop_item.rank if pop_item else None,
+                popularity_rank_change=pop_item.rank_change if pop_item else 0,
+                is_limit_up=q.is_limit_up or (zt_item is not None),
+                is_one_word_limit_up=q.is_one_word_limit_up,
+                is_broken_limit=zb_item is not None,
+                limit_up_days=lbc,
+                zt_stat_label=zt_stat_label,
+                first_seal_time=(zt_item.first_seal_time if zt_item else (zb_item.first_seal_time if zb_item else "")),
+                seal_amount_yi=round(max(zt_item.seal_amount_yi if zt_item else 0.0, q.bid1_seal_yi), 2),
+                broken_count=(zt_item.broken_count if zt_item else (zb_item.broken_count if zb_item else 0)),
+                primary_theme_id=tm.primary_theme_id,
+                primary_theme_name=tm.primary_theme_name,
+                matched_themes=tm.matched_theme_names,
+                matched_concepts=tm.matched_concepts,
+                core_logic=tm.core_logic,
+                leader_role=plan.leader_role,
+                buyable=plan.buyable,
+                unbuyable_reason=plan.unbuyable_reason,
+                buy_strategy=plan.buy_strategy,
+                action_plan=plan.action_plan,
+                key_levels=plan.key_levels,
+                reasons=reasons[:6],
+                risk_flags=combined_risks[:5],
+                score=score,
+                tech=tech,
+            )
+            all_candidates.append(candidate)
+
+        # 9. Partition into Actionable Buyable Picks, Popularity Leaders, Rally Leaders, and Benchmarks
+        limits = self.config.scoring.output_limits
+
+        buyable_all = [c for c in all_candidates if c.buyable]
+        buyable_all.sort(key=lambda c: c.score.composite_score, reverse=True)
+        buyable_picks = buyable_all[: limits.top_buyable_total]
+
+        popularity_leaders = sorted(
+            buyable_all,
+            key=lambda c: (c.score.popularity_score, c.score.composite_score),
+            reverse=True,
+        )[: limits.top_popularity]
+
+        rally_leaders = sorted(
+            buyable_all,
+            key=lambda c: (c.score.rally_score, c.score.composite_score),
+            reverse=True,
+        )[: limits.top_rally]
+
+        benchmarks = [c for c in all_candidates if c.leader_role == "板块风向标"]
+        benchmarks.sort(
+            key=lambda c: (c.limit_up_days, c.seal_amount_yi, c.score.composite_score),
+            reverse=True,
+        )
+        benchmarks = benchmarks[: limits.top_benchmarks]
+
+        # 10. Build consecutive-board ladder & executive summary notes
+        ladder = self._build_ladder(snapshot, stock_matches)
+        summary_notes = self._build_summary_notes(
+            session=session,
+            sentiment=sentiment,
+            themes=theme_heats,
+            buyable_picks=buyable_picks,
+            benchmarks=benchmarks,
+        )
+
+        now_cn = datetime.now(CHINA_TZ)
+        report_id = f"{snapshot.trade_date.replace('-', '')}_{session.value}_{now_cn.strftime('%H%M%S')}"
+        report = ScanReport(
+            report_id=report_id,
+            generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
+            trade_date=snapshot.trade_date,
+            session=session,
+            session_label=sess_cfg.label,
+            data_source=snapshot.data_source,
+            indices=snapshot.indices,
+            sentiment=sentiment,
+            themes=theme_heats,
+            buyable_picks=buyable_picks,
+            popularity_leaders=popularity_leaders,
+            rally_leaders=rally_leaders,
+            benchmarks=benchmarks,
+            ladder=ladder,
+            summary_notes=summary_notes,
+            warnings=snapshot.warnings,
+            stats={
+                "recalled_total": len(snapshot.quotes),
+                "tech_matched_total": len(tech_pool_codes),
+                "deep_analyzed_total": len(selected_for_tech),
+                "buyable_total": len(buyable_all),
+                "benchmark_total": len(benchmarks),
+            },
+        )
+
+        if save_to_db and self.db is not None:
+            self.db.save_report(report)
+
+        return report
+
+    def _build_summary_notes(
+        self,
+        *,
+        session: SessionType,
+        sentiment: Any,
+        themes: list[Any],
+        buyable_picks: list[StockCandidate],
+        benchmarks: list[StockCandidate],
+    ) -> list[str]:
+        notes: list[str] = []
+        notes.append(f"情绪定调：{sentiment.stage}（{sentiment.score}分）— {sentiment.position_advice}")
+        mainlines = [t for t in themes if t.is_mainline]
+        if mainlines:
+            ml_txt = " / ".join(f"{t.theme_name}(热度{t.heat_score}, 涨停{t.zt_count}家)" for t in mainlines)
+            notes.append(f"科技主线聚焦：{ml_txt}")
+        else:
+            notes.append("科技主线暂无强一致大主线，偏向结构性轮动，建议降低追高预期、精选前排个股。")
+
+        if benchmarks:
+            bm_txt = "、".join(f"{b.name}({b.limit_up_days}板)" for b in benchmarks[:3])
+            notes.append(f"板块情绪风向标（买不到但看情绪）：{bm_txt}")
+
+        if buyable_picks:
+            top3 = "、".join(
+                f"{p.name}[{p.leader_role}/{p.buy_strategy}]" for p in buyable_picks[:3]
+            )
+            horizon = "下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中"
+            notes.append(f"{horizon}重点关注前排可买标的：{top3}")
+        else:
+            notes.append("当前严格风控与科技主线过滤下无理想买点，建议空仓或轻仓等待情绪回暖。")
+        return notes

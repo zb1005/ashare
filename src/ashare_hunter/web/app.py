@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from ashare_hunter.config import StrategyConfig, load_config
+from ashare_hunter.data.live_provider import LiveMarketDataProvider
+from ashare_hunter.data.mock_provider import MockMarketDataProvider
+from ashare_hunter.engine.scanner import TechLeaderScanner
+from ashare_hunter.models import SessionType
+from ashare_hunter.reporting import (
+    render_html_report,
+    render_markdown_report,
+    save_html_report,
+    save_markdown_report,
+)
+from ashare_hunter.storage.cache_db import HunterDatabase
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class ScanRequest(BaseModel):
+    session: SessionType = SessionType.CLOSE
+    source: str = "live"  # "live" | "mock"
+    trade_date: str | None = None
+    theme_ids: list[str] | None = None
+    allow_main_board: bool | None = None
+    allow_chinext: bool | None = None
+    allow_star_market: bool | None = None
+    allow_bse: bool | None = None
+    export_files: bool = True
+
+
+def create_app(config: StrategyConfig | None = None) -> FastAPI:
+    cfg = config or load_config()
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+
+    app = FastAPI(
+        title="A股科技主线龙头复盘终端",
+        version="0.1.0",
+        description="午盘 (11:30) / 全天收盘 (15:00) AI · 国产替代 · 华为科技龙头选股系统",
+    )
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "app": cfg.app.name}
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        return {
+            "app_name": cfg.app.name,
+            "universe": cfg.universe.model_dump(),
+            "themes": [t.model_dump() for t in cfg.themes],
+            "sessions": {
+                "midday": cfg.sessions.midday.label,
+                "close": cfg.sessions.close.label,
+            },
+            "scheduler": cfg.scheduler.model_dump(),
+        }
+
+    @app.post("/api/scan")
+    def trigger_scan(req: ScanRequest) -> dict[str, Any]:
+        board_overrides: dict[str, bool] = {}
+        if req.allow_main_board is not None:
+            board_overrides["allow_main_board"] = req.allow_main_board
+        if req.allow_chinext is not None:
+            board_overrides["allow_chinext"] = req.allow_chinext
+        if req.allow_star_market is not None:
+            board_overrides["allow_star_market"] = req.allow_star_market
+        if req.allow_bse is not None:
+            board_overrides["allow_bse"] = req.allow_bse
+
+        provider = MockMarketDataProvider() if req.source == "mock" else LiveMarketDataProvider(cfg, db=db)
+        scanner = TechLeaderScanner(cfg, provider, db=db)
+        report = scanner.run_scan(
+            session=req.session,
+            trade_date=req.trade_date,
+            theme_filter=req.theme_ids or None,
+            board_overrides=board_overrides or None,
+            save_to_db=True,
+        )
+
+        exported: dict[str, str] = {}
+        if req.export_files:
+            reports_dir = cfg.resolve_path(cfg.app.reports_dir)
+            md_path = save_markdown_report(report, reports_dir)
+            html_path = save_html_report(report, reports_dir)
+            exported = {"markdown": str(md_path), "html": str(html_path)}
+
+        return {"report": report.model_dump(), "exported": exported}
+
+    @app.get("/api/reports")
+    def list_reports(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": db.list_reports(limit=limit)}
+
+    @app.get("/api/reports/latest")
+    def latest_report(session: str | None = Query(default=None)) -> dict[str, Any]:
+        report = db.get_latest_report(session=session)
+        if report is None:
+            return {"report": None}
+        return {"report": report.model_dump()}
+
+    @app.get("/api/reports/{report_id}")
+    def get_report(report_id: str) -> dict[str, Any]:
+        report = db.get_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found")
+        return {"report": report.model_dump()}
+
+    @app.get("/api/reports/{report_id}/markdown", response_class=PlainTextResponse)
+    def download_markdown(report_id: str) -> PlainTextResponse:
+        report = db.get_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found")
+        content = render_markdown_report(report)
+        filename = f"{report.trade_date}_{report.session.value}.md"
+        return PlainTextResponse(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/api/reports/{report_id}/html", response_class=HTMLResponse)
+    def download_html(report_id: str) -> HTMLResponse:
+        report = db.get_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="Report not found")
+        content = render_html_report(report)
+        filename = f"{report.trade_date}_{report.session.value}.html"
+        return HTMLResponse(
+            content=content,
+            headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        )
+
+    return app

@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class SessionType(str, Enum):
+    MIDDAY = "midday"
+    CLOSE = "close"
+
+
+class BoardType(str, Enum):
+    MAIN = "main"        # 沪深主板 (10%)
+    CHINEXT = "chinext"  # 创业板 300/301 (20%)
+    STAR = "star"        # 科创板 688 (20%)
+    BSE = "bse"          # 北交所 8/4/92 (30%)
+
+
+def infer_board_type(code: str) -> BoardType:
+    c = code.strip()
+    if c.startswith(("300", "301")):
+        return BoardType.CHINEXT
+    if c.startswith("688"):
+        return BoardType.STAR
+    if c.startswith(("8", "4", "92")):
+        return BoardType.BSE
+    return BoardType.MAIN
+
+
+def infer_market_prefix(code: str) -> str:
+    c = code.strip()
+    if c.startswith(("6", "9")):
+        return "sh"
+    if c.startswith(("0", "3")):
+        return "sz"
+    return "bj"
+
+
+def limit_pct_for_board(board: BoardType) -> float:
+    if board in (BoardType.CHINEXT, BoardType.STAR):
+        return 20.0
+    if board == BoardType.BSE:
+        return 30.0
+    return 10.0
+
+
+class IndexQuote(BaseModel):
+    code: str
+    name: str
+    price: float = 0.0
+    prev_close: float = 0.0
+    pct_chg: float = 0.0
+    amount_yi: float = 0.0
+
+
+class StockQuote(BaseModel):
+    code: str
+    name: str
+    price: float = 0.0
+    prev_close: float = 0.0
+    open_price: float = 0.0
+    high: float = 0.0
+    low: float = 0.0
+    pct_chg: float = 0.0
+    volume_hands: float = 0.0
+    amount_yi: float = 0.0          # 成交额（亿元）
+    turnover_pct: float = 0.0       # 换手率（%）
+    volume_ratio: float = 1.0       # 量比
+    float_mv_yi: float = 0.0        # 流通市值（亿元）
+    total_mv_yi: float = 0.0        # 总市值（亿元）
+    limit_up_price: float = 0.0
+    limit_down_price: float = 0.0
+    bid1_price: float = 0.0
+    bid1_vol_hands: float = 0.0
+    ask1_price: float = 0.0
+    ask1_vol_hands: float = 0.0
+    timestamp: str = ""
+    industry: str = ""
+
+    @property
+    def board(self) -> BoardType:
+        return infer_board_type(self.code)
+
+    @property
+    def is_st(self) -> bool:
+        upper = self.name.upper()
+        return "ST" in upper or "退" in self.name
+
+    @property
+    def is_limit_up(self) -> bool:
+        if self.limit_up_price > 0 and self.price > 0:
+            return self.price >= self.limit_up_price - 0.015
+        lp = limit_pct_for_board(self.board)
+        return self.pct_chg >= (lp - 0.35)
+
+    @property
+    def is_one_word_limit_up(self) -> bool:
+        return (
+            self.is_limit_up
+            and self.open_price > 0
+            and abs(self.open_price - self.high) <= 0.015
+            and abs(self.low - self.high) <= 0.015
+        )
+
+    @property
+    def bid1_seal_yi(self) -> float:
+        if self.bid1_price > 0 and self.bid1_vol_hands > 0:
+            return round((self.bid1_price * self.bid1_vol_hands * 100.0) / 1e8, 3)
+        return 0.0
+
+
+class LimitPoolItem(BaseModel):
+    code: str
+    name: str
+    pool_type: str  # ZT, ZB, DT, QS, YZT
+    price: float = 0.0
+    pct_chg: float = 0.0
+    amount_yi: float = 0.0
+    float_mv_yi: float = 0.0
+    turnover_pct: float = 0.0
+    limit_up_days: int = 0          # 连板数 lbc
+    first_seal_time: str = ""       # 首封时间 HH:MM:SS
+    last_seal_time: str = ""        # 末封时间 HH:MM:SS
+    seal_amount_yi: float = 0.0     # 封板资金（亿元）
+    broken_count: int = 0           # 炸板次数 zbc
+    zt_stat_days: int = 0           # N天M板中的N
+    zt_stat_count: int = 0          # N天M板中的M
+    industry: str = ""
+    is_new_high: bool = False       # QS池是否新高
+    yesterday_lbc: int = 0          # 昨涨停连板数
+
+
+class PopularityItem(BaseModel):
+    code: str
+    rank: int
+    rank_change: int = 0            # 实时排名变化
+    hist_rank_change: int = 0       # 历史排名变化
+
+
+class ConceptBoard(BaseModel):
+    code: str
+    name: str
+    pct_chg: float = 0.0
+    amount_yi: float = 0.0
+    net_inflow_yi: float = 0.0
+    up_count: int = 0
+    down_count: int = 0
+    leader_name: str = ""
+    leader_code: str = ""
+    leader_pct: float = 0.0
+    source: str = "sina"
+
+
+class StockConcepts(BaseModel):
+    code: str
+    boards: list[str] = Field(default_factory=list)
+    core_highlights: list[str] = Field(default_factory=list)
+
+
+class MinuteBar(BaseModel):
+    time: str       # HHMM
+    price: float
+    cum_volume_hands: float = 0.0
+    cum_amount: float = 0.0
+
+
+class DailyBar(BaseModel):
+    date: str       # YYYY-MM-DD
+    open: float
+    close: float
+    high: float
+    low: float
+    volume_hands: float
+
+
+class MarketSnapshot(BaseModel):
+    trade_date: str
+    captured_at: str
+    session: SessionType
+    data_source: str = "live"
+    indices: list[IndexQuote] = Field(default_factory=list)
+    zt_pool: list[LimitPoolItem] = Field(default_factory=list)
+    zb_pool: list[LimitPoolItem] = Field(default_factory=list)
+    dt_pool: list[LimitPoolItem] = Field(default_factory=list)
+    qs_pool: list[LimitPoolItem] = Field(default_factory=list)
+    yzt_pool: list[LimitPoolItem] = Field(default_factory=list)
+    popularity_rank: list[PopularityItem] = Field(default_factory=list)
+    concept_boards: list[ConceptBoard] = Field(default_factory=list)
+    quotes: dict[str, StockQuote] = Field(default_factory=dict)
+    stock_concepts: dict[str, StockConcepts] = Field(default_factory=dict)
+    minute_bars: dict[str, list[MinuteBar]] = Field(default_factory=dict)
+    daily_bars: dict[str, list[DailyBar]] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class MarketSentiment(BaseModel):
+    score: float
+    stage: str                      # 冰点 / 修复 / 发酵 / 高潮 / 分歧 / 退潮
+    position_advice: str            # 如 "4-6成仓，聚焦前排核心"
+    summary: str
+    zt_count: int = 0
+    zb_count: int = 0
+    dt_count: int = 0
+    qs_count: int = 0
+    broken_rate_pct: float = 0.0
+    max_lbc: int = 0
+    max_lbc_stocks: list[str] = Field(default_factory=list)
+    yzt_avg_premium_pct: float = 0.0
+    yzt_win_rate_pct: float = 0.0
+    sh_pct: float = 0.0
+    cyb_pct: float = 0.0
+    kc50_pct: float = 0.0
+    market_amount_yi: float = 0.0
+
+
+class ThemeHeat(BaseModel):
+    theme_id: str
+    theme_name: str
+    description: str = ""
+    heat_score: float = 0.0
+    is_mainline: bool = False
+    zt_count: int = 0
+    strong_count: int = 0
+    candidate_count: int = 0
+    avg_pct_chg: float = 0.0
+    total_amount_yi: float = 0.0
+    matched_boards: list[str] = Field(default_factory=list)
+    top_stocks: list[str] = Field(default_factory=list)
+
+
+class TechnicalMetrics(BaseModel):
+    vwap: float = 0.0
+    vwap_diff_pct: float = 0.0
+    above_vwap_ratio: float = 0.0
+    pullback_from_high_pct: float = 0.0
+    late_momentum_pct: float = 0.0
+    ma5: float = 0.0
+    ma10: float = 0.0
+    ma20: float = 0.0
+    bias_ma5_pct: float = 0.0
+    is_ma_bullish: bool = False
+    vol_ratio_5d: float = 1.0
+    ret_5d_pct: float = 0.0
+    ret_20d_pct: float = 0.0
+    rps_vs_tech_pct: float = 0.0
+    is_new_high_20d: bool = False
+    is_new_high_60d: bool = False
+    zt_count_20d: int = 0
+    intraday_points: list[dict[str, float | str]] = Field(default_factory=list)
+
+
+class ScoreBreakdown(BaseModel):
+    popularity_score: float = 0.0
+    popularity_rank_part: float = 0.0
+    popularity_liquidity_part: float = 0.0
+    popularity_gene_part: float = 0.0
+    popularity_turnover_part: float = 0.0
+
+    rally_score: float = 0.0
+    rally_strength_part: float = 0.0
+    rally_intraday_part: float = 0.0
+    rally_pioneer_part: float = 0.0
+    rally_trend_part: float = 0.0
+
+    theme_resonance_score: float = 0.0
+    buyability_score: float = 0.0
+    risk_penalty: float = 0.0
+    composite_score: float = 0.0
+
+
+class KeyLevels(BaseModel):
+    support_vwap: float = 0.0
+    support_ma5: float = 0.0
+    support_ma10: float = 0.0
+    resistance_high: float = 0.0
+    stop_loss_ref: float = 0.0
+
+
+class StockCandidate(BaseModel):
+    code: str
+    name: str
+    board: BoardType
+    board_label: str
+    industry: str = ""
+    price: float = 0.0
+    pct_chg: float = 0.0
+    amount_yi: float = 0.0
+    est_amount_yi: float = 0.0
+    turnover_pct: float = 0.0
+    volume_ratio: float = 1.0
+    float_mv_yi: float = 0.0
+
+    # Pool & Popularity Signals
+    popularity_rank: int | None = None
+    popularity_rank_change: int = 0
+    is_limit_up: bool = False
+    is_one_word_limit_up: bool = False
+    is_broken_limit: bool = False
+    limit_up_days: int = 0
+    zt_stat_label: str = ""         # e.g. "5天3板"
+    first_seal_time: str = ""
+    seal_amount_yi: float = 0.0
+    broken_count: int = 0
+
+    # Theme Attributes
+    primary_theme_id: str = ""
+    primary_theme_name: str = ""
+    matched_themes: list[str] = Field(default_factory=list)
+    matched_concepts: list[str] = Field(default_factory=list)
+    core_logic: str = ""
+
+    # Leader Classification & Action Plan
+    leader_role: str = ""           # 双料核心龙 / 人气龙 / 领涨龙 / 趋势中军 / 板块风向标
+    buyable: bool = True
+    unbuyable_reason: str = ""
+    buy_strategy: str = ""          # 午盘半路 / 炸板回封观察 / 趋势中军低吸 / 次日换手接力 / 次日弱转强 / 均线分歧低吸 / 20cm弹性先锋
+    action_plan: str = ""
+    key_levels: KeyLevels = Field(default_factory=KeyLevels)
+    reasons: list[str] = Field(default_factory=list)
+    risk_flags: list[str] = Field(default_factory=list)
+
+    score: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
+    tech: TechnicalMetrics = Field(default_factory=TechnicalMetrics)
+
+
+class LadderTier(BaseModel):
+    boards: int
+    stocks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ScanReport(BaseModel):
+    report_id: str
+    generated_at: str
+    trade_date: str
+    session: SessionType
+    session_label: str
+    data_source: str
+    indices: list[IndexQuote] = Field(default_factory=list)
+    sentiment: MarketSentiment
+    themes: list[ThemeHeat] = Field(default_factory=list)
+    buyable_picks: list[StockCandidate] = Field(default_factory=list)
+    popularity_leaders: list[StockCandidate] = Field(default_factory=list)
+    rally_leaders: list[StockCandidate] = Field(default_factory=list)
+    benchmarks: list[StockCandidate] = Field(default_factory=list)
+    ladder: list[LadderTier] = Field(default_factory=list)
+    summary_notes: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    stats: dict[str, Any] = Field(default_factory=dict)
