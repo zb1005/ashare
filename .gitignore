@@ -7,7 +7,7 @@ build/
 .pytest_cache/
 .venv/
 venv/
-data/
+/data/
 *.db
 *.sqlite
 *.sqlite3
