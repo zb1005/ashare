@@ -151,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--session", choices=["auto", "midday", "close"], default="auto", help="扫描模式：auto/midday(午盘)/close(收盘)")
     p_scan.add_argument("--date", default=None, help="可选交易日 YYYYMMDD，默认自动探测最新交易日")
     p_scan.add_argument("--themes", default=None, help="限定主线 ID，逗号分隔（ai,domestic_sub,huawei,frontier_tech）")
-    p_scan.add_argument("--main-only", action="store_true", help="仅筛选主板 10% 标的（适合无双创权限账户）")
+    p_scan.add_argument("--main-only", action="store_true", help="仅筛选主板 10%% 标的（适合无双创权限账户）")
     p_scan.add_argument("--no-star", action="store_true", help="排除科创板 688 标的")
     p_scan.add_argument("--mock", action="store_true", help="使用离线模拟行情测试完整流程")
     p_scan.add_argument("--output-dir", default=None, help="自定义 Markdown/HTML 报告输出目录")

@@ -94,3 +94,16 @@ def test_fastapi_endpoints_end_to_end(tmp_path: Path) -> None:
     html_resp = client.get(f"/api/reports/{rid}/html")
     assert html_resp.status_code == 200
     assert "<html" in html_resp.text.lower()
+
+
+def test_cli_help_formatting_all_subcommands() -> None:
+    from ashare_hunter.cli import build_parser
+
+    parser = build_parser()
+    assert "ashare-hunter" in parser.format_help()
+    for sub in ("scan", "serve", "schedule", "history"):
+        # Trigger full argparse help expansion for every subcommand (catches unescaped '%' on Python 3.14+)
+        sub_action = next(a for a in parser._actions if getattr(a, "choices", None) and sub in a.choices)
+        help_text = sub_action.choices[sub].format_help()
+        assert sub in help_text
+
