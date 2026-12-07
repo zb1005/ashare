@@ -173,7 +173,61 @@ def build_parser() -> argparse.ArgumentParser:
     p_hist.add_argument("--limit", type=int, default=20, help="显示条数")
     p_hist.set_defaults(func=cmd_history)
 
+    p_etf = sub.add_parser("etf", help="扫描全市场主流板块规模第一 ETF 并输出右侧/左侧波段买点")
+    p_etf.add_argument("--etf-config", default=None, help="自定义 ETF 板块配置文件路径（默认 config/etf_sectors.yaml）")
+    p_etf.add_argument("--category", default=None, help="限定大类，逗号分隔（宽基指数,科技主线,制造医药,金融消费红利,黄金跨境）")
+    p_etf.add_argument("--mock", action="store_true", help="使用离线模拟 ETF 行情测试完整流程")
+    p_etf.add_argument("--output-dir", default=None, help="自定义 Markdown/HTML 报告输出目录")
+    p_etf.add_argument("--no-export", action="store_true", help="不导出 Markdown/HTML 文件")
+    p_etf.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
+    p_etf.set_defaults(func=cmd_etf)
+
     return parser
+
+
+def cmd_etf(args: argparse.Namespace) -> int:
+    from ashare_hunter.etf.models import load_etf_config
+    from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
+    from ashare_hunter.etf.reporting import save_etf_html_report, save_etf_markdown_report
+    from ashare_hunter.etf.swing_engine import EtfSwingScanner
+
+    cfg = load_config(args.config)
+    etf_cfg = load_etf_config(args.etf_config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+    provider = (
+        MockEtfDataProvider()
+        if args.mock
+        else LiveEtfDataProvider(db=db, max_workers=cfg.app.max_workers, timeout=cfg.app.request_timeout_sec)
+    )
+    scanner = EtfSwingScanner(etf_cfg, provider, db=db)
+    categories = [x.strip() for x in args.category.split(",") if x.strip()] if args.category else None
+    report = scanner.run_scan(categories=categories, save_to_db=not args.no_save)
+
+    print("=" * 98)
+    print(f"全市场规模第一 ETF 波段扫描 | {report.trade_date} | 覆盖 {report.total_sectors} 个主流板块 | 数据源: {report.data_source}")
+    print("=" * 98)
+    for note in report.summary_notes:
+        print(f"  * {note}")
+    print("-" * 98)
+    print(f"{'板块':<10} {'规模第一ETF':<16} {'代码':<8} {'规模':>7} {'现价':>7} {'今日':>7} {'20日':>7} {'60日位':>6} {'RSI':>5} {'波段信号':<10} {'参考买点':<15} {'波段分':>5}")
+    print("-" * 98)
+    for c in report.all_etfs:
+        m, p = c.metrics, c.plan
+        bz = f"{p.buy_zone_low:.3f}~{p.buy_zone_high:.3f}"
+        print(
+            f"{c.sector_name:<10} {c.name[:12]:<14} {c.code:<8} {c.scale_yi:>6.0f}亿 {c.price:>7.3f} "
+            f"{c.pct_chg:>+6.2f}% {m.ret_20d_pct:>+6.1f}% {m.pos_60d_pct:>5.0f}% {m.rsi14:>5.0f} "
+            f"{p.signal_label:<10} {bz:<15} {c.score.swing_score:>5.1f}"
+        )
+    print("=" * 98)
+
+    if not args.no_export:
+        reports_dir = Path(args.output_dir) if args.output_dir else cfg.resolve_path(cfg.app.reports_dir)
+        md_path = save_etf_markdown_report(report, reports_dir)
+        html_path = save_etf_html_report(report, reports_dir)
+        print(f"ETF Markdown 日报已导出: {md_path}")
+        print(f"ETF HTML 独立报告已导出: {html_path}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

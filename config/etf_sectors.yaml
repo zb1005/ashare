@@ -1,0 +1,222 @@
+# ==============================================================================
+# A股全市场主流板块/题材 ETF 波段配置
+# 核心原则：每个板块/题材动态比较全市场同类 ETF 实时规模，仅锁定「规模第一」的龙头 ETF
+# 波段模式：右侧趋势低吸/突破 + 左侧超跌/箱体低吸 双信号
+# ==============================================================================
+
+etf:
+  sina_pages_to_scan: 6           # 拉取新浪活跃 ETF 榜前 6 页（约 480 只活跃 ETF）
+  meta_cache_ttl_days: 14         # 东财基金概况（跟踪标的/季报规模）缓存天数
+  kline_days: 120                 # 拉取近 120 个交易日 K 线计算 MA60 / RSI / BOLL / ATR / 60日箱体
+  min_scale_yi: 5.0               # 最小规模下限（亿元），剔除迷你清盘风险 ETF
+  min_daily_amount_yi: 0.2        # 最小日成交额（亿元），保证波段进出流动性
+
+# 28 个全市场主流板块/题材定义（五大资产类别）
+sectors:
+  # -------------------- 一、核心宽基指数 (7) --------------------
+  - id: "hs300"
+    name: "沪深300"
+    category: "宽基指数"
+    include_keywords: ["沪深300ETF"]
+    exclude_keywords: ["增强", "价值", "成长", "红利", "ESG", "医药", "非银", "信息", "消费", "能源", "工业", "材料", "公用", "自由现金流"]
+    seed_codes: ["510300", "510310", "510330", "159919"]
+
+  - id: "a500"
+    name: "中证A500"
+    category: "宽基指数"
+    include_keywords: ["A500ETF"]
+    exclude_keywords: ["增强", "红利", "自由现金流"]
+    seed_codes: ["563360", "159352", "159361", "159338", "512050"]
+
+  - id: "sz50"
+    name: "上证50"
+    category: "宽基指数"
+    include_keywords: ["上证50ETF", "50ETF"]
+    exclude_keywords: ["科创", "创业", "中证", "红利", "消费", "医药", "科技", "双创", "芯片", "半导体", "A50", "180", "380", "500", "1000", "央企", "国企", "新能源", "人工智能", "游戏", "恒生", "港股", "纳斯达克", "增强"]
+    seed_codes: ["510050", "510710", "510850"]
+
+  - id: "zz500"
+    name: "中证500"
+    category: "宽基指数"
+    include_keywords: ["中证500ETF", "500ETF"]
+    exclude_keywords: ["A500", "标普", "增强", "质量", "成长", "低波", "信息", "医药", "能源", "原料", "工业"]
+    seed_codes: ["510500", "512500", "159922"]
+
+  - id: "zz1000"
+    name: "中证1000"
+    category: "宽基指数"
+    include_keywords: ["中证1000ETF", "1000ETF"]
+    exclude_keywords: ["增强", "成长", "价值"]
+    seed_codes: ["512100", "159845", "560010"]
+
+  - id: "kc50"
+    name: "科创50"
+    category: "宽基指数"
+    include_keywords: ["科创50ETF"]
+    exclude_keywords: ["增强", "双创", "100", "200", "芯片", "半导体", "医药", "新能源", "人工智能"]
+    seed_codes: ["588000", "588080", "588050"]
+
+  - id: "cyb"
+    name: "创业板"
+    category: "宽基指数"
+    include_keywords: ["创业板ETF"]
+    exclude_keywords: ["50", "200", "成长", "价值", "医药", "人工智能", "新能源", "软件", "科技", "增强", "综"]
+    seed_codes: ["159915", "159952", "159977"]
+
+  # -------------------- 二、科技主线细分 (8) --------------------
+  - id: "semiconductor"
+    name: "半导体芯片"
+    category: "科技主线"
+    include_keywords: ["半导体ETF", "芯片ETF", "科创半导体ETF", "科创芯片ETF", "半导体设备ETF"]
+    exclude_keywords: ["中韩", "港股", "海外", "材料", "设计"]
+    seed_codes: ["588170", "588200", "159516", "159995", "512480", "512760"]
+
+  - id: "ai"
+    name: "人工智能AI"
+    category: "科技主线"
+    include_keywords: ["人工智能ETF", "AIETF", "科创人工智能ETF", "创业板人工智能ETF"]
+    exclude_keywords: ["港股", "海外", "纳指"]
+    seed_codes: ["159819", "515070", "588760", "159363"]
+
+  - id: "telecom_cpo"
+    name: "通信/光模块"
+    category: "科技主线"
+    include_keywords: ["通信ETF", "5G通信ETF", "通信设备ETF", "5GETF"]
+    exclude_keywords: ["港股", "电信"]
+    seed_codes: ["515880", "515050", "159994", "159583"]
+
+  - id: "software_xc"
+    name: "软件/信创"
+    category: "科技主线"
+    include_keywords: ["软件ETF", "信创ETF", "计算机ETF", "大数据ETF"]
+    exclude_keywords: ["港股", "金融"]
+    seed_codes: ["515230", "159852", "512720", "562570", "159539"]
+
+  - id: "robot"
+    name: "人形机器人"
+    category: "科技主线"
+    include_keywords: ["机器人ETF", "机床ETF"]
+    exclude_keywords: ["港股"]
+    seed_codes: ["159530", "562500", "159770"]
+
+  - id: "consumer_elec"
+    name: "消费电子"
+    category: "科技主线"
+    include_keywords: ["消费电子ETF", "电子ETF", "智能消费ETF"]
+    exclude_keywords: ["港股", "汽车"]
+    seed_codes: ["159732", "561600", "515260", "515320"]
+
+  - id: "cloud_data"
+    name: "云计算/算力"
+    category: "科技主线"
+    include_keywords: ["云计算ETF", "数据ETF", "算力ETF"]
+    exclude_keywords: ["港股", "海外"]
+    seed_codes: ["516510", "159890", "516630"]
+
+  - id: "gaming_media"
+    name: "游戏传媒"
+    category: "科技主线"
+    include_keywords: ["游戏ETF", "传媒ETF", "影视ETF"]
+    exclude_keywords: ["港股"]
+    seed_codes: ["159869", "512980", "516010"]
+
+  # -------------------- 三、高端制造与医药 (5) --------------------
+  - id: "nev_battery"
+    name: "新能源车/电池"
+    category: "制造医药"
+    include_keywords: ["电池ETF", "新能源车ETF", "新能车ETF", "储能电池ETF"]
+    exclude_keywords: ["港股", "光伏"]
+    seed_codes: ["159755", "515030", "561910", "515700"]
+
+  - id: "pv_solar"
+    name: "光伏新能源"
+    category: "制造医药"
+    include_keywords: ["光伏ETF", "新能源ETF"]
+    exclude_keywords: ["新能源车", "港股", "科创"]
+    seed_codes: ["515790", "516160", "159857"]
+
+  - id: "defense"
+    name: "国防军工"
+    category: "制造医药"
+    include_keywords: ["军工ETF", "军工龙头ETF", "国防ETF", "航天航空ETF"]
+    exclude_keywords: ["港股"]
+    seed_codes: ["512660", "512710", "512670", "512810"]
+
+  - id: "medical"
+    name: "医疗/创新药"
+    category: "制造医药"
+    include_keywords: ["医疗ETF", "医药ETF", "创新药ETF"]
+    exclude_keywords: ["港股", "恒生", "中概", "海外", "科创", "300", "500"]
+    seed_codes: ["512170", "512010", "159992", "159929"]
+
+  - id: "power_grid"
+    name: "电力/电网"
+    category: "制造医药"
+    include_keywords: ["电力ETF", "电网设备ETF", "绿色电力ETF"]
+    exclude_keywords: ["港股"]
+    seed_codes: ["159611", "561560", "159326"]
+
+  # -------------------- 四、金融消费红利周期 (5) --------------------
+  - id: "broker"
+    name: "券商/证券"
+    category: "金融消费红利"
+    include_keywords: ["证券ETF", "券商ETF"]
+    exclude_keywords: ["港股", "保险", "香港"]
+    seed_codes: ["512880", "512000", "512900", "159842"]
+
+  - id: "bank"
+    name: "银行"
+    category: "金融消费红利"
+    include_keywords: ["银行ETF"]
+    exclude_keywords: ["港股", "香港", "红利"]
+    seed_codes: ["512800", "515290", "512700"]
+
+  - id: "dividend"
+    name: "红利低波"
+    category: "金融消费红利"
+    include_keywords: ["红利低波ETF", "红利ETF", "红利低波50ETF"]
+    exclude_keywords: ["港股", "恒生", "央企", "国企", "质量"]
+    seed_codes: ["512890", "510880", "515450", "515180"]
+
+  - id: "consumer_liquor"
+    name: "酒类/消费"
+    category: "金融消费红利"
+    include_keywords: ["酒ETF", "消费ETF", "食品饮料ETF"]
+    exclude_keywords: ["消费电子", "港股", "可选", "智能", "300", "500", "线上"]
+    seed_codes: ["512690", "159928", "515170"]
+
+  - id: "metals_coal"
+    name: "有色金属/煤炭"
+    category: "金融消费红利"
+    include_keywords: ["有色金属ETF", "有色ETF", "煤炭ETF", "稀土ETF"]
+    exclude_keywords: ["港股", "黄金"]
+    seed_codes: ["512400", "515220", "516780", "159876"]
+
+  # -------------------- 五、黄金与跨境配置 (4) --------------------
+  - id: "gold"
+    name: "黄金"
+    category: "黄金跨境"
+    include_keywords: ["黄金ETF"]
+    exclude_keywords: ["黄金股", "产业", "上海金"]
+    seed_codes: ["518880", "159937", "518800", "159934"]
+
+  - id: "hstech"
+    name: "恒生科技"
+    category: "黄金跨境"
+    include_keywords: ["恒生科技ETF", "恒生科技指数ETF"]
+    exclude_keywords: ["增强"]
+    seed_codes: ["513180", "513130", "513010", "159740"]
+
+  - id: "kweb"
+    name: "中概互联网"
+    category: "黄金跨境"
+    include_keywords: ["中概互联网ETF", "恒生互联网ETF", "港股通互联网ETF"]
+    exclude_keywords: ["增强"]
+    seed_codes: ["513050", "513330", "159792"]
+
+  - id: "nasdaq100"
+    name: "纳斯达克100"
+    category: "黄金跨境"
+    include_keywords: ["纳指ETF", "纳斯达克ETF", "纳指100ETF"]
+    exclude_keywords: ["科技", "生物"]
+    seed_codes: ["159941", "513100", "159632", "513300"]

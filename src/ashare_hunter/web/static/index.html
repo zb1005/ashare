@@ -3,23 +3,31 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A股科技主线龙头复盘终端 · AI / 国产替代 / 华为</title>
-  <meta name="description" content="A股午盘(11:30)与全天收盘(15:00)科技主线人气龙与领涨龙智能扫描复盘系统" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v2" />
+  <title>A股科技龙头 &amp; 规模第一 ETF 波段复盘终端</title>
+  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描，以及全市场主流板块规模第一 ETF 右侧/左侧双信号波段系统" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v3" />
 </head>
 <body>
   <div class="app-shell">
     <!-- Top Control Bar -->
     <header class="topbar">
-      <div class="brand-group">
-        <div class="brand-mark" aria-hidden="true">龙</div>
-        <div>
-          <h1 class="brand-title">A股科技主线龙头终端</h1>
-          <p class="brand-sub">聚焦 AI人工智能 · 国产替代 · 华为生态 · 人气龙 &amp; 领涨龙双轨扫描</p>
+      <div class="brand-and-mode">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">龙</div>
+          <div>
+            <h1 class="brand-title">A股龙头 &amp; ETF 波段终端</h1>
+            <p class="brand-sub" id="brand-subtitle">科技主线人气龙 / 领涨龙 · 全市场规模第一 ETF 双信号波段</p>
+          </div>
         </div>
+
+        <nav class="mode-switcher" role="tablist" aria-label="主模块切换">
+          <button id="btn-mode-stock" class="mode-btn active" data-mode="stock" role="tab" type="button">个股科技龙头</button>
+          <button id="btn-mode-etf" class="mode-btn" data-mode="etf" role="tab" type="button">ETF 规模龙波段</button>
+        </nav>
       </div>
 
-      <div class="controls-group">
+      <!-- Stock Controls -->
+      <div id="stock-controls" class="controls-group">
         <div class="segmented" role="group" aria-label="扫描时段">
           <button id="btn-session-midday" class="seg-btn" data-session="midday" type="button">午盘 11:30</button>
           <button id="btn-session-close" class="seg-btn active" data-session="close" type="button">收盘 15:00</button>
@@ -45,101 +53,201 @@
           <button id="btn-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
       </div>
+
+      <!-- ETF Controls -->
+      <div id="etf-controls" class="controls-group hidden">
+        <select id="etf-select-source" class="ctrl-select" aria-label="ETF 数据源">
+          <option value="live" selected>实盘实时数据</option>
+          <option value="mock">离线模拟演示</option>
+        </select>
+
+        <button id="btn-run-etf-scan" class="btn-primary" type="button">
+          <span class="btn-label">扫描全市场 ETF</span>
+        </button>
+
+        <div class="export-actions">
+          <button id="btn-etf-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
+          <button id="btn-etf-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
+        </div>
+      </div>
     </header>
 
     <!-- Status Banner -->
     <div id="status-bar" class="status-bar hidden" role="status" aria-live="polite"></div>
 
-    <!-- Index Ribbon -->
-    <section id="index-ribbon" class="index-ribbon" aria-label="市场核心指数">
-      <div class="index-placeholder">点击右上角「立即扫描」拉取最新 A 股盘面与科技主线数据</div>
-    </section>
-
-    <!-- Main Dashboard Grid -->
-    <main class="main-content">
-      <!-- Row 1: Market Sentiment + Theme Heat Radar -->
-      <section class="overview-grid">
-        <div class="panel sentiment-panel">
-          <div class="panel-header">
-            <h2>市场情绪周期</h2>
-            <span id="meta-stamp" class="meta-stamp">--</span>
-          </div>
-          <div id="sentiment-body" class="sentiment-body">
-            <div class="empty-inline">等待扫描结果...</div>
-          </div>
-        </div>
-
-        <div class="panel theme-panel">
-          <div class="panel-header">
-            <h2>科技主线热力雷达</h2>
-            <button id="btn-clear-theme" class="link-btn hidden" type="button">清除主线筛选</button>
-          </div>
-          <div id="theme-grid" class="theme-grid">
-            <div class="empty-inline">扫描后展示 AI / 国产替代 / 华为 / 泛科技实时主线热度</div>
-          </div>
-        </div>
+    <!-- ==================== VIEW 1: STOCK LEADER TERMINAL ==================== -->
+    <div id="stock-view">
+      <!-- Index Ribbon -->
+      <section id="index-ribbon" class="index-ribbon" aria-label="市场核心指数">
+        <div class="index-placeholder">点击右上角「立即扫描」拉取最新 A 股盘面与科技主线数据</div>
       </section>
 
-      <!-- Row 2: Executive Summary Notes -->
-      <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
-
-      <!-- Row 3: Workspace Tabs + Candidate Table -->
-      <section class="panel workspace-panel">
-        <div class="workspace-toolbar">
-          <nav class="tab-strip" role="tablist" aria-label="视图切换">
-            <button class="tab-btn active" data-tab="buyable" role="tab" type="button">
-              精选可买核心 <span id="cnt-buyable" class="tab-cnt">0</span>
-            </button>
-            <button class="tab-btn" data-tab="popularity" role="tab" type="button">
-              人气龙 TOP <span id="cnt-popularity" class="tab-cnt">0</span>
-            </button>
-            <button class="tab-btn" data-tab="rally" role="tab" type="button">
-              领涨龙 TOP <span id="cnt-rally" class="tab-cnt">0</span>
-            </button>
-            <button class="tab-btn" data-tab="benchmarks" role="tab" type="button">
-              板块风向标 <span id="cnt-benchmarks" class="tab-cnt">0</span>
-            </button>
-            <button class="tab-btn" data-tab="ladder" role="tab" type="button">
-              连板梯队 <span id="cnt-ladder" class="tab-cnt">0</span>
-            </button>
-            <button class="tab-btn" data-tab="history" role="tab" type="button">
-              历史复盘
-            </button>
-          </nav>
-
-          <div class="filter-tools" id="table-filters">
-            <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
-            <select id="strategy-filter" class="ctrl-select compact" aria-label="按策略筛选">
-              <option value="all">全部买点策略</option>
-            </select>
-            <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
-              <option value="composite">按综合分</option>
-              <option value="popularity">按人气分</option>
-              <option value="rally">按领涨分</option>
-              <option value="pct">按涨跌幅</option>
-              <option value="amount">按成交额</option>
-            </select>
+      <main class="main-content">
+        <!-- Row 1: Market Sentiment + Theme Heat Radar -->
+        <section class="overview-grid">
+          <div class="panel sentiment-panel">
+            <div class="panel-header">
+              <h2>市场情绪周期</h2>
+              <span id="meta-stamp" class="meta-stamp">--</span>
+            </div>
+            <div id="sentiment-body" class="sentiment-body">
+              <div class="empty-inline">等待扫描结果...</div>
+            </div>
           </div>
-        </div>
 
-        <div id="workspace-body" class="workspace-body">
-          <div class="empty-state">
-            <p class="empty-title">尚未加载复盘数据</p>
-            <p class="empty-desc">选择「午盘 11:30」或「收盘 15:00」，点击「立即扫描」即可从多源实盘接口检索 AI、国产替代、华为生态人气龙与领涨龙。</p>
+          <div class="panel theme-panel">
+            <div class="panel-header">
+              <h2>科技主线热力雷达</h2>
+              <button id="btn-clear-theme" class="link-btn hidden" type="button">清除主线筛选</button>
+            </div>
+            <div id="theme-grid" class="theme-grid">
+              <div class="empty-inline">扫描后展示 AI / 国产替代 / 华为 / 泛科技实时主线热度</div>
+            </div>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+
+        <!-- Row 2: Executive Summary Notes -->
+        <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
+
+        <!-- Row 3: Workspace Tabs + Candidate Table -->
+        <section class="panel workspace-panel">
+          <div class="workspace-toolbar">
+            <nav class="tab-strip" role="tablist" aria-label="个股视图切换">
+              <button class="tab-btn active" data-tab="buyable" role="tab" type="button">
+                精选可买核心 <span id="cnt-buyable" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="popularity" role="tab" type="button">
+                人气龙 TOP <span id="cnt-popularity" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="rally" role="tab" type="button">
+                领涨龙 TOP <span id="cnt-rally" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="benchmarks" role="tab" type="button">
+                板块风向标 <span id="cnt-benchmarks" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="ladder" role="tab" type="button">
+                连板梯队 <span id="cnt-ladder" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="history" role="tab" type="button">
+                历史复盘
+              </button>
+            </nav>
+
+            <div class="filter-tools" id="table-filters">
+              <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
+              <select id="strategy-filter" class="ctrl-select compact" aria-label="按策略筛选">
+                <option value="all">全部买点策略</option>
+              </select>
+              <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
+                <option value="composite">按综合分</option>
+                <option value="popularity">按人气分</option>
+                <option value="rally">按领涨分</option>
+                <option value="pct">按涨跌幅</option>
+                <option value="amount">按成交额</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="workspace-body" class="workspace-body">
+            <div class="empty-state">
+              <p class="empty-title">尚未加载复盘数据</p>
+              <p class="empty-desc">选择「午盘 11:30」或「收盘 15:00」，点击「立即扫描」即可从多源实盘接口检索 AI、国产替代、华为生态人气龙与领涨龙。</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ==================== VIEW 2: LARGEST-SCALE ETF SWING TERMINAL ==================== -->
+    <div id="etf-view" class="hidden">
+      <main class="main-content">
+        <!-- Row 1: ETF Signal Summary + Momentum / Oversold Rotation Radar -->
+        <section class="overview-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>全市场规模第一 ETF 波段信号总览</h2>
+              <span id="etf-meta-stamp" class="meta-stamp">--</span>
+            </div>
+            <div id="etf-summary-body">
+              <div class="empty-inline">点击右上角「扫描全市场 ETF」，自动比对 29 大主流板块实时规模并筛选每板块规模第 1 的龙头 ETF。</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>20日强弱轮动 &amp; 超跌低吸雷达</h2>
+              <span class="meta-stamp">点击条目可直达波段拆解</span>
+            </div>
+            <div id="etf-radar-body" class="etf-radar-split">
+              <div class="empty-inline">扫描后展示近 20 日最强领涨板块与低位超卖板块对比</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Row 2: Executive Notes -->
+        <section id="etf-notes-bar" class="notes-bar hidden" aria-label="ETF 波段核心结论"></section>
+
+        <!-- Row 3: ETF Workspace -->
+        <section class="panel workspace-panel">
+          <div class="workspace-toolbar">
+            <nav class="tab-strip" role="tablist" aria-label="ETF 视图切换">
+              <button class="etf-tab-btn active" data-etf-tab="all" role="tab" type="button">
+                全部板块 <span id="etf-cnt-all" class="tab-cnt">0</span>
+              </button>
+              <button class="etf-tab-btn" data-etf-tab="right" role="tab" type="button">
+                右侧趋势买点 <span id="etf-cnt-right" class="tab-cnt">0</span>
+              </button>
+              <button class="etf-tab-btn" data-etf-tab="left" role="tab" type="button">
+                左侧低吸买点 <span id="etf-cnt-left" class="tab-cnt">0</span>
+              </button>
+              <button class="etf-tab-btn" data-etf-tab="profit" role="tab" type="button">
+                高位止盈警示 <span id="etf-cnt-profit" class="tab-cnt">0</span>
+              </button>
+              <button class="etf-tab-btn" data-etf-tab="history" role="tab" type="button">
+                ETF 历史存档
+              </button>
+            </nav>
+
+            <div class="filter-tools" id="etf-table-filters">
+              <select id="etf-category-filter" class="ctrl-select compact" aria-label="按资产类别筛选">
+                <option value="all">全部资产类别</option>
+                <option value="宽基指数">宽基指数</option>
+                <option value="科技主线">科技主线</option>
+                <option value="制造医药">制造医药</option>
+                <option value="金融消费红利">金融消费红利</option>
+                <option value="黄金跨境">黄金跨境</option>
+              </select>
+              <input id="etf-search-input" class="search-input" type="search" placeholder="搜索板块 / ETF / 代码..." />
+              <select id="etf-sort-select" class="ctrl-select compact" aria-label="ETF 排序">
+                <option value="score">按波段综合分</option>
+                <option value="scale">按实时规模</option>
+                <option value="ret20">按20日动量</option>
+                <option value="pct">按今日涨跌</option>
+                <option value="rsi_asc">按RSI从低到高</option>
+                <option value="rr">按估算盈亏比</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="etf-workspace-body" class="workspace-body">
+            <div class="empty-state">
+              <p class="empty-title">尚未加载 ETF 波段数据</p>
+              <p class="empty-desc">点击右上角「扫描全市场 ETF」，系统将自动扫描近 500 只活跃 ETF，在每个主流板块/题材中仅锁定规模第一的标的，并输出右侧趋势与左侧低吸双信号计划。</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
 
     <footer class="app-footer">
-      <span>A-Share Tech Leader Hunter · 午盘 11:30 / 收盘 15:00 量化复盘辅助系统</span>
+      <span>A-Share Tech Leader &amp; ETF Swing Terminal · 午盘 11:30 / 收盘 15:00 个股龙头 + 规模第一 ETF 波段</span>
       <span>数据仅供个人复盘研究参考，不构成任何投资建议</span>
     </footer>
   </div>
 
-  <!-- Slide-over Stock Detail Drawer -->
+  <!-- Shared Slide-over Detail Drawer -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
-  <aside id="detail-drawer" class="detail-drawer" aria-label="个股深度拆解" aria-hidden="true">
+  <aside id="detail-drawer" class="detail-drawer" aria-label="深度拆解抽屉" aria-hidden="true">
     <div class="drawer-header">
       <div>
         <div id="drawer-title-row" class="drawer-title-row"></div>
@@ -150,6 +258,7 @@
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
 
-  <script src="/static/app.js?v=20261207v2"></script>
+  <script src="/static/app.js?v=20261207v3"></script>
+  <script src="/static/etf.js?v=20261207v3"></script>
 </body>
 </html>

@@ -6,11 +6,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ashare_hunter.etf.models import EtfMeta, EtfScanReport
 from ashare_hunter.models import ScanReport, StockConcepts
 
 
 class HunterDatabase:
-    """SQLite local store for F10 concept cache and daily midday/close scan snapshots."""
+    """SQLite local store for F10/ETF caches and daily stock & ETF scan snapshots."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -49,6 +50,29 @@ class HunterDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_scan_reports_date_session
                     ON scan_reports(trade_date DESC, generated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS etf_meta_cache (
+                    code TEXT PRIMARY KEY,
+                    tracking_index TEXT NOT NULL,
+                    report_scale_yi REAL NOT NULL,
+                    share_yi REAL NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS etf_scan_reports (
+                    report_id TEXT PRIMARY KEY,
+                    trade_date TEXT NOT NULL,
+                    data_source TEXT NOT NULL,
+                    generated_at TEXT NOT NULL,
+                    sector_count INTEGER NOT NULL,
+                    right_buy_count INTEGER NOT NULL,
+                    left_buy_count INTEGER NOT NULL,
+                    top_sector TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_etf_reports_date
+                    ON etf_scan_reports(trade_date DESC, generated_at DESC);
                 """
             )
 
@@ -172,3 +196,112 @@ class HunterDatabase:
             if not row:
                 return None
             return ScanReport.model_validate_json(row["payload_json"])
+
+    # ------------------------------------------------------------------
+    # ETF Meta Cache & ETF Swing Scan Reports
+    # ------------------------------------------------------------------
+    def get_cached_etf_meta(self, codes: list[str], ttl_days: int = 14) -> dict[str, EtfMeta]:
+        if not codes:
+            return {}
+        cutoff = int(time.time()) - max(ttl_days, 1) * 86400
+        placeholders = ",".join("?" for _ in codes)
+        result: dict[str, EtfMeta] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT code, tracking_index, report_scale_yi, share_yi FROM etf_meta_cache "
+                f"WHERE code IN ({placeholders}) AND updated_at >= ?",
+                (*codes, cutoff),
+            ).fetchall()
+            for row in rows:
+                result[row["code"]] = EtfMeta(
+                    code=row["code"],
+                    tracking_index=row["tracking_index"],
+                    report_scale_yi=float(row["report_scale_yi"]),
+                    share_yi=float(row["share_yi"]),
+                )
+        return result
+
+    def upsert_etf_meta(self, items: list[EtfMeta]) -> None:
+        if not items:
+            return
+        now = int(time.time())
+        rows = [(x.code, x.tracking_index, x.report_scale_yi, x.share_yi, now) for x in items]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO etf_meta_cache (code, tracking_index, report_scale_yi, share_yi, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    tracking_index=excluded.tracking_index,
+                    report_scale_yi=excluded.report_scale_yi,
+                    share_yi=excluded.share_yi,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+
+    def save_etf_report(self, report: EtfScanReport) -> None:
+        top_sector = report.momentum_ranking[0]["sector_name"] if report.momentum_ranking else "-"
+        payload = report.model_dump_json()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO etf_scan_reports (
+                    report_id, trade_date, data_source, generated_at,
+                    sector_count, right_buy_count, left_buy_count, top_sector, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(report_id) DO UPDATE SET
+                    generated_at=excluded.generated_at,
+                    sector_count=excluded.sector_count,
+                    right_buy_count=excluded.right_buy_count,
+                    left_buy_count=excluded.left_buy_count,
+                    top_sector=excluded.top_sector,
+                    payload_json=excluded.payload_json
+                """,
+                (
+                    report.report_id,
+                    report.trade_date,
+                    report.data_source,
+                    report.generated_at,
+                    report.total_sectors,
+                    len(report.right_buy_picks),
+                    len(report.left_buy_picks),
+                    top_sector,
+                    payload,
+                ),
+            )
+
+    def list_etf_reports(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT report_id, trade_date, data_source, generated_at,
+                       sector_count, right_buy_count, left_buy_count, top_sector
+                FROM etf_scan_reports
+                ORDER BY generated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_etf_report(self, report_id: str) -> EtfScanReport | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM etf_scan_reports WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if not row:
+                return None
+            return EtfScanReport.model_validate_json(row["payload_json"])
+
+    def get_latest_etf_report(self) -> EtfScanReport | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM etf_scan_reports ORDER BY generated_at DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            return EtfScanReport.model_validate_json(row["payload_json"])
+

@@ -14,8 +14,11 @@
    - **领涨龙轨道（0–100）**：涨幅与相对科创50/创业板超额强度 + 分钟级分时均线结构 + 早盘首封/20cm先锋强度 + MA5/MA10/MA20 多头排列与放量新高突破。
 3. **动态科技主线雷达（零人工维护股票池）**
    - 自动结合东财涨停/炸板/跌停/强势/昨涨停五池、东财人气榜、新浪全市场涨幅/成交额榜与东财 F10 核心题材（本地 SQLite 缓存加速），避免传统静态行业分类漏抓跨行业科技真龙。
-4. **多形态交付**
-   - **Web 复盘终端**：暗色机构终端 UI、主线点击联动过滤、分时均线 SVG 图、个股评分拆解抽屉、板块权限开关（主板/创业板/科创板）。
+4. **全市场规模第一 ETF 波段模块（新增）**
+   - 覆盖 29 大主流板块（宽基指数 / 科技主线 / 制造医药 / 金融消费红利 / 黄金跨境），每次扫描动态比对全市场近 500 只活跃 ETF 实时规模，**每个板块严格仅锁定规模第一的龙头 ETF**。
+   - **右侧趋势 + 左侧低吸双信号**：结合 120 日日线计算 MA5/10/20/60、RSI(14)、MACD、布林带、ATR(14) 与 60 日箱体分位，自动输出精确到 `0.001` 的参考买点区间、加仓支撑位、分批止盈位、止损位、估算盈亏比与量能标准。
+5. **多形态交付**
+   - **Web 复盘终端**：顶部一键切换 **`个股科技龙头`** 与 **`ETF 规模龙波段`**，暗色机构终端 UI、分时均线与 60 日布林带 SVG 图、深度拆解抽屉、板块权限开关。
    - **CLI 命令行 + 研报导出**：一键生成 Markdown 研报与可离线分享的独立 HTML 报告。
    - **交易日定时调度 + Webhook 推送**：支持 11:32 / 15:05 自动扫描并推送至飞书、钉钉或企业微信。
 
@@ -31,39 +34,40 @@
 pip install -e ".[dev]"
 ```
 
-### 2. 命令行一键扫描
+### 2. 命令行一键扫描（Windows 建议将 `ashare-hunter` 替换为 `py -m ashare_hunter`）
 
 ```bash
-# 午盘收盘（11:30）实时扫描，寻找下午可介入标的
-ashare-hunter scan --session midday
+# 午盘收盘（11:30）实时扫描个股科技龙头
+py -m ashare_hunter scan --session midday
 
-# 全天收盘（15:00）实时复盘，生成次日交易计划
-ashare-hunter scan --session close
+# 全天收盘（15:00）实时复盘个股科技龙头（无双创权限可加 --main-only）
+py -m ashare_hunter scan --session close
 
-# 若账户无科创板/创业板权限，仅看主板 10% 标的
-ashare-hunter scan --session close --main-only
+# 全市场 29 大主流板块规模第一 ETF 波段扫描
+py -m ashare_hunter etf
 
-# 仅聚焦 AI + 华为生态两大主线
-ashare-hunter scan --session close --themes ai,huawei
+# 仅扫描科技主线与宽基 ETF
+py -m ashare_hunter etf --category 科技主线,宽基指数
 
-# 无网环境体验完整流程（离线模拟数据）
-ashare-hunter scan --session close --mock
+# 无网环境体验（离线模拟数据）
+py -m ashare_hunter scan --session close --mock
+py -m ashare_hunter etf --mock
 ```
 
-扫描完成后会自动在 `reports/` 下生成 `YYYY-MM-DD_midday.md` / `.html` 或 `YYYY-MM-DD_close.md` / `.html`，并归档至 `data/ashare_hunter.db`。
+扫描完成后会自动在 `reports/` 下生成 Markdown 与独立 HTML 报告，并归档至 `data/ashare_hunter.db`。
 
 ### 3. 启动 Web 交互式复盘终端
 
 ```bash
-ashare-hunter serve --host 127.0.0.1 --port 8000
+py -m ashare_hunter serve --host 127.0.0.1 --port 8000
 ```
 
-在浏览器打开 `http://127.0.0.1:8000`，即可切换「午盘 11:30 / 收盘 15:00」、调整板块权限、点击科技主线联动筛选，并点击任意标的查看分时均价图与双轨评分拆解。
+在浏览器打开 `http://127.0.0.1:8000`，顶部可一键切换 **「个股科技龙头」** 与 **「ETF 规模龙波段」**。
 
 ### 4. 开启每日自动定时复盘（11:32 & 15:05）
 
 ```bash
-ashare-hunter schedule
+py -m ashare_hunter schedule
 ```
 
 如需推送到飞书 / 钉钉 / 企业微信，在 `config/strategy.yaml` 中填入 Webhook 或配置环境变量：
@@ -75,7 +79,8 @@ ashare-hunter schedule
 
 ## 策略自定义
 
-所有策略阈值、科技主线关键词词典、双轨评分权重与风控规则均集中在 `config/strategy.yaml`，无需改动代码即可按个人交易风格调优。
+- 个股科技龙头策略参数：`config/strategy.yaml`
+- 全市场 ETF 板块词典与波段参数：`config/etf_sectors.yaml`
 
 ---
 
