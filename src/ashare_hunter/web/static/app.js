@@ -304,8 +304,14 @@
           </td>
           <td class="spark-cell">${buildSparkline(c.tech?.intraday_points)}</td>
           <td class="num">
-            <div>${Number(c.amount_yi).toFixed(1)}亿</div>
-            <div class="stock-cell-sub">${isMidday ? "折全天 " + Number(c.est_amount_yi).toFixed(1) + "亿" : "换手 " + Number(c.turnover_pct).toFixed(1) + "%"}</div>
+            <div>
+              ${Number(c.amount_yi).toFixed(1)}亿
+              ${c.volume_profile?.volume_grade ? `<span class="vol-pill ${["健康放量", "温和放量"].includes(c.volume_profile.volume_grade) ? "ok" : ["爆量分歧", "天量滞涨"].includes(c.volume_profile.volume_grade) ? "warn" : "mid"}">${esc(c.volume_profile.volume_grade)}</span>` : ""}
+            </div>
+            <div class="stock-cell-sub">
+              ${isMidday ? "折全天 " + Number(c.est_amount_yi).toFixed(1) + "亿" : "换手 " + Number(c.turnover_pct).toFixed(1) + "%"}
+              ${c.volume_profile?.vol_ratio_prev1d ? " · 昨" + Number(c.volume_profile.vol_ratio_prev1d).toFixed(2) + "x" : ""}
+            </div>
           </td>
           <td class="num">
             <div>${popStr}</div>
@@ -333,7 +339,7 @@
             <th>买点策略</th>
             <th>现价 / 涨幅</th>
             <th>分时均线</th>
-            <th>成交额 / 换手</th>
+            <th>成交额 / 量能评级</th>
             <th>东财人气 / 量比</th>
             <th>双轨综合分</th>
           </tr>
@@ -450,6 +456,8 @@
     const kl = c.key_levels || {};
     const sc = c.score || {};
     const tech = c.tech || {};
+    const vp = c.volume_profile || null;
+    const isMidday = state.report?.session === "midday";
 
     els.drawerTitleRow.innerHTML = `
       <span class="drawer-stock-name">${esc(c.name)}</span>
@@ -466,6 +474,47 @@
       </div>
     `;
 
+    const volCls = vp
+      ? ["健康放量", "温和放量"].includes(vp.volume_grade)
+        ? "ok"
+        : ["爆量分歧", "天量滞涨"].includes(vp.volume_grade)
+        ? "warn"
+        : "mid"
+      : "mid";
+
+    const volumeSectionHtml = vp
+      ? `
+      <div class="drawer-section">
+        <h3>
+          量能量化诊断与盘中观察锚
+          <span class="vol-pill ${volCls}">${esc(vp.volume_grade || "平量承接")}</span>
+        </h3>
+        <p style="margin:0 0 10px;color:var(--text-secondary);font-size:12px;">${esc(vp.volume_comment || "")}</p>
+        <div class="levels-grid num">
+          <div class="level-box"><label>相对昨日量比</label><strong>${Number(vp.vol_ratio_prev1d || 0).toFixed(2)}x</strong></div>
+          <div class="level-box"><label>相对5日均量</label><strong>${Number(vp.vol_ratio_5d || 0).toFixed(2)}x</strong></div>
+          <div class="level-box"><label>进攻量占比</label><strong class="${Number(vp.up_vol_ratio_pct || 0) >= 52 ? "up" : ""}">${Number(vp.up_vol_ratio_pct || 0).toFixed(0)}%</strong></div>
+          <div class="level-box"><label>早盘30分成交</label><strong>${Number(vp.first_30m_amount_yi || 0).toFixed(2)}亿 (${Number(vp.first_30m_share_pct || 0).toFixed(0)}%)</strong></div>
+          <div class="level-box"><label>昨日 / 5日均额</label><strong>${Number(vp.prev_day_amount_yi || 0).toFixed(1)} / ${Number(vp.avg_5d_amount_yi || 0).toFixed(1)}亿</strong></div>
+          ${
+            isMidday
+              ? `<div class="level-box"><label>下午补量参考</label><strong>${Number(vp.afternoon_target_yi || 0).toFixed(2)}亿</strong></div>`
+              : `<div class="level-box"><label>次日9:25竞价参考</label><strong>${Number(vp.next_auction_min_yi || 0).toFixed(2)}~${Number(vp.next_auction_max_yi || 0).toFixed(2)}亿</strong></div>`
+          }
+        </div>
+        ${
+          !isMidday
+            ? `<div class="levels-grid num" style="margin-top:8px;grid-template-columns:1fr 1fr;">
+                <div class="level-box"><label>次日10:00前进攻放量锚</label><strong class="up">≥ ${Number(vp.next_30m_attack_yi || 0).toFixed(2)}亿</strong></div>
+                <div class="level-box"><label>次日10:00前缩量低吸锚</label><strong class="down">≤ ${Number(vp.next_30m_dip_max_yi || 0).toFixed(2)}亿</strong></div>
+              </div>`
+            : ""
+        }
+        ${vp.volume_guide ? `<div class="volume-guide-box"><strong>实盘量能标准：</strong>${esc(vp.volume_guide)}</div>` : ""}
+      </div>
+    `
+      : "";
+
     els.drawerContent.innerHTML = `
       <div class="drawer-section">
         <h3>分时价格 vs 均价线 (VWAP)</h3>
@@ -477,6 +526,8 @@
           ${buildSparkline(tech.intraday_points, 490, 120)}
         </div>
       </div>
+
+      ${volumeSectionHtml}
 
       <div class="drawer-section">
         <h3>操作剧本与关键参考位</h3>

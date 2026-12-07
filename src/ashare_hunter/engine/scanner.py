@@ -6,10 +6,10 @@ from typing import Any
 
 from ashare_hunter.config import StrategyConfig
 from ashare_hunter.data.base import DataProvider
-from ashare_hunter.engine.buy_planner import plan_trade_action
+from ashare_hunter.engine.buy_planner import build_volume_guide, plan_trade_action
 from ashare_hunter.engine.leader_scorer import score_candidate
 from ashare_hunter.engine.market_mood import evaluate_market_sentiment
-from ashare_hunter.engine.technicals import compute_technical_metrics
+from ashare_hunter.engine.technicals import compute_technical_metrics, compute_volume_profile
 from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
 from ashare_hunter.models import (
     BoardType,
@@ -233,6 +233,16 @@ class TechLeaderScanner:
                 zb_item=zb_item,
             )
 
+            vol_profile = compute_volume_profile(
+                quote=q,
+                minute_bars=minute_map.get(code, []),
+                daily_bars=daily_map.get(code, []),
+                session=session,
+                tech=tech,
+                amount_scale_factor=scale,
+            )
+            vol_profile.volume_guide = build_volume_guide(session, plan.buy_strategy, vol_profile)
+
             combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
             lbc = zt_item.limit_up_days if zt_item else 0
             zt_stat_label = ""
@@ -278,6 +288,7 @@ class TechLeaderScanner:
                 risk_flags=combined_risks[:5],
                 score=score,
                 tech=tech,
+                volume_profile=vol_profile,
             )
             all_candidates.append(candidate)
 

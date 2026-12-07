@@ -147,3 +147,30 @@ def test_midday_and_close_buyability_and_guardrails() -> None:
     )
     assert all(c.board == BoardType.MAIN for c in main_only.buyable_picks)
     assert len(main_only.buyable_picks) > 0
+
+
+def test_volume_profile_metrics_and_action_anchors() -> None:
+    cfg = load_config()
+    scanner = TechLeaderScanner(cfg, MockMarketDataProvider(), db=None)
+
+    close_report = scanner.run_scan(SessionType.CLOSE, save_to_db=False)
+    cs = next(c for c in close_report.buyable_picks if c.code == "000158")
+    vp = cs.volume_profile
+    assert vp.today_amount_yi > 0
+    assert vp.prev_day_amount_yi > 0
+    assert vp.avg_5d_amount_yi > 0
+    assert vp.vol_ratio_prev1d > 0
+    assert vp.first_30m_amount_yi > 0
+    assert 0.0 < vp.first_30m_share_pct <= 100.0
+    assert 0.0 <= vp.up_vol_ratio_pct <= 100.0
+    assert vp.next_auction_min_yi > 0 and vp.next_auction_max_yi > vp.next_auction_min_yi
+    assert vp.next_30m_attack_yi > vp.next_30m_dip_max_yi > 0
+    assert "9:25" in vp.volume_guide and "10:00" in vp.volume_guide
+
+    midday_report = scanner.run_scan(SessionType.MIDDAY, save_to_db=False)
+    cs_mid = next(c for c in midday_report.buyable_picks if c.code == "000158")
+    vp_mid = cs_mid.volume_profile
+    assert vp_mid.est_full_day_amount_yi > vp_mid.today_amount_yi
+    assert vp_mid.afternoon_target_yi > 0
+    assert "13:00–15:00" in vp_mid.volume_guide
+

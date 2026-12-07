@@ -973,6 +973,41 @@ html, body {
   font-size: 13px;
 }
 
+.vol-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-left: 4px;
+}
+
+.vol-pill.ok {
+  background: var(--up-soft);
+  color: #fca5a5;
+}
+
+.vol-pill.mid {
+  background: var(--cyan-soft);
+  color: #7dd3fc;
+}
+
+.vol-pill.warn {
+  background: var(--amber-soft);
+  color: #fcd34d;
+}
+
+.volume-guide-box {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
 .concept-chips {
   display: flex;
   flex-wrap: wrap;

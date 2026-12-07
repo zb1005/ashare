@@ -76,6 +76,13 @@ def render_markdown_report(report: ScanReport) -> str:
             if cand.reasons:
                 lines.append(f"- **入选理由**：{'；'.join(cand.reasons)}")
             lines.append(f"- **操作剧本**：{cand.action_plan}")
+            vp = cand.volume_profile
+            lines.append(
+                f"- **量能诊断**：`{vp.volume_grade}` | 昨日量比 `{vp.vol_ratio_prev1d:.2f}x` | 5日均量比 `{vp.vol_ratio_5d:.2f}x` | "
+                f"早盘30分 `{vp.first_30m_amount_yi:.2f}亿` ({vp.first_30m_share_pct:.0f}%) | 进攻量占比 `{vp.up_vol_ratio_pct:.0f}%`"
+            )
+            if vp.volume_guide:
+                lines.append(f"- **量能实操锚**：{vp.volume_guide}")
             lines.append(
                 f"- **关键参考位**：分时均价 `{kl.support_vwap:.2f}` | MA5 `{kl.support_ma5:.2f}` | "
                 f"MA10 `{kl.support_ma10:.2f}` | 压力位 `{kl.resistance_high:.2f}` | 止损参考 `{kl.stop_loss_ref:.2f}`"

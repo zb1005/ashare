@@ -278,6 +278,27 @@ class KeyLevels(BaseModel):
     stop_loss_ref: float = 0.0
 
 
+class VolumeProfile(BaseModel):
+    today_amount_yi: float = 0.0          # 当前实际成交额（亿元）
+    est_full_day_amount_yi: float = 0.0   # 全天等效成交额（午盘按1.7x折算，亿元）
+    prev_day_amount_yi: float = 0.0       # 昨日全天成交额（亿元）
+    avg_5d_amount_yi: float = 0.0         # 近5日日均成交额（亿元）
+    vol_ratio_prev1d: float = 1.0         # 相对昨日量比（折算全天 / 昨日）
+    vol_ratio_5d: float = 1.0             # 相对5日均量倍比（折算全天 / 5日均）
+    first_30m_amount_yi: float = 0.0      # 早盘前30分钟（09:30-10:00）成交额（亿元）
+    first_30m_share_pct: float = 0.0      # 早盘30分钟占当日成交额比例（%）
+    up_vol_ratio_pct: float = 50.0        # 进攻量能占比（上涨/均线上方分钟成交量占比，%）
+    volume_grade: str = "平量承接"        # 健康放量 / 温和放量 / 平量承接 / 健康缩量 / 爆量分歧 / 天量滞涨 / 缩量一字
+    volume_comment: str = ""              # 当日量能直白诊断
+    next_auction_min_yi: float = 0.0      # 次日9:25竞价达标参考下限（亿元）
+    next_auction_max_yi: float = 0.0      # 次日9:25竞价过热预警上限（亿元）
+    next_30m_attack_yi: float = 0.0       # 次日10:00前放量进攻参考额（亿元）
+    next_30m_dip_max_yi: float = 0.0      # 次日10:00前缩量低吸上限额（亿元）
+    afternoon_target_yi: float = 0.0      # 午盘模式：下午13:00-15:00健康补量参考（亿元）
+    volume_guide: str = ""                # 按策略定制的具体量能实操标准（精确到亿）
+
+
+
 class StockCandidate(BaseModel):
     code: str
     name: str
@@ -323,6 +344,7 @@ class StockCandidate(BaseModel):
 
     score: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
     tech: TechnicalMetrics = Field(default_factory=TechnicalMetrics)
+    volume_profile: VolumeProfile = Field(default_factory=VolumeProfile)
 
 
 class LadderTier(BaseModel):

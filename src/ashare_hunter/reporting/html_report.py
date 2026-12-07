@@ -79,6 +79,11 @@ def _render_candidate_card(c: StockCandidate) -> str:
 
       <div class="chips-row">{concepts_html}</div>
       <p class="action-plan"><strong>操作剧本：</strong>{esc(c.action_plan)}</p>
+      <p class="action-plan" style="font-size:13px;color:#cbd5e1;">
+        <strong>量能诊断（{esc(c.volume_profile.volume_grade)}）：</strong>
+        昨日 {c.volume_profile.vol_ratio_prev1d:.2f}x · 5日 {c.volume_profile.vol_ratio_5d:.2f}x · 早盘30分 {c.volume_profile.first_30m_amount_yi:.2f}亿({c.volume_profile.first_30m_share_pct:.0f}%) · 进攻量占比 {c.volume_profile.up_vol_ratio_pct:.0f}%。
+        {esc(c.volume_profile.volume_guide)}
+      </p>
       <div class="levels-bar">
         <span>分时均价 <b>{kl.support_vwap:.2f}</b></span>
         <span>MA5 <b>{kl.support_ma5:.2f}</b></span>

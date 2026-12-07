@@ -12,6 +12,7 @@ from ashare_hunter.models import (
     SessionType,
     StockQuote,
     TechnicalMetrics,
+    VolumeProfile,
 )
 
 
@@ -332,3 +333,62 @@ def plan_trade_action(
         key_levels=key_levels,
         extra_risk_flags=extra_risks,
     )
+
+
+def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfile) -> str:
+    """Generate concrete per-stock volume thresholds (in 亿元) tailored to the session & strategy."""
+    if session == SessionType.MIDDAY:
+        aft_lo = round(vp.afternoon_target_yi * 0.75, 2)
+        aft_hi = round(vp.afternoon_target_yi * 1.35, 2)
+        if buy_strategy in ("午盘半路领涨", "20cm午盘半路", "冲板确认/打板观察"):
+            return (
+                f"上午已成交 {vp.today_amount_yi:.2f} 亿（早盘30分 {vp.first_30m_amount_yi:.2f} 亿，折全天约 {vp.est_full_day_amount_yi:.1f} 亿，"
+                f"为昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均量 {vp.vol_ratio_5d:.2f}x）。"
+                f"下午观察锚：13:00–15:00 温和补量 {aft_lo:.2f}~{aft_hi:.2f} 亿且进攻量占优为健康；若 13:30 前无量横盘或单边放量砸破分时均线则放弃。"
+            )
+        if buy_strategy == "炸板回封观察":
+            return (
+                f"上午分歧换手成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x，进攻量占比 {vp.up_vol_ratio_pct:.0f}%）。"
+                f"下午观察锚：回踩均价线时要显著缩量；再次拉升冲板时 15 分钟内需放量补足 {round(vp.today_amount_yi * 0.25, 2):.2f} 亿以上，才确认资金回流回封。"
+            )
+        if buy_strategy == "趋势中军低吸":
+            return (
+                f"上午成交 {vp.today_amount_yi:.2f} 亿（5日均量 {vp.avg_5d_amount_yi:.1f} 亿，相对昨日 {vp.vol_ratio_prev1d:.2f}x）。"
+                f"下午观察锚：回踩 MA5/分时均线时缩量（下午增量不超过 {aft_lo:.2f} 亿）且跌幅收窄是理想低吸量；若突然放巨量向下砸盘则严禁接飞刀。"
+            )
+        return (
+            f"上午成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x，评级：{vp.volume_grade}）。"
+            f"下午关注封单或分时均线处承接量能变化，避免无量空涨与放量破位。"
+        )
+
+    # Full-day CLOSE -> Next trading day concrete anchors (9:25 auction + 10:00 first 30m)
+    if buy_strategy == "次日换手接力":
+        return (
+            f"今日成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿）。"
+            f"次日量能锚：① 9:25 集合竞价理想成交 {vp.next_auction_min_yi:.2f}~{vp.next_auction_max_yi:.2f} 亿（占今日 5%~12%），"
+            f"低于 {round(vp.next_auction_min_yi * 0.6, 2):.2f} 亿偏弱、高于 {round(vp.next_auction_max_yi * 1.6, 2):.2f} 亿防爆量兑现；"
+            f"② 10:00 前成交达到 {vp.next_30m_attack_yi:.2f} 亿以上且股价站稳均价线，说明换手承接合格。"
+        )
+    if buy_strategy == "次日弱转强观察":
+        return (
+            f"今日分歧成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x，进攻量占比 {vp.up_vol_ratio_pct:.0f}%）。"
+            f"次日量能锚：① 9:25 竞价需放量承接，理想达 {vp.next_auction_min_yi:.2f}~{vp.next_auction_max_yi:.2f} 亿并红盘高开；"
+            f"② 开盘前 30 分钟（10:00 前）成交达 {vp.next_30m_attack_yi:.2f} 亿左右并快速翻上昨日均价，才确认弱转强，缩量低开直接放弃。"
+        )
+    if buy_strategy == "20cm弹性先锋":
+        return (
+            f"今日放量成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日 {vp.vol_ratio_5d:.2f}x）。"
+            f"次日量能锚：若早盘回踩低吸，10:00 前缩量在 {vp.next_30m_dip_max_yi:.2f} 亿以内且不破 MA5 最安全；"
+            f"若二波放量突破今日高点，10:00 前需达 {vp.next_30m_attack_yi:.2f} 亿以上确认资金接力。"
+        )
+    if buy_strategy in ("均线分歧低吸", "趋势加速跟随"):
+        return (
+            f"今日成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿，评级：{vp.volume_grade}）。"
+            f"次日量能锚：① 回踩 5日/10日线低吸时，10:00 前成交控制在 {vp.next_30m_dip_max_yi:.2f} 亿以内（缩量洗盘不恐慌）；"
+            f"② 突破转强跟随则需 10:00 前放量至 {vp.next_30m_attack_yi:.2f} 亿以上且红盘进攻量占优。"
+        )
+    return (
+        f"今日成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿）。"
+        f"次日 9:25 关注竞价承接（参考 {vp.next_auction_min_yi:.2f}~{vp.next_auction_max_yi:.2f} 亿）及 10:00 前放量方向。"
+    )
+

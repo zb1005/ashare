@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from ashare_hunter.models import DailyBar, MinuteBar, SessionType, StockQuote, TechnicalMetrics
+from ashare_hunter.models import (
+    DailyBar,
+    MinuteBar,
+    SessionType,
+    StockQuote,
+    TechnicalMetrics,
+    VolumeProfile,
+)
 
 
 def compute_technical_metrics(
@@ -158,3 +165,149 @@ def compute_technical_metrics(
         zt_count_20d=zt_count_20d,
         intraday_points=sampled_points,
     )
+
+
+def _estimate_bar_amount_yi(bar: DailyBar) -> float:
+    avg_p = (bar.open + bar.close + bar.high + bar.low) / 4.0
+    if avg_p <= 0 or bar.volume_hands <= 0:
+        return 0.0
+    return round((bar.volume_hands * 100.0 * avg_p) / 1e8, 2)
+
+
+def compute_volume_profile(
+    quote: StockQuote,
+    minute_bars: list[MinuteBar],
+    daily_bars: list[DailyBar],
+    session: SessionType,
+    tech: TechnicalMetrics,
+    amount_scale_factor: float = 1.0,
+) -> VolumeProfile:
+    """Quantify concrete intraday volume benchmarks, attack-volume share, and actionable thresholds."""
+    today_amt = round(quote.amount_yi, 2)
+    est_full_amt = round(quote.amount_yi * amount_scale_factor, 2)
+
+    # 1. Historical volume baseline (yesterday & prior 5-day average)
+    prev_bars = daily_bars[:-1] if len(daily_bars) >= 2 else daily_bars
+    if prev_bars:
+        prev_day_bar = prev_bars[-1]
+        prev_day_amt = _estimate_bar_amount_yi(prev_day_bar)
+        prev_day_vol = prev_day_bar.volume_hands
+        prior5 = prev_bars[-5:]
+        avg_5d_amt = round(sum(_estimate_bar_amount_yi(b) for b in prior5) / len(prior5), 2)
+        avg_5d_vol = sum(b.volume_hands for b in prior5) / len(prior5)
+    else:
+        prev_day_amt = round(today_amt / max(quote.volume_ratio, 0.2), 2)
+        prev_day_vol = 0.0
+        avg_5d_amt = prev_day_amt
+        avg_5d_vol = 0.0
+
+    cur_vol_scaled = quote.volume_hands * amount_scale_factor
+    if prev_day_vol > 0 and cur_vol_scaled > 0:
+        vol_ratio_prev1d = round(cur_vol_scaled / prev_day_vol, 2)
+    elif prev_day_amt > 0:
+        vol_ratio_prev1d = round(est_full_amt / prev_day_amt, 2)
+    else:
+        vol_ratio_prev1d = round(quote.volume_ratio, 2)
+
+    if avg_5d_vol > 0 and cur_vol_scaled > 0:
+        vol_ratio_5d = round(cur_vol_scaled / avg_5d_vol, 2)
+    else:
+        vol_ratio_5d = round(tech.vol_ratio_5d or quote.volume_ratio, 2)
+
+    # 2. Intraday minute volume structure: first 30m share & buying-pressure (up-minute) volume share
+    bars = minute_bars
+    if session == SessionType.MIDDAY and bars:
+        morning_bars = [b for b in bars if b.time <= "1130"]
+        if len(morning_bars) >= 15 and quote.timestamp and len(quote.timestamp) >= 12 and quote.timestamp[8:12] <= "1259":
+            bars = morning_bars
+
+    first_30m_amt = 0.0
+    up_vol = 0.0
+    down_vol = 0.0
+
+    if bars:
+        first_30_candidates = [b for b in bars if b.time <= "1000"]
+        if first_30_candidates:
+            first_30m_amt = round(first_30_candidates[-1].cum_amount / 1e8, 2)
+
+        for i in range(1, len(bars)):
+            dv = max(0.0, bars[i].cum_volume_hands - bars[i - 1].cum_volume_hands)
+            if dv <= 0:
+                continue
+            cur_vwap = (
+                bars[i].cum_amount / (bars[i].cum_volume_hands * 100.0)
+                if bars[i].cum_volume_hands > 0 and bars[i].cum_amount > 0
+                else bars[i].price
+            )
+            if bars[i].price > bars[i - 1].price:
+                up_vol += dv
+            elif bars[i].price < bars[i - 1].price:
+                down_vol += dv
+            else:
+                if bars[i].price >= cur_vwap * 0.999:
+                    up_vol += dv * 0.72
+                    down_vol += dv * 0.28
+                else:
+                    up_vol += dv * 0.28
+                    down_vol += dv * 0.72
+
+    if first_30m_amt <= 0 and today_amt > 0:
+        first_30m_amt = round(today_amt * (0.42 if session == SessionType.MIDDAY else 0.28), 2)
+    first_30m_share = round(min(100.0, (first_30m_amt / max(today_amt, 0.01)) * 100.0), 1)
+    up_vol_ratio = (
+        round((up_vol / (up_vol + down_vol)) * 100.0, 1)
+        if (up_vol + down_vol) > 0
+        else (65.0 if quote.pct_chg >= 2.0 else (42.0 if quote.pct_chg < -1.0 else 52.0))
+    )
+
+    # 3. Classify intraday volume quality grade
+    ref_ratio = max(vol_ratio_prev1d, vol_ratio_5d * 0.9)
+    if quote.is_one_word_limit_up:
+        grade = "缩量一字"
+        comment = f"无量一字封死（相对昨日 {vol_ratio_prev1d:.2f}x），筹码高度锁仓但难以直接买入。"
+    elif ref_ratio >= 2.6 and (tech.pullback_from_high_pct >= 5.0 or (not quote.is_limit_up and up_vol_ratio < 48.0)):
+        grade = "天量滞涨"
+        comment = f"放量过猛且承接走弱（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x，进攻量占比仅 {up_vol_ratio:.0f}%），警惕高位筹码松动。"
+    elif ref_ratio >= 2.4:
+        grade = "爆量分歧"
+        comment = f"大幅爆量换手（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x，进攻量占比 {up_vol_ratio:.0f}%），分歧充分但需防次日承接力不足。"
+    elif 1.3 <= ref_ratio < 2.4 and up_vol_ratio >= 52.0:
+        grade = "健康放量"
+        comment = f"黄金倍量区间（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x），上涨放量回调缩量（进攻量占比 {up_vol_ratio:.0f}%），量价配合理想。"
+    elif 1.15 <= ref_ratio < 2.4:
+        grade = "温和放量"
+        comment = f"温和放大成交（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x，进攻量占比 {up_vol_ratio:.0f}%），资金主动性提升。"
+    elif 0.75 <= ref_ratio < 1.15:
+        grade = "平量承接"
+        comment = f"量能与前期基本持平（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x），筹码结构平稳，适合沿均线顺势跟踪。"
+    else:
+        grade = "健康缩量"
+        comment = f"较昨日明显缩量（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x），抛压减轻，适合回踩支撑缩量低吸，突破需等补量。"
+
+    # 4. Concrete actionable numeric volume anchors (in 亿元)
+    anchor_base = max(est_full_amt if session == SessionType.MIDDAY else today_amt, 0.5)
+    next_auction_min = round(anchor_base * 0.05, 2)
+    next_auction_max = round(anchor_base * 0.12, 2)
+    next_30m_attack = round(anchor_base * 0.40, 2)
+    next_30m_dip_max = round(anchor_base * 0.28, 2)
+    afternoon_target = round(today_amt * 0.65, 2)  # Typical healthy afternoon补量 ≈ 60%~75% of morning amount
+
+    return VolumeProfile(
+        today_amount_yi=today_amt,
+        est_full_day_amount_yi=est_full_amt,
+        prev_day_amount_yi=prev_day_amt,
+        avg_5d_amount_yi=avg_5d_amt,
+        vol_ratio_prev1d=vol_ratio_prev1d,
+        vol_ratio_5d=vol_ratio_5d,
+        first_30m_amount_yi=first_30m_amt,
+        first_30m_share_pct=first_30m_share,
+        up_vol_ratio_pct=up_vol_ratio,
+        volume_grade=grade,
+        volume_comment=comment,
+        next_auction_min_yi=next_auction_min,
+        next_auction_max_yi=next_auction_max,
+        next_30m_attack_yi=next_30m_attack,
+        next_30m_dip_max_yi=next_30m_dip_max,
+        afternoon_target_yi=afternoon_target,
+    )
+
