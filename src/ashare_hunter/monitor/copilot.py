@@ -1,0 +1,882 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+import uuid
+
+from ashare_hunter.config import StrategyConfig
+from ashare_hunter.data.live_provider import LiveMarketDataProvider
+from ashare_hunter.models import BoardType, IndexQuote, MinuteBar, ScanReport, StockCandidate, StockQuote
+from ashare_hunter.monitor.models import (
+    ConditionCheck,
+    LiveSignalItem,
+    MonitorAlert,
+    MonitorTickReport,
+    WatchItem,
+)
+from ashare_hunter.storage.cache_db import HunterDatabase
+
+CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def detect_market_phase(now_cn: datetime) -> tuple[str, bool, float]:
+    """Return (phase_label, is_trading_time, elapsed_trading_fraction_0_to_1)."""
+    if now_cn.weekday() >= 5:
+        return "休市复盘", False, 1.0
+    hm = now_cn.hour * 100 + now_cn.minute
+    if 915 <= hm < 930:
+        return "集合竞价", True, 0.06
+    if 930 <= hm < 1000:
+        mins = max(1, (now_cn.hour - 9) * 60 + (now_cn.minute - 30))
+        # First 30 mins carry ~32% of daily volume in A-share
+        return "早盘30分", True, round(0.06 + (mins / 30.0) * 0.26, 3)
+    if 1000 <= hm <= 1130:
+        mins = (now_cn.hour - 10) * 60 + now_cn.minute
+        return "上午主攻", True, round(0.32 + (mins / 90.0) * 0.26, 3)
+    if 1130 < hm < 1300:
+        return "午间休盘", False, 0.58
+    if 1300 <= hm < 1430:
+        mins = (now_cn.hour - 13) * 60 + now_cn.minute
+        return "午后实操", True, round(0.58 + (mins / 90.0) * 0.26, 3)
+    if 1430 <= hm <= 1500:
+        mins = (now_cn.hour - 14) * 60 + (now_cn.minute - 30)
+        return "尾盘风控", True, round(0.84 + (mins / 30.0) * 0.16, 3)
+    return "休市复盘", False, 1.0
+
+
+def watch_item_from_candidate(
+    cand: StockCandidate,
+    *,
+    report_id: str,
+    source_session: str,
+    source_date: str,
+    is_benchmark: bool = False,
+) -> WatchItem:
+    vp = cand.volume_profile
+    kl = cand.key_levels
+    now_str = datetime.now(CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    base_amt = vp.today_amount_yi if vp.today_amount_yi > 0 else cand.amount_yi
+    est_full = vp.est_full_day_amount_yi if vp.est_full_day_amount_yi > 0 else max(cand.est_amount_yi, base_amt)
+    auc_min = vp.next_auction_min_yi if vp.next_auction_min_yi > 0 else round(max(est_full, 0.5) * 0.05, 2)
+    auc_max = vp.next_auction_max_yi if vp.next_auction_max_yi > 0 else round(max(est_full, 0.5) * 0.12, 2)
+    att_30 = vp.next_30m_attack_yi if vp.next_30m_attack_yi > 0 else round(max(est_full, 0.5) * 0.40, 2)
+    dip_30 = vp.next_30m_dip_max_yi if vp.next_30m_dip_max_yi > 0 else round(max(est_full, 0.5) * 0.28, 2)
+    aft_tgt = vp.afternoon_target_yi if vp.afternoon_target_yi > 0 else round(max(base_amt, 0.5) * 0.65, 2)
+
+    return WatchItem(
+        code=cand.code,
+        name=cand.name,
+        board=cand.board,
+        board_label=cand.board_label,
+        source_report_id=report_id,
+        source_session=source_session,
+        source_date=source_date,
+        primary_theme_name=cand.primary_theme_name,
+        leader_role=cand.leader_role,
+        is_benchmark=is_benchmark or (cand.leader_role == "板块风向标"),
+        buy_strategy=cand.buy_strategy,
+        plan_price=cand.price,
+        plan_vwap=kl.support_vwap or cand.tech.vwap or cand.price,
+        plan_ma5=kl.support_ma5 or cand.tech.ma5 or round(cand.price * 0.96, 2),
+        plan_ma10=kl.support_ma10 or cand.tech.ma10 or round(cand.price * 0.92, 2),
+        plan_resistance=kl.resistance_high or round(cand.price * 1.05, 2),
+        plan_stop_loss=kl.stop_loss_ref or round(cand.price * 0.94, 2),
+        plan_amount_yi=round(est_full, 2),
+        plan_auction_min_yi=auc_min,
+        plan_auction_max_yi=auc_max,
+        plan_30m_attack_yi=att_30,
+        plan_30m_dip_max_yi=dip_30,
+        plan_afternoon_target_yi=aft_tgt,
+        plan_action_text=cand.action_plan,
+        plan_volume_guide=vp.volume_guide,
+        added_at=now_str,
+    )
+
+
+def build_watch_items_from_report(
+    report: ScanReport,
+    *,
+    max_picks: int = 8,
+    max_benchmarks: int = 3,
+    preserve_holdings: dict[str, WatchItem] | None = None,
+) -> list[WatchItem]:
+    items: list[WatchItem] = []
+    seen: set[str] = set()
+    preserve = preserve_holdings or {}
+
+    for cand in report.buyable_picks[:max_picks]:
+        if cand.code in seen:
+            continue
+        seen.add(cand.code)
+        w = watch_item_from_candidate(
+            cand,
+            report_id=report.report_id,
+            source_session=report.session.value,
+            source_date=report.trade_date,
+            is_benchmark=False,
+        )
+        if cand.code in preserve:
+            w.holding = preserve[cand.code].holding
+            w.cost_price = preserve[cand.code].cost_price
+            w.notes = preserve[cand.code].notes
+        items.append(w)
+
+    for bm in report.benchmarks[:max_benchmarks]:
+        if bm.code in seen:
+            continue
+        seen.add(bm.code)
+        w = watch_item_from_candidate(
+            bm,
+            report_id=report.report_id,
+            source_session=report.session.value,
+            source_date=report.trade_date,
+            is_benchmark=True,
+        )
+        items.append(w)
+
+    return items
+
+
+def _compute_live_intraday(
+    quote: StockQuote,
+    minute_bars: list[MinuteBar],
+) -> tuple[float, float, float, float, list[dict[str, float | str]]]:
+    """Return (live_vwap, momentum_5m_pct, up_vol_ratio_pct, pullback_from_high_pct, sampled_points)."""
+    vwap = 0.0
+    up_vol = 0.0
+    down_vol = 0.0
+    points: list[dict[str, float | str]] = []
+
+    def _safe_vwap(price: float, vol_hands: float, amount_yuan: float) -> float:
+        if vol_hands > 0 and amount_yuan > 0:
+            vh = amount_yuan / (vol_hands * 100.0)
+            if price > 0 and vh < price * 0.25:
+                vs = amount_yuan / vol_hands
+                if 0.5 * price <= vs <= 2.0 * price:
+                    return vs
+            if price <= 0 or (0.5 * price <= vh <= 2.0 * price):
+                return vh
+        return price
+
+    if minute_bars:
+        step = max(1, len(minute_bars) // 48)
+        for idx, b in enumerate(minute_bars):
+            cur_vwap = _safe_vwap(b.price, b.cum_volume_hands, b.cum_amount)
+            vwap = cur_vwap
+            if idx > 0:
+                dv = max(0.0, b.cum_volume_hands - minute_bars[idx - 1].cum_volume_hands)
+                if dv > 0:
+                    if b.price > minute_bars[idx - 1].price:
+                        up_vol += dv
+                    elif b.price < minute_bars[idx - 1].price:
+                        down_vol += dv
+                    elif b.price >= cur_vwap * 0.999:
+                        up_vol += dv * 0.70
+                        down_vol += dv * 0.30
+                    else:
+                        up_vol += dv * 0.30
+                        down_vol += dv * 0.70
+            if idx % step == 0 or idx == len(minute_bars) - 1:
+                points.append(
+                    {
+                        "t": f"{b.time[:2]}:{b.time[2:4]}" if len(b.time) == 4 else b.time,
+                        "p": round(b.price, 2),
+                        "v": round(cur_vwap, 2),
+                    }
+                )
+
+    if vwap <= 0:
+        vwap = _safe_vwap(quote.price, quote.volume_hands, quote.amount_yi * 1e8)
+
+    mom_5m = 0.0
+    if len(minute_bars) >= 6 and minute_bars[-6].price > 0:
+        mom_5m = round(((minute_bars[-1].price - minute_bars[-6].price) / minute_bars[-6].price) * 100.0, 2)
+
+    up_ratio = (
+        round((up_vol / (up_vol + down_vol)) * 100.0, 1)
+        if (up_vol + down_vol) > 0
+        else (60.0 if quote.pct_chg > 0.5 else (40.0 if quote.pct_chg < -0.5 else 50.0))
+    )
+    pb_high = round(max(0.0, ((quote.high - quote.price) / quote.high) * 100.0), 2) if quote.high > 0 else 0.0
+    return round(vwap, 2), mom_5m, up_ratio, pb_high, points
+
+
+def _evaluate_volume_progress(
+    watch: WatchItem,
+    quote: StockQuote,
+    phase: str,
+    elapsed_frac: float,
+) -> tuple[float, str, ConditionCheck]:
+    """Compare live amount against the strategy's frozen volume anchors for the current phase."""
+    amt = round(quote.amount_yi, 2)
+    is_dip_strat = watch.buy_strategy in ("均线分歧低吸", "趋势中军低吸")
+
+    if phase == "集合竞价":
+        lo = max(watch.plan_auction_min_yi, 0.05)
+        hi = max(watch.plan_auction_max_yi, lo * 2.0)
+        pct = round((amt / lo) * 100.0, 1)
+        if lo <= amt <= hi:
+            return pct, "竞价达标", ConditionCheck(label="量能进度", status="pass", detail=f"竞价 {amt:.2f}亿，落在理想区间 {lo:.2f}~{hi:.2f}亿")
+        if amt > hi * 1.4:
+            return pct, "竞价爆量", ConditionCheck(label="量能进度", status="warn", detail=f"竞价 {amt:.2f}亿 超过过热警戒线 {hi:.2f}亿，防高开兑现")
+        if amt < lo * 0.65:
+            return pct, "竞价缩量", ConditionCheck(label="量能进度", status="warn" if not is_dip_strat else "pass", detail=f"竞价 {amt:.2f}亿 偏缩量（目标 {lo:.2f}亿）")
+        return pct, "竞价偏温和", ConditionCheck(label="量能进度", status="wait", detail=f"竞价 {amt:.2f}亿（参考 {lo:.2f}~{hi:.2f}亿）")
+
+    if phase == "早盘30分":
+        if is_dip_strat:
+            cap = max(watch.plan_30m_dip_max_yi, 0.2)
+            pct = round((amt / cap) * 100.0, 1)
+            if amt <= cap:
+                return pct, "缩量合格", ConditionCheck(label="量能进度", status="pass", detail=f"早盘成交 {amt:.2f}亿 ≤ 缩量低吸上限 {cap:.2f}亿")
+            return pct, "早盘放量", ConditionCheck(label="量能进度", status="warn", detail=f"早盘成交 {amt:.2f}亿 超过缩量上限 {cap:.2f}亿，留意是否承接放量或砸盘")
+        target = max(watch.plan_30m_attack_yi * min(1.0, max(elapsed_frac / 0.32, 0.35)), 0.15)
+        pct = round((amt / target) * 100.0, 1)
+        if 80.0 <= pct <= 220.0:
+            return pct, "早盘放量达标", ConditionCheck(label="量能进度", status="pass", detail=f"早盘成交 {amt:.2f}亿（达成节奏 {pct:.0f}%，目标 {watch.plan_30m_attack_yi:.2f}亿）")
+        if pct > 220.0:
+            return pct, "早盘爆量", ConditionCheck(label="量能进度", status="warn", detail=f"早盘成交 {amt:.2f}亿 放量过猛（{pct:.0f}%），谨防剧烈分歧")
+        return pct, "早盘量能偏弱", ConditionCheck(label="量能进度", status="wait", detail=f"早盘成交 {amt:.2f}亿（节奏 {pct:.0f}%，偏慢）")
+
+    # Intraday / afternoon / close progress against full-day baseline
+    expected = max(watch.plan_amount_yi * max(elapsed_frac, 0.25), 0.3)
+    pct = round((amt / expected) * 100.0, 1)
+    if is_dip_strat:
+        if 45.0 <= pct <= 115.0:
+            return pct, "缩量/平量健康", ConditionCheck(label="量能进度", status="pass", detail=f"当前成交 {amt:.2f}亿（计划节奏 {pct:.0f}%），符合低吸温和量能")
+        if pct > 180.0 and quote.pct_chg < 0:
+            return pct, "放量下砸", ConditionCheck(label="量能进度", status="fail", detail=f"当前成交 {amt:.2f}亿（{pct:.0f}%）放量下跌，回避接飞刀")
+        return pct, "温和放量", ConditionCheck(label="量能进度", status="pass" if quote.pct_chg >= 0 else "warn", detail=f"当前成交 {amt:.2f}亿（计划节奏 {pct:.0f}%）")
+
+    if 85.0 <= pct <= 210.0:
+        return pct, "量能健康达标", ConditionCheck(label="量能进度", status="pass", detail=f"当前成交 {amt:.2f}亿（达成基准 {pct:.0f}%），量价配合健康")
+    if pct > 210.0:
+        return pct, "爆量分歧", ConditionCheck(label="量能进度", status="warn", detail=f"当前成交 {amt:.2f}亿（{pct:.0f}%）大幅爆量，防冲高回落")
+    return pct, "缩量观望", ConditionCheck(label="量能进度", status="wait", detail=f"当前成交 {amt:.2f}亿（基准节奏 {pct:.0f}%），需补量确认")
+
+
+def _evaluate_benchmark(
+    watch: WatchItem,
+    quote: StockQuote,
+    minute_bars: list[MinuteBar],
+    now_str: str,
+) -> LiveSignalItem:
+    vwap, mom_5m, up_ratio, pb_high, points = _compute_live_intraday(quote, minute_bars)
+    open_pct = round(((quote.open_price - quote.prev_close) / quote.prev_close) * 100.0, 2) if quote.prev_close > 0 else 0.0
+    vwap_diff = round(((quote.price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
+    seal_yi = quote.bid1_seal_yi
+
+    if quote.is_limit_up and seal_yi >= 0.35:
+        sig_code, sig_label, urgency = "BENCHMARK_OK", "风向标封单稳固", "normal"
+        guidance = f"买一封单 {seal_yi:.2f} 亿坚挺封死，{watch.primary_theme_name} 主线情绪稳固，同主线可买标的胜率提升。"
+        checks = [ConditionCheck(label="封板状态", status="pass", detail=f"封死涨停，买一封单 {seal_yi:.2f} 亿")]
+    elif quote.is_limit_up:
+        sig_code, sig_label, urgency = "BENCHMARK_OK", "风向标封板偏薄", "medium"
+        guidance = f"虽封涨停但封单偏薄（{seal_yi:.2f} 亿），密切留意是否随时开板分歧。"
+        checks = [ConditionCheck(label="封板状态", status="warn", detail=f"封单仅 {seal_yi:.2f} 亿，注意分歧")]
+    elif quote.pct_chg >= 4.0 and vwap_diff >= -0.5:
+        sig_code, sig_label, urgency = "BENCHMARK_WARN", "风向标开板换手", "warn"
+        guidance = f"风向标开板分歧（现涨 {quote.pct_chg:+.2f}%），同主线标的切忌盲目追高，观察能否回封稳住板块。"
+        checks = [ConditionCheck(label="封板状态", status="warn", detail=f"已开板换手，现涨 {quote.pct_chg:+.2f}%")]
+    else:
+        sig_code, sig_label, urgency = "BENCHMARK_WARN", "风向标走弱预警", "danger"
+        guidance = f"风向标大幅回落/核按钮（现 {quote.pct_chg:+.2f}%），{watch.primary_theme_name} 板块有退潮风险，立刻收紧同主线买入仓位！"
+        checks = [ConditionCheck(label="封板状态", status="fail", detail=f"走弱至 {quote.pct_chg:+.2f}%，板块承压")]
+
+    return LiveSignalItem(
+        watch=watch,
+        price=quote.price,
+        prev_close=quote.prev_close,
+        open_price=quote.open_price,
+        high=quote.high,
+        low=quote.low,
+        pct_chg=quote.pct_chg,
+        open_pct=open_pct,
+        amount_yi=round(quote.amount_yi, 2),
+        turnover_pct=quote.turnover_pct,
+        volume_ratio=quote.volume_ratio,
+        bid1_seal_yi=seal_yi,
+        is_limit_up=quote.is_limit_up,
+        is_limit_down=quote.limit_down_price > 0 and quote.price <= quote.limit_down_price + 0.015,
+        live_vwap=vwap,
+        vwap_diff_pct=vwap_diff,
+        pullback_from_high_pct=pb_high,
+        momentum_5m_pct=mom_5m,
+        up_vol_ratio_pct=up_ratio,
+        volume_progress_pct=100.0,
+        volume_status_label=f"封单{seal_yi:.2f}亿" if quote.is_limit_up else "开板换手",
+        signal_code=sig_code,
+        signal_label=sig_label,
+        urgency=urgency,
+        guidance=guidance,
+        checks=checks,
+        intraday_points=points,
+        updated_at=now_str,
+    )
+
+
+def _evaluate_watch_stock(
+    watch: WatchItem,
+    quote: StockQuote,
+    minute_bars: list[MinuteBar],
+    *,
+    phase: str,
+    elapsed_frac: float,
+    theme_bm_warn: bool,
+    now_str: str,
+) -> LiveSignalItem:
+    vwap, mom_5m, up_ratio, pb_high, points = _compute_live_intraday(quote, minute_bars)
+    open_pct = round(((quote.open_price - quote.prev_close) / quote.prev_close) * 100.0, 2) if quote.prev_close > 0 else 0.0
+    vwap_diff = round(((quote.price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
+    is_20cm = watch.board in (BoardType.CHINEXT, BoardType.STAR)
+    is_limit_down = quote.limit_down_price > 0 and quote.price <= quote.limit_down_price + 0.015
+
+    vol_pct, vol_label, vol_check = _evaluate_volume_progress(watch, quote, phase, elapsed_frac)
+
+    # Core structural condition checks
+    vwap_check = (
+        ConditionCheck(label="分时均线", status="pass", detail=f"站稳均价 {vwap:.2f} 上方（{vwap_diff:+.2f}%）")
+        if vwap_diff >= -0.35
+        else (
+            ConditionCheck(label="分时均线", status="warn", detail=f"略低于均价 {vwap:.2f}（{vwap_diff:+.2f}%）")
+            if vwap_diff >= -1.5
+            else ConditionCheck(label="分时均线", status="fail", detail=f"明显跌破均价 {vwap:.2f}（{vwap_diff:+.2f}%）")
+        )
+    )
+    bm_check = (
+        ConditionCheck(label="风向标状态", status="warn", detail=f"{watch.primary_theme_name}风向标开板/走弱，需控仓防分歧")
+        if theme_bm_warn
+        else ConditionCheck(label="风向标状态", status="pass", detail="主线情绪正常，无风向标核按钮警报")
+    )
+
+    pnl_pct: float | None = None
+    if watch.holding and watch.cost_price > 0:
+        pnl_pct = round(((quote.price - watch.cost_price) / watch.cost_price) * 100.0, 2)
+
+    stop_ref = watch.plan_stop_loss if watch.plan_stop_loss > 0 else round(quote.prev_close * 0.94, 2)
+    ma5_ref = watch.plan_ma5 if watch.plan_ma5 > 0 else round(quote.prev_close * 0.97, 2)
+    res_ref = watch.plan_resistance if watch.plan_resistance > 0 else round(quote.prev_close * 1.06, 2)
+
+    sig_code = "WAIT"
+    sig_label = "等待确认"
+    urgency = "normal"
+    guidance = ""
+    suggested_range = f"{min(vwap, quote.price):.2f}~{max(vwap, quote.price):.2f}"
+    price_check = ConditionCheck(label="价位条件", status="wait", detail=f"现价 {quote.price:.2f}（{quote.pct_chg:+.2f}%）观察中")
+
+    # ==================================================================
+    # BRANCH A: User is already HOLDING this stock -> Take-Profit / Stop-Loss Copilot
+    # ==================================================================
+    if watch.holding:
+        pnl_txt = f"当前浮盈 {pnl_pct:+.2f}%" if pnl_pct is not None else f"今日 {quote.pct_chg:+.2f}%"
+        if quote.price <= stop_ref or (pnl_pct is not None and pnl_pct <= -6.0) or is_limit_down:
+            sig_code, sig_label, urgency = "ABORT", "持仓破位 · 止损预警", "danger"
+            price_check = ConditionCheck(label="持仓风控", status="fail", detail=f"跌破止损线 {stop_ref:.2f}（{pnl_txt}）")
+            guidance = f"【持仓止损警告】现价 {quote.price:.2f} 已跌破计划止损位 {stop_ref:.2f}（{pnl_txt}），严禁扛单，按纪律果断减仓/止损！"
+        elif quote.is_limit_up:
+            sig_code, sig_label, urgency = "HOLD", "涨停持仓 · 盯封单", "normal"
+            price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"涨停封板（封单 {quote.bid1_seal_yi:.2f}亿，{pnl_txt}）")
+            guidance = f"【持仓享受溢价】已封涨停（买一封单 {quote.bid1_seal_yi:.2f} 亿，{pnl_txt}），继续格局持有；若午后放巨量反复炸板则可锁利减半。"
+        elif (pnl_pct is not None and pnl_pct >= 7.0) and (pb_high >= 3.2 or vwap_diff < -0.6 or theme_bm_warn):
+            sig_code, sig_label, urgency = "TAKE_PROFIT", "冲高回落 · 分批止盈", "warn"
+            price_check = ConditionCheck(label="止盈触发", status="warn", detail=f"高点回撤 {pb_high:.1f}%，{pnl_txt}")
+            guidance = f"【建议分批止盈】{pnl_txt}，盘中自高点 {quote.high:.2f} 回撤 {pb_high:.1f}% 且承接走弱，建议先落袋一半利润，余仓以分时均价 {vwap:.2f} 做移动止盈。"
+        elif vwap_diff >= -0.5 and quote.price >= ma5_ref * 0.99:
+            sig_code, sig_label, urgency = "HOLD", "持仓健康 · 沿均线拿", "normal"
+            price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"站稳均线支撑（{pnl_txt}）")
+            guidance = f"【继续持有】{pnl_txt}，现价稳在分时均价 {vwap:.2f} 与 MA5({ma5_ref:.2f}) 上方，以 {stop_ref:.2f} 作为防守线持有观察。"
+        else:
+            sig_code, sig_label, urgency = "TAKE_PROFIT", "跌破均线 · 减仓防守", "warn"
+            price_check = ConditionCheck(label="持仓风控", status="warn", detail=f"跌破分时均线 {vwap:.2f}（{pnl_txt}）")
+            guidance = f"【注意减仓保护】{pnl_txt}，现价跌破分时均价 {vwap:.2f}，若反抽均价线无力翻上可先减半锁定主动权，跌破 {stop_ref:.2f} 清仓。"
+
+    # ==================================================================
+    # BRANCH B: Looking for BUY ENTRY based on midday/close plan
+    # ==================================================================
+    elif quote.is_limit_up:
+        sig_code, sig_label, urgency = "HOLD", "已封涨停 · 勿硬排", "normal"
+        price_check = ConditionCheck(label="价位条件", status="warn", detail=f"已涨停封死（买一封单 {quote.bid1_seal_yi:.2f}亿）")
+        guidance = f"现已封死涨停（买一封单 {quote.bid1_seal_yi:.2f} 亿），普通通道排板难成交；作为同主线强弱锚，若开板回踩均价 {vwap:.2f} 承接强再观察回封。"
+
+    elif quote.price <= stop_ref or is_limit_down or quote.pct_chg <= (-7.0 if is_20cm else -5.0):
+        sig_code, sig_label, urgency = "ABORT", "破位/核按钮 · 放弃", "danger"
+        price_check = ConditionCheck(label="价位条件", status="fail", detail=f"跌破计划止损位 {stop_ref:.2f}（现 {quote.pct_chg:+.2f}%）")
+        guidance = f"【放弃介入】现价 {quote.price:.2f}（{quote.pct_chg:+.2f}%）已跌破防守位 {stop_ref:.2f}，明显不及预期，坚决回避接飞刀！"
+
+    elif (not is_20cm and (open_pct >= 7.5 or quote.pct_chg >= 8.9)) or (is_20cm and (open_pct >= 13.0 or quote.pct_chg >= 17.0)) or vwap_diff >= 4.2:
+        sig_code, sig_label, urgency = "AVOID_CHASE", "高开/急拉 · 严禁追高", "warn"
+        suggested_range = f"{vwap:.2f}~{round(vwap * 1.015, 2):.2f}"
+        if vwap_diff >= 4.2:
+            price_check = ConditionCheck(label="价位条件", status="warn", detail=f"偏离均价 {vwap_diff:+.2f}%（涨幅 {quote.pct_chg:+.2f}%）过远")
+            guidance = f"【切忌直线追高】当前偏离分时均价线 {vwap:.2f} 已达 {vwap_diff:+.2f}%，短线拉升过急；耐心等回踩 {suggested_range} 缩量承接再看。"
+        else:
+            price_check = ConditionCheck(label="价位条件", status="warn", detail=f"开盘 {open_pct:+.2f}% / 现涨 {quote.pct_chg:+.2f}% 过高")
+            guidance = f"【切忌直线追高】当前高开/涨幅已达 {quote.pct_chg:+.2f}%（开盘 {open_pct:+.2f}%），直接追高盈亏比极差；耐心等回踩分时均价 {suggested_range} 缩量承接再看。"
+
+    else:
+        strat = watch.buy_strategy
+        # --- Strategy 1: 次日换手接力 ---
+        if strat == "次日换手接力":
+            if phase == "集合竞价":
+                if 1.2 <= open_pct <= 5.8 and vol_check.status == "pass":
+                    sig_code, sig_label, urgency = "READY", "竞价达标 · 准备接力", "medium"
+                    price_check = ConditionCheck(label="竞价开幅", status="pass", detail=f"竞价高开 {open_pct:+.2f}%（理想 +1.5%~+5.5%）")
+                    guidance = f"【竞价达标】高开 {open_pct:+.2f}% 且竞价量能 {quote.amount_yi:.2f} 亿落在理想区间；开盘后盯住分时均价 {vwap:.2f} 承接，不破均线或放量翻红可博弈接力。"
+                elif open_pct < -2.0:
+                    sig_code, sig_label, urgency = "ABORT", "竞价低开 · 不及预期", "danger"
+                    price_check = ConditionCheck(label="竞价开幅", status="fail", detail=f"低开 {open_pct:+.2f}%，接力承接偏弱")
+                    guidance = f"【放弃接力】昨日涨停但今日竞价低开 {open_pct:+.2f}%，属不及预期；除非开盘 10 分钟内放量强力翻红，否则直接放弃。"
+                else:
+                    price_check = ConditionCheck(label="竞价开幅", status="wait", detail=f"竞价 {open_pct:+.2f}%，等待 9:25 最终定型")
+                    guidance = f"竞价变动中（{open_pct:+.2f}%），9:25 确认开幅在 +1.5%~+5.5% 且成交达 {watch.plan_auction_min_yi:.2f} 亿以上再准备操作。"
+            else:
+                if quote.pct_chg >= 1.5 and vwap_diff >= -0.4 and vol_check.status == "pass" and not theme_bm_warn:
+                    sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 换手接力", "high"
+                    price_check = ConditionCheck(label="价位条件", status="pass", detail=f"红盘走强 {quote.pct_chg:+.2f}%，站稳均价 {vwap:.2f}")
+                    suggested_range = f"{vwap:.2f}~{round(min(quote.price * 1.008, vwap * 1.022), 2):.2f}"
+                    guidance = f"【触发换手接力买点】放量站稳均价 {vwap:.2f} 且板块风向标稳定，可在 {suggested_range} 附近分批半路/承接介入，防守止损 {stop_ref:.2f}。"
+                elif quote.pct_chg < -1.5 and vwap_diff < -1.0:
+                    sig_code, sig_label, urgency = "ABORT", "接力走弱 · 放弃", "danger"
+                    price_check = ConditionCheck(label="价位条件", status="fail", detail=f"翻绿走弱 {quote.pct_chg:+.2f}% 且破均线")
+                    guidance = f"【放弃接力】高开低走或翻绿跌破分时均价 {vwap:.2f}，接力资金兑现明显，放弃操作。"
+                else:
+                    price_check = ConditionCheck(label="价位条件", status="wait", detail=f"现涨 {quote.pct_chg:+.2f}%，等待站稳均线与量能配合")
+                    guidance = f"换手分歧中，耐心等股价重新放量站稳均价 {vwap:.2f} 上方（且量能达标）再动手，不提前左侧猜底。"
+
+        # --- Strategy 2: 次日弱转强观察 ---
+        elif strat == "次日弱转强观察":
+            if open_pct <= -2.5 and quote.pct_chg < -0.5:
+                sig_code, sig_label, urgency = "ABORT", "低开核按钮 · 放弃", "danger"
+                price_check = ConditionCheck(label="弱转强确认", status="fail", detail=f"低开 {open_pct:+.2f}% 且未反抽翻红")
+                guidance = "【弱转强失败】今日低开低走核按钮，说明昨日分歧资金全面离场，坚决拉黑不抄底！"
+            elif (open_pct >= 0.3 or quote.price >= watch.plan_vwap) and quote.pct_chg >= 1.2 and vwap_diff >= -0.3 and vol_check.status == "pass":
+                sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 弱转强确认", "high"
+                price_check = ConditionCheck(label="弱转强确认", status="pass", detail=f"超预期走强 {quote.pct_chg:+.2f}%，突破昨日均价 {watch.plan_vwap:.2f}")
+                suggested_range = f"{vwap:.2f}~{round(quote.price * 1.008, 2):.2f}"
+                guidance = f"【弱转强触发】今日超预期承接并站稳昨日均价 {watch.plan_vwap:.2f} / 今日均价 {vwap:.2f}，量能达标，可在 {suggested_range} 试错介入，破 {stop_ref:.2f} 止损。"
+            elif open_pct >= 0.3 and phase == "集合竞价":
+                sig_code, sig_label, urgency = "READY", "竞价超预期 · 准备弱转强", "medium"
+                price_check = ConditionCheck(label="竞价状态", status="pass", detail=f"竞价红盘高开 {open_pct:+.2f}%（超预期）")
+                guidance = f"【竞价超预期】昨日炸板分歧但今日竞价红盘高开 {open_pct:+.2f}%；开盘后 5–15 分钟若放量站上昨日均价 {watch.plan_vwap:.2f} 即触发弱转强买点。"
+            else:
+                price_check = ConditionCheck(label="弱转强确认", status="wait", detail=f"现价 {quote.price:.2f}（昨日均价 {watch.plan_vwap:.2f}）")
+                guidance = f"弱转强尚未确认：需放量突破昨日均价 {watch.plan_vwap:.2f} 并稳在实时均价 {vwap:.2f} 上方，否则观望。"
+
+        # --- Strategy 3: 均线分歧低吸 / 趋势中军低吸 ---
+        elif strat in ("均线分歧低吸", "趋势中军低吸"):
+            near_ma5 = abs(quote.price - ma5_ref) / max(ma5_ref, 0.01) <= 0.022
+            near_vwap = abs(vwap_diff) <= 1.2
+            if (near_ma5 or near_vwap) and quote.price > stop_ref and -2.8 <= quote.pct_chg <= 2.8 and vol_check.status != "fail":
+                if up_ratio >= 46.0 or quote.pct_chg >= -0.8:
+                    sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 支撑低吸", "high"
+                    price_check = ConditionCheck(label="支撑位置", status="pass", detail=f"回踩均线支撑区（MA5={ma5_ref:.2f} / 均价={vwap:.2f}）")
+                    suggested_range = f"{min(ma5_ref, vwap):.2f}~{quote.price:.2f}"
+                    guidance = f"【触发均线低吸】现价 {quote.price:.2f} 位于 MA5({ma5_ref:.2f}) / 分时均价({vwap:.2f}) 支撑区且量能温和，适合分批低吸潜伏，止损防守 {stop_ref:.2f}。"
+                else:
+                    sig_code, sig_label, urgency = "READY", "逼近支撑 · 等企稳", "medium"
+                    price_check = ConditionCheck(label="支撑位置", status="warn", detail=f"接近 MA5({ma5_ref:.2f})，但卖盘略多，等分时止跌")
+                    guidance = f"已回踩至支撑区 {ma5_ref:.2f} 附近，等分时不再创新低且缩量走平后再下手低吸。"
+            elif quote.pct_chg > 4.2:
+                sig_code, sig_label, urgency = "AVOID_CHASE", "冲高偏离 · 勿追高", "warn"
+                price_check = ConditionCheck(label="支撑位置", status="warn", detail=f"已拉升 +{quote.pct_chg:.2f}%，偏离低吸位")
+                guidance = f"低吸标的不追脉冲急拉！等回踩分时均价 {vwap:.2f} 或 MA5({ma5_ref:.2f}) 附近再考虑。"
+            else:
+                price_check = ConditionCheck(label="支撑位置", status="wait", detail=f"现价 {quote.price:.2f}，低吸参考 MA5={ma5_ref:.2f} / 均价={vwap:.2f}")
+                guidance = f"耐心等待分歧回踩 MA5({ma5_ref:.2f}) 或分时均价 {vwap:.2f} 缩量企稳时分批低吸。"
+
+        # --- Strategy 4: 炸板回封观察 ---
+        elif strat == "炸板回封观察":
+            if vwap_diff >= 0.0 and quote.price >= res_ref * 0.965 and (vol_check.status == "pass" or mom_5m >= 0.8):
+                sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 资金回流", "high"
+                price_check = ConditionCheck(label="回流确认", status="pass", detail=f"放量上攻逼近前高 {res_ref:.2f}（5分涨速 {mom_5m:+.2f}%）")
+                suggested_range = f"{vwap:.2f}~{res_ref:.2f}"
+                guidance = f"【资金回流触发】站稳分时均价 {vwap:.2f} 并放量冲击前高 {res_ref:.2f}，可关注半路跟随或封板确认，防守 {stop_ref:.2f}。"
+            elif vwap_diff < -1.5 and quote.pct_chg < 0.5:
+                sig_code, sig_label, urgency = "ABORT", "回流失败 · 放弃回封", "danger"
+                price_check = ConditionCheck(label="回流确认", status="fail", detail=f"持续跌破分时均价 {vwap:.2f}")
+                guidance = f"【放弃回封】未能重回分时均价 {vwap:.2f} 上方，分歧转弱明显，直接放弃。"
+            else:
+                price_check = ConditionCheck(label="回流确认", status="wait", detail=f"现价 {quote.price:.2f}，盯住均价 {vwap:.2f} 与前高 {res_ref:.2f}")
+                guidance = f"等待回踩均价 {vwap:.2f} 不破后再度放量突破 {res_ref:.2f} 确认资金回流。"
+
+        # --- Strategy 5: 午盘半路 / 20cm半路 / 20cm弹性先锋 / 趋势加速 / 冲板确认 ---
+        else:
+            pct_lo = 3.5 if is_20cm else 2.2
+            pct_hi = 16.0 if is_20cm else 8.6
+            if pct_lo <= quote.pct_chg <= pct_hi and vwap_diff >= -0.35 and vol_check.status == "pass" and up_ratio >= 50.0:
+                if quote.price >= res_ref * 0.985 or vwap_diff <= 1.6:
+                    sig_code, sig_label, urgency = "BUY_NOW", f"触发买点 · {strat[:4]}", "high"
+                    price_check = ConditionCheck(label="半路/突破", status="pass", detail=f"涨幅 {quote.pct_chg:+.2f}%，站稳均价 {vwap:.2f}，进攻量 {up_ratio:.0f}%")
+                    suggested_range = f"{vwap:.2f}~{round(quote.price * 1.008, 2):.2f}"
+                    guidance = f"【触发{strat}买点】量价共振且站稳分时均价 {vwap:.2f}，可在 {suggested_range} 附近分批介入（压力 {res_ref:.2f} / 止损 {stop_ref:.2f}）。"
+                else:
+                    sig_code, sig_label, urgency = "READY", "趋势走强 · 等回踩均线", "medium"
+                    price_check = ConditionCheck(label="半路/突破", status="pass", detail=f"涨幅 {quote.pct_chg:+.2f}% 走强，略高于均价 {vwap:.2f}")
+                    guidance = f"主线领涨节奏健康，建议等小幅回踩分时均价 {vwap:.2f} 附近承接不破时介入，或放量突破 {res_ref:.2f} 确认跟随。"
+            elif vwap_diff < -1.6 and quote.pct_chg < 0:
+                sig_code, sig_label, urgency = "ABORT", "跌破均线 · 暂缓", "danger"
+                price_check = ConditionCheck(label="半路/突破", status="fail", detail=f"跌破均价 {vwap:.2f} 且翻绿（{quote.pct_chg:+.2f}%）")
+                guidance = f"【放弃半路】分时承接转弱已跌破均价 {vwap:.2f}，暂不介入，防午后/尾盘补跌。"
+            else:
+                price_check = ConditionCheck(label="半路/突破", status="wait", detail=f"现涨 {quote.pct_chg:+.2f}%，盯紧均价 {vwap:.2f} 与前高 {res_ref:.2f}")
+                guidance = f"观察分时承接：回踩均价 {vwap:.2f} 不破且放量启动（或突破前高 {res_ref:.2f}）时再出手。"
+
+    if theme_bm_warn and sig_code == "BUY_NOW":
+        # Downgrade buy urgency slightly if benchmark is cracking
+        sig_code, sig_label, urgency = "READY", "买点触发 · 但风向标分歧", "warn"
+        guidance = f"【注意风向标分歧】该股自身形态达标，但 {watch.primary_theme_name} 风向标已开板/走弱，建议减半仓位或等板块回流确认再进！"
+
+    if sig_code in ("ABORT", "WAIT"):
+        suggested_range = ""
+    elif sig_code == "HOLD":
+        suggested_range = f"均价支撑 {vwap:.2f} / 止损防守 {stop_ref:.2f}"
+    elif sig_code == "TAKE_PROFIT":
+        suggested_range = f"移动止盈锚 {vwap:.2f} / 清仓防守 {stop_ref:.2f}"
+    elif sig_code == "AVOID_CHASE":
+        suggested_range = f"等回踩 {vwap:.2f}~{round(vwap * 1.015, 2):.2f}"
+
+    return LiveSignalItem(
+        watch=watch,
+        price=quote.price,
+        prev_close=quote.prev_close,
+        open_price=quote.open_price,
+        high=quote.high,
+        low=quote.low,
+        pct_chg=quote.pct_chg,
+        open_pct=open_pct,
+        amount_yi=round(quote.amount_yi, 2),
+        turnover_pct=quote.turnover_pct,
+        volume_ratio=quote.volume_ratio,
+        bid1_seal_yi=quote.bid1_seal_yi,
+        is_limit_up=quote.is_limit_up,
+        is_limit_down=is_limit_down,
+        live_vwap=vwap,
+        vwap_diff_pct=vwap_diff,
+        pullback_from_high_pct=pb_high,
+        momentum_5m_pct=mom_5m,
+        up_vol_ratio_pct=up_ratio,
+        volume_progress_pct=vol_pct,
+        volume_status_label=vol_label,
+        pnl_pct=pnl_pct,
+        signal_code=sig_code,
+        signal_label=sig_label,
+        urgency=urgency,
+        guidance=guidance,
+        suggested_price_range=suggested_range,
+        checks=[price_check, vwap_check, vol_check, bm_check],
+        intraday_points=points,
+        updated_at=now_str,
+    )
+
+
+def _simulate_tick_data(
+    watch_items: list[WatchItem],
+    step: int,
+) -> tuple[str, bool, float, list[IndexQuote], dict[str, StockQuote], dict[str, list[MinuteBar]]]:
+    """Generate realistic progressive intraday simulation ticks (1=9:24, 2=9:42, 3=10:12, 4=13:35) for off-hours practice."""
+    s = ((step - 1) % 4) + 1
+    phase_map = {
+        1: ("集合竞价", True, 0.06),
+        2: ("早盘30分", True, 0.24),
+        3: ("上午主攻", True, 0.42),
+        4: ("午后实操", True, 0.68),
+    }
+    phase, is_trading, frac = phase_map[s]
+    indices = [
+        IndexQuote(code="sh000001", name="上证指数", price=3598.4 + s * 6.2, prev_close=3593.0, pct_chg=round(0.15 + s * 0.17, 2), amount_yi=round(6200 * frac, 1)),
+        IndexQuote(code="sz399006", name="创业板指", price=2305.0 + s * 11.5, prev_close=2294.0, pct_chg=round(0.48 + s * 0.50, 2), amount_yi=round(3400 * frac, 1)),
+        IndexQuote(code="sh000688", name="科创50", price=1338.0 + s * 7.8, prev_close=1331.0, pct_chg=round(0.52 + s * 0.58, 2), amount_yi=round(950 * frac, 1)),
+    ]
+
+    quotes: dict[str, StockQuote] = {}
+    minutes: dict[str, list[MinuteBar]] = {}
+    for idx, w in enumerate(watch_items):
+        prev_c = w.plan_price if w.plan_price > 0 else 15.0
+        lp = round(prev_c * (1.20 if w.board in (BoardType.CHINEXT, BoardType.STAR) else 1.10), 2)
+        ld = round(prev_c * (0.80 if w.board in (BoardType.CHINEXT, BoardType.STAR) else 0.90), 2)
+        base_amt = max(w.plan_amount_yi, 8.0)
+
+        if w.is_benchmark:
+            # Benchmark holds tight for steps 1-3, opens slightly in step 4 to showcase warning!
+            if s <= 3:
+                p, op, hi, lo, seal_hands = lp, lp, lp, lp, int((2.8 * 1e8) / max(lp * 100, 1))
+                amt = round(base_amt * frac * 0.35, 2)
+            else:
+                p, op, hi, lo, seal_hands = round(prev_c * 1.055, 2), lp, lp, round(prev_c * 1.04, 2), 0
+                amt = round(base_amt * frac * 1.3, 2)
+        else:
+            # Diversify scenarios across watchlist items so user sees BUY_NOW, READY, AVOID_CHASE, ABORT
+            bucket = idx % 4
+            if bucket == 0:
+                # Textbook trigger at step 2-3 (strong VWAP & volume达标)
+                mults = {1: 1.028, 2: 1.036, 3: 1.058, 4: 1.072}
+                p = round(prev_c * mults[s], 2)
+                op = round(prev_c * 1.028, 2)
+                hi, lo = round(p * 1.008, 2), round(prev_c * 1.015, 2)
+                amt = round(base_amt * frac * 1.25, 2)
+                seal_hands = 0
+            elif bucket == 1:
+                # Pullback onto MA5/VWAP low-buy trigger
+                mults = {1: 1.005, 2: 0.992, 3: 1.008, 4: 1.024}
+                p = round(prev_c * mults[s], 2)
+                op = round(prev_c * 1.005, 2)
+                hi, lo = round(prev_c * 1.028, 2), round(prev_c * 0.986, 2)
+                amt = round(base_amt * frac * 0.85, 2)
+                seal_hands = 0
+            elif bucket == 2:
+                # Overheated chase warning
+                mults = {1: 1.078, 2: 1.084, 3: 1.091, 4: 1.062}
+                p = round(min(lp - 0.02, prev_c * mults[s]), 2)
+                op = round(prev_c * 1.078, 2)
+                hi, lo = round(min(lp, p * 1.01), 2), round(prev_c * 1.05, 2)
+                amt = round(base_amt * frac * 2.35, 2)
+                seal_hands = 0
+            else:
+                # Weak breakdown / abort warning
+                mults = {1: 0.972, 2: 0.955, 3: 0.938, 4: 0.925}
+                p = round(max(ld + 0.02, prev_c * mults[s]), 2)
+                op = round(prev_c * 0.972, 2)
+                hi, lo = round(prev_c * 0.985, 2), p
+                amt = round(base_amt * frac * 1.5, 2)
+                seal_hands = 0
+
+        pct = round(((p - prev_c) / prev_c) * 100.0, 2)
+        vol_hands = round((amt * 1e8) / max(p * 100.0, 1.0), 1)
+        quotes[w.code] = StockQuote(
+            code=w.code,
+            name=w.name,
+            price=p,
+            prev_close=prev_c,
+            open_price=op,
+            high=hi,
+            low=lo,
+            pct_chg=pct,
+            volume_hands=vol_hands,
+            amount_yi=amt,
+            turnover_pct=round(6.5 * frac, 2),
+            volume_ratio=round(1.1 + (0.45 if idx % 4 in (0, 2) else 0.0), 2),
+            limit_up_price=lp,
+            limit_down_price=ld,
+            bid1_price=p if seal_hands else round(p - 0.01, 2),
+            bid1_vol_hands=seal_hands,
+        )
+        # Synthesize crisp minute curve up to current simulated step
+        n_pts = 12 + s * 10
+        mbars: list[MinuteBar] = []
+        cum_a = 0.0
+        cum_v = 0.0
+        for i in range(n_pts):
+            f = i / max(n_pts - 1, 1)
+            mp = round(op + (p - op) * f, 2)
+            sa = (amt * 1e8) / n_pts
+            cum_a += sa
+            cum_v += sa / max(mp * 100.0, 1.0)
+            mbars.append(MinuteBar(time=f"{9 + (i // 30):02d}{(30 + i) % 60:02d}", price=mp, cum_volume_hands=round(cum_v, 1), cum_amount=round(cum_a, 1)))
+        minutes[w.code] = mbars
+
+    return phase, is_trading, frac, indices, quotes, minutes
+
+
+class IntradayMonitorService:
+    """Stateful real-time monitor service tracking watchlist stocks and emitting timely alerts."""
+
+    def __init__(self, config: StrategyConfig, db: HunterDatabase) -> None:
+        self.config = config
+        self.db = db
+        self.provider = LiveMarketDataProvider(config, db=db)
+        self._last_signal_code: dict[str, str] = {}
+
+    def tick(
+        self,
+        *,
+        simulate: bool = False,
+        sim_step: int = 1,
+        notify_webhook: bool = False,
+    ) -> MonitorTickReport:
+        now_cn = datetime.now(CHINA_TZ)
+        now_str = now_cn.strftime("%Y-%m-%d %H:%M:%S")
+        watch_items = self.db.list_watchlist()
+        warnings: list[str] = []
+
+        if not watch_items:
+            phase, is_trading, _ = detect_market_phase(now_cn)
+            return MonitorTickReport(
+                tick_time=now_str,
+                market_phase=phase,
+                is_trading_time=is_trading,
+                is_simulated=simulate,
+                sim_step=sim_step,
+                benchmark_health="无风向标",
+                benchmark_summary="盯盘池为空，请先点击「导入最新选股」或从个股榜单添加关注标的。",
+                recent_alerts=self.db.list_alerts(limit=30),
+                stats={"total": 0, "buy_now": 0, "ready": 0, "warn": 0, "abort": 0},
+            )
+
+        if simulate:
+            phase, is_trading, elapsed_frac, indices, quotes, minutes = _simulate_tick_data(watch_items, sim_step)
+        else:
+            phase, is_trading, elapsed_frac = detect_market_phase(now_cn)
+            codes = [w.code for w in watch_items]
+            indices = []
+            quotes = {}
+            minutes = {}
+            try:
+                indices, _ = self.provider._fetch_indices_and_trade_date()
+            except Exception as exc:
+                warnings.append(f"大盘指数刷新失败: {exc}")
+            try:
+                quotes = self.provider.fetch_batch_quotes(codes)
+            except Exception as exc:
+                warnings.append(f"实时批量行情刷新失败: {exc}")
+            try:
+                minutes = self.provider.fetch_minute_bars(codes)
+            except Exception as exc:
+                warnings.append(f"分时均价拉取失败: {exc}")
+
+        # 1. Evaluate benchmarks first so theme-level sentiment warnings flow into target stocks
+        bm_watches = [w for w in watch_items if w.is_benchmark]
+        target_watches = [w for w in watch_items if not w.is_benchmark]
+
+        bm_signals: list[LiveSignalItem] = []
+        warn_themes: set[str] = set()
+        for bw in bm_watches:
+            q = quotes.get(bw.code)
+            if not q:
+                continue
+            sig = _evaluate_benchmark(bw, q, minutes.get(bw.code, []), now_str)
+            bm_signals.append(sig)
+            if sig.signal_code == "BENCHMARK_WARN" and bw.primary_theme_name:
+                warn_themes.add(bw.primary_theme_name)
+
+        if not bm_signals:
+            bm_health = "无风向标"
+            bm_summary = "未配置板块情绪风向标，按个股自身量价结构判断。"
+        elif all(b.signal_code == "BENCHMARK_OK" for b in bm_signals):
+            bm_health = "稳固"
+            bm_summary = "全部情绪风向标封板稳固：" + "、".join(f"{b.watch.name}(封{b.bid1_seal_yi:.2f}亿)" for b in bm_signals)
+        elif all(b.signal_code == "BENCHMARK_WARN" for b in bm_signals):
+            bm_health = "走弱警告"
+            bm_summary = "风向标集体炸板/走弱，警惕主线退潮：" + "、".join(f"{b.watch.name}({b.pct_chg:+.1f}%)" for b in bm_signals)
+        else:
+            bm_health = "分化"
+            bm_summary = "风向标分化：" + "、".join(f"{b.watch.name}[{b.signal_label}]" for b in bm_signals)
+
+        # 2. Evaluate target watchlist stocks
+        target_signals: list[LiveSignalItem] = []
+        for tw in target_watches:
+            q = quotes.get(tw.code)
+            if not q:
+                continue
+            sig = _evaluate_watch_stock(
+                tw,
+                q,
+                minutes.get(tw.code, []),
+                phase=phase,
+                elapsed_frac=elapsed_frac,
+                theme_bm_warn=(tw.primary_theme_name in warn_themes),
+                now_str=now_str,
+            )
+            target_signals.append(sig)
+
+        # Sort targets by action urgency: BUY_NOW -> READY -> TAKE_PROFIT -> HOLD -> AVOID_CHASE -> WAIT -> ABORT
+        priority_rank = {
+            "BUY_NOW": 0,
+            "READY": 1,
+            "TAKE_PROFIT": 2,
+            "HOLD": 3,
+            "AVOID_CHASE": 4,
+            "WAIT": 5,
+            "ABORT": 6,
+        }
+        target_signals.sort(key=lambda s: (priority_rank.get(s.signal_code, 9), -s.pct_chg))
+
+        # 3. Detect meaningful state transitions & rapid intraday moves -> emit alerts
+        new_alerts: list[MonitorAlert] = []
+        for sig in bm_signals + target_signals:
+            code = sig.watch.code
+            prev_sig = self._last_signal_code.get(code)
+            self._last_signal_code[code] = sig.signal_code
+
+            should_alert = False
+            severity = "info"
+            title = f"{sig.watch.name} · {sig.signal_label}"
+
+            if prev_sig != sig.signal_code:
+                if sig.signal_code in ("BUY_NOW", "READY"):
+                    should_alert, severity = True, "buy"
+                elif sig.signal_code in ("TAKE_PROFIT", "BENCHMARK_WARN", "AVOID_CHASE"):
+                    should_alert, severity = True, "warn"
+                elif sig.signal_code == "ABORT":
+                    should_alert, severity = True, "danger"
+            elif abs(sig.momentum_5m_pct) >= 2.2:
+                should_alert = True
+                severity = "buy" if sig.momentum_5m_pct > 0 else "danger"
+                title = f"{sig.watch.name} · 5分钟{'急拉' if sig.momentum_5m_pct > 0 else '急跌'} {sig.momentum_5m_pct:+.2f}%"
+
+            if should_alert:
+                new_alerts.append(
+                    MonitorAlert(
+                        alert_id=f"{code}_{now_cn.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}",
+                        timestamp=now_cn.strftime("%H:%M:%S"),
+                        code=code,
+                        name=sig.watch.name,
+                        severity=severity,
+                        title=title,
+                        message=sig.guidance,
+                        price=sig.price,
+                        pct_chg=sig.pct_chg,
+                    )
+                )
+
+        if new_alerts:
+            self.db.save_alerts(new_alerts)
+            if notify_webhook:
+                self._dispatch_alert_webhooks(new_alerts, phase)
+
+        recent_alerts = self.db.list_alerts(limit=30)
+
+        return MonitorTickReport(
+            tick_time=now_str,
+            market_phase=phase,
+            is_trading_time=is_trading,
+            is_simulated=simulate,
+            sim_step=sim_step if simulate else 0,
+            indices=indices,
+            benchmark_health=bm_health,
+            benchmark_summary=bm_summary,
+            items=target_signals,
+            benchmarks=bm_signals,
+            new_alerts=new_alerts,
+            recent_alerts=recent_alerts,
+            stats={
+                "total": len(target_signals),
+                "buy_now": sum(1 for x in target_signals if x.signal_code == "BUY_NOW"),
+                "ready": sum(1 for x in target_signals if x.signal_code == "READY"),
+                "warn": sum(1 for x in target_signals if x.signal_code in ("TAKE_PROFIT", "AVOID_CHASE")),
+                "abort": sum(1 for x in target_signals if x.signal_code == "ABORT"),
+                "benchmarks": len(bm_signals),
+            },
+            warnings=warnings,
+        )
+
+    def _dispatch_alert_webhooks(self, alerts: list[MonitorAlert], phase: str) -> None:
+        import requests
+
+        high_alerts = [a for a in alerts if a.severity in ("buy", "danger", "warn")]
+        if not high_alerts:
+            return
+        lines = [f"【盘中即时操作提醒 · {phase}】"]
+        for a in high_alerts[:5]:
+            lines.append(f"• [{a.timestamp}] {a.title} ({a.price:.2f}, {a.pct_chg:+.2f}%)：{a.message}")
+        text = "\n".join(lines)
+        ncfg = self.config.notifications
+        for url, body in [
+            (ncfg.resolved_feishu(), {"msg_type": "text", "content": {"text": text}}),
+            (ncfg.resolved_dingtalk(), {"msgtype": "text", "text": {"content": text}}),
+            (ncfg.resolved_wecom(), {"msgtype": "text", "text": {"content": text}}),
+        ]:
+            if url:
+                try:
+                    requests.post(url, json=body, timeout=6)
+                except Exception:
+                    continue

@@ -144,22 +144,12 @@
     `;
   }
 
-  function switchMode(mode) {
-    etfState.mode = mode;
-    const isEtf = mode === "etf";
-    els.btnModeStock.classList.toggle("active", !isEtf);
-    els.btnModeEtf.classList.toggle("active", isEtf);
-    els.stockControls.classList.toggle("hidden", isEtf);
-    els.etfControls.classList.toggle("hidden", !isEtf);
-    els.stockView.classList.toggle("hidden", isEtf);
-    els.etfView.classList.toggle("hidden", !isEtf);
-    setStatus("");
-
-    if (isEtf && !etfState.bootstrapped) {
+  window.__etfOnEnter = () => {
+    if (!etfState.bootstrapped) {
       etfState.bootstrapped = true;
       loadLatestEtfReport();
     }
-  }
+  };
 
   function renderSummary(report) {
     const st = report.stats || {};
@@ -602,8 +592,6 @@
   }
 
   // Bind events
-  els.btnModeStock.addEventListener("click", () => switchMode("stock"));
-  els.btnModeEtf.addEventListener("click", () => switchMode("etf"));
   els.btnRunEtfScan.addEventListener("click", runEtfScan);
 
   document.querySelectorAll(".etf-tab-btn").forEach((btn) => {

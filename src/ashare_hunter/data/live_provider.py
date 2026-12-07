@@ -229,6 +229,15 @@ class LiveMarketDataProvider(DataProvider):
             price = _to_float(parts[3])
             if price <= 0:
                 continue
+            raw_vol = _to_float(parts[6])
+            amount_yi = round(_to_float(parts[37]) / 10000.0, 3)
+            # Tencent reports STAR Market (688xxx) volume in shares instead of hands (100 shares)
+            vol_hands = raw_vol
+            if raw_vol > 0 and amount_yi > 0:
+                implied_h = (amount_yi * 1e8) / (raw_vol * 100.0)
+                implied_s = (amount_yi * 1e8) / raw_vol
+                if implied_h < price * 0.25 and 0.5 * price <= implied_s <= 2.0 * price:
+                    vol_hands = round(raw_vol / 100.0, 2)
             quotes[code] = StockQuote(
                 code=code,
                 name=parts[1].strip(),
@@ -238,8 +247,8 @@ class LiveMarketDataProvider(DataProvider):
                 high=_to_float(parts[33]),
                 low=_to_float(parts[34]),
                 pct_chg=_to_float(parts[32]),
-                volume_hands=_to_float(parts[6]),
-                amount_yi=round(_to_float(parts[37]) / 10000.0, 3),
+                volume_hands=vol_hands,
+                amount_yi=amount_yi,
                 turnover_pct=_to_float(parts[38]),
                 volume_ratio=_to_float(parts[49], 1.0) if len(parts) > 49 else 1.0,
                 float_mv_yi=_to_float(parts[44]) if len(parts) > 44 else 0.0,
@@ -464,12 +473,20 @@ class LiveMarketDataProvider(DataProvider):
         for entry in raw_list:
             parts = str(entry).split()
             if len(parts) >= 4:
+                p_val = _to_float(parts[1])
+                v_raw = _to_float(parts[2])
+                a_val = _to_float(parts[3])
+                if p_val > 0 and v_raw > 0 and a_val > 0:
+                    implied_h = a_val / (v_raw * 100.0)
+                    implied_s = a_val / v_raw
+                    if implied_h < p_val * 0.25 and 0.5 * p_val <= implied_s <= 2.0 * p_val:
+                        v_raw = round(v_raw / 100.0, 2)
                 bars.append(
                     MinuteBar(
                         time=parts[0],
-                        price=_to_float(parts[1]),
-                        cum_volume_hands=_to_float(parts[2]),
-                        cum_amount=_to_float(parts[3]),
+                        price=p_val,
+                        cum_volume_hands=v_raw,
+                        cum_amount=a_val,
                     )
                 )
         return bars

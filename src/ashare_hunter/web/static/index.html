@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A股科技龙头 &amp; 规模第一 ETF 波段复盘终端</title>
-  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描，以及全市场主流板块规模第一 ETF 右侧/左侧双信号波段系统" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v3" />
+  <title>A股科技龙头 · 盘中盯盘 · ETF 波段复盘终端</title>
+  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一 ETF 双信号波段系统" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v4" />
 </head>
 <body>
   <div class="app-shell">
@@ -15,13 +15,14 @@
         <div class="brand-group">
           <div class="brand-mark" aria-hidden="true">龙</div>
           <div>
-            <h1 class="brand-title">A股龙头 &amp; ETF 波段终端</h1>
-            <p class="brand-sub" id="brand-subtitle">科技主线人气龙 / 领涨龙 · 全市场规模第一 ETF 双信号波段</p>
+            <h1 class="brand-title">A股龙头 · 盯盘 · ETF 终端</h1>
+            <p class="brand-sub" id="brand-subtitle">午盘/收盘选龙 → 盘中实时盯盘即时指导 → 规模第一 ETF 波段</p>
           </div>
         </div>
 
         <nav class="mode-switcher" role="tablist" aria-label="主模块切换">
           <button id="btn-mode-stock" class="mode-btn active" data-mode="stock" role="tab" type="button">个股科技龙头</button>
+          <button id="btn-mode-monitor" class="mode-btn" data-mode="monitor" role="tab" type="button">盘中实时盯盘 <span id="nav-mon-badge" class="nav-badge hidden">0</span></button>
           <button id="btn-mode-etf" class="mode-btn" data-mode="etf" role="tab" type="button">ETF 规模龙波段</button>
         </nav>
       </div>
@@ -49,9 +50,29 @@
         </button>
 
         <div class="export-actions">
+          <button id="btn-send-to-monitor" class="btn-ghost accent" type="button" disabled>一键送入盯盘</button>
           <button id="btn-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
           <button id="btn-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
+      </div>
+
+      <!-- Intraday Monitor Controls -->
+      <div id="monitor-controls" class="controls-group hidden">
+        <button id="btn-mon-import" class="btn-ghost accent" type="button">导入最新选股</button>
+
+        <select id="mon-interval-select" class="ctrl-select" aria-label="刷新频率">
+          <option value="5">每 5 秒刷新</option>
+          <option value="10" selected>每 10 秒刷新</option>
+          <option value="15">每 15 秒刷新</option>
+          <option value="0">仅手动刷新</option>
+        </select>
+
+        <button id="btn-mon-toggle" class="btn-primary" type="button">开始自动盯盘</button>
+        <button id="btn-mon-refresh" class="btn-ghost" type="button">立即刷新</button>
+        <button id="btn-mon-sim" class="btn-ghost" type="button" title="休市时段可逐步演练 9:24竞价 → 9:42承接 → 10:12突破 → 13:35午后分化">演练模拟</button>
+
+        <label class="chk-pill"><input id="chk-mon-sound" type="checkbox" checked /><span>声音提醒</span></label>
+        <label class="chk-pill"><input id="chk-mon-webhook" type="checkbox" /><span>推Webhook</span></label>
       </div>
 
       <!-- ETF Controls -->
@@ -77,13 +98,11 @@
 
     <!-- ==================== VIEW 1: STOCK LEADER TERMINAL ==================== -->
     <div id="stock-view">
-      <!-- Index Ribbon -->
       <section id="index-ribbon" class="index-ribbon" aria-label="市场核心指数">
         <div class="index-placeholder">点击右上角「立即扫描」拉取最新 A 股盘面与科技主线数据</div>
       </section>
 
       <main class="main-content">
-        <!-- Row 1: Market Sentiment + Theme Heat Radar -->
         <section class="overview-grid">
           <div class="panel sentiment-panel">
             <div class="panel-header">
@@ -106,10 +125,8 @@
           </div>
         </section>
 
-        <!-- Row 2: Executive Summary Notes -->
         <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
 
-        <!-- Row 3: Workspace Tabs + Candidate Table -->
         <section class="panel workspace-panel">
           <div class="workspace-toolbar">
             <nav class="tab-strip" role="tablist" aria-label="个股视图切换">
@@ -158,10 +175,65 @@
       </main>
     </div>
 
-    <!-- ==================== VIEW 2: LARGEST-SCALE ETF SWING TERMINAL ==================== -->
+    <!-- ==================== VIEW 2: INTRADAY LIVE MONITOR & COPILOT ==================== -->
+    <div id="monitor-view" class="hidden">
+      <section id="mon-index-ribbon" class="index-ribbon" aria-label="盘中实时状态">
+        <div class="index-placeholder">点击「导入最新选股」载入午盘/收盘选出的核心标的，然后开启自动盯盘或点击「演练模拟」体验盘中即时操作指导</div>
+      </section>
+
+      <main class="main-content">
+        <!-- Row 1: Benchmark Health + Live Alert Feed -->
+        <section class="overview-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>盘中状态 &amp; 板块风向标监控</h2>
+              <span id="mon-meta-stamp" class="meta-stamp">--</span>
+            </div>
+            <div id="mon-status-kpis" class="etf-kpis" style="margin-bottom:10px;"></div>
+            <div id="mon-benchmarks-body">
+              <div class="empty-inline">导入选股计划后，将实时盯防同主线一字/高标风向标封单是否稳固。</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>盘中即时操作信号流（异动 / 买点 / 止损提醒）</h2>
+              <button id="btn-mon-clear-alerts" class="link-btn" type="button">清空记录</button>
+            </div>
+            <div id="mon-alerts-feed" class="alerts-feed">
+              <div class="empty-inline">当标的触发买点、竞价达标、风向标炸板、或跌破止损位时，此处实时记录并响铃提示。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Row 2: Live Battle Cards -->
+        <section class="panel" style="padding:16px 18px;">
+          <div class="panel-header" style="margin-bottom:14px;">
+            <h2>重点跟踪标的 · 实时操作指导面板 <span id="mon-watch-count" class="meta-stamp"></span></h2>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="mon-filter-signal" class="ctrl-select compact" aria-label="按实时指令筛选">
+                <option value="all">全部跟踪标的</option>
+                <option value="actionable">仅看触发买点 / 准备介入</option>
+                <option value="holding">仅看已标记持仓</option>
+                <option value="risk">仅看预警 / 破位放弃</option>
+              </select>
+              <button id="btn-mon-clear-list" class="btn-ghost" type="button">清空盯盘池</button>
+            </div>
+          </div>
+
+          <div id="mon-cards-grid" class="mon-cards-grid">
+            <div class="empty-state" style="grid-column:1/-1;">
+              <p class="empty-title">当前盯盘池为空</p>
+              <p class="empty-desc">先在「个股科技龙头」扫一次午盘/收盘标的，然后点击「一键送入盯盘」或上方「导入最新选股」，盘中即可按既定策略与量能锚实时跟踪并给出即时操作指导。</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ==================== VIEW 3: LARGEST-SCALE ETF SWING TERMINAL ==================== -->
     <div id="etf-view" class="hidden">
       <main class="main-content">
-        <!-- Row 1: ETF Signal Summary + Momentum / Oversold Rotation Radar -->
         <section class="overview-grid">
           <div class="panel">
             <div class="panel-header">
@@ -184,10 +256,8 @@
           </div>
         </section>
 
-        <!-- Row 2: Executive Notes -->
         <section id="etf-notes-bar" class="notes-bar hidden" aria-label="ETF 波段核心结论"></section>
 
-        <!-- Row 3: ETF Workspace -->
         <section class="panel workspace-panel">
           <div class="workspace-toolbar">
             <nav class="tab-strip" role="tablist" aria-label="ETF 视图切换">
@@ -240,8 +310,8 @@
     </div>
 
     <footer class="app-footer">
-      <span>A-Share Tech Leader &amp; ETF Swing Terminal · 午盘 11:30 / 收盘 15:00 个股龙头 + 规模第一 ETF 波段</span>
-      <span>数据仅供个人复盘研究参考，不构成任何投资建议</span>
+      <span>A-Share Tech Leader · Intraday Copilot · ETF Swing Terminal</span>
+      <span>数据与实时指令仅供个人复盘与交易纪律辅助，不构成任何投资建议</span>
     </footer>
   </div>
 
@@ -258,7 +328,8 @@
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
 
-  <script src="/static/app.js?v=20261207v3"></script>
-  <script src="/static/etf.js?v=20261207v3"></script>
+  <script src="/static/app.js?v=20261207v4"></script>
+  <script src="/static/etf.js?v=20261207v4"></script>
+  <script src="/static/monitor.js?v=20261207v4"></script>
 </body>
 </html>

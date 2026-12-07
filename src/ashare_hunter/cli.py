@@ -182,7 +182,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_etf.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
     p_etf.set_defaults(func=cmd_etf)
 
+    p_watch = sub.add_parser("watch", help="盘中实时盯盘与即时操作指导（基于午盘/收盘选出标的）")
+    p_watch.add_argument("--interval", type=int, default=10, help="自动刷新间隔秒数（默认 10 秒）")
+    p_watch.add_argument("--import-latest", action="store_true", help="启动前自动导入最新一次午盘/收盘选股结果")
+    p_watch.add_argument("--once", action="store_true", help="仅刷新一次并退出")
+    p_watch.add_argument("--simulate", action="store_true", help="使用盘中演练模式（休市也可体验信号触发）")
+    p_watch.add_argument("--notify", action="store_true", help="触发买点或破位警报时自动推送至已配置 Webhook")
+    p_watch.set_defaults(func=cmd_watch)
+
     return parser
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    import time
+
+    from ashare_hunter.monitor.copilot import IntradayMonitorService, build_watch_items_from_report
+
+    cfg = load_config(args.config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+
+    if args.import_latest or not db.list_watchlist():
+        latest = db.get_latest_report()
+        if latest is not None:
+            existing = {x.code: x for x in db.list_watchlist()}
+            items = build_watch_items_from_report(latest, preserve_holdings=existing)
+            db.upsert_watch_items(items, replace_all=True)
+            print(f"已自动导入盯盘计划：{latest.trade_date} {latest.session_label}（共 {len(items)} 只标的）")
+
+    svc = IntradayMonitorService(cfg, db=db)
+    step = 1
+    while True:
+        tick = svc.tick(simulate=args.simulate, sim_step=step, notify_webhook=args.notify)
+        print("=" * 100)
+        print(
+            f"盘中实时盯盘 | {tick.tick_time} | 时段: {tick.market_phase} | "
+            f"风向标: {tick.benchmark_health} | 触发买点: {tick.stats.get('buy_now', 0)} | "
+            f"准备: {tick.stats.get('ready', 0)} | 警报/放弃: {tick.stats.get('abort', 0)}"
+        )
+        print(f"风向标状态: {tick.benchmark_summary}")
+        print("-" * 100)
+        for item in tick.items:
+            w = item.watch
+            hold_tag = f"[持仓{item.pnl_pct:+.1f}%]" if w.holding and item.pnl_pct is not None else ""
+            print(
+                f"  [{item.signal_label:<10}] {w.name:<6}({w.code}) {hold_tag} 现价 {item.price:>6.2f}({item.pct_chg:+6.2f}%) "
+                f"均价 {item.live_vwap:>6.2f}({item.vwap_diff_pct:+5.2f}%) 额{item.amount_yi:>5.1f}亿({item.volume_status_label})"
+            )
+            print(f"      -> {item.guidance}")
+        if tick.new_alerts:
+            print("-" * 100)
+            print("★ 新触发即时提醒:")
+            for a in tick.new_alerts:
+                print(f"  [{a.timestamp}] {a.title}: {a.message}")
+        print("=" * 100)
+        if args.once:
+            break
+        step += 1
+        time.sleep(max(3, args.interval))
+    return 0
 
 
 def cmd_etf(args: argparse.Namespace) -> int:

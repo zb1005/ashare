@@ -35,13 +35,21 @@ def compute_technical_metrics(
     valid_vwap_count = 0
     sampled_points: list[dict[str, float | str]] = []
 
+    def _safe_vwap(price: float, vol_hands: float, amount_yuan: float) -> float:
+        if vol_hands > 0 and amount_yuan > 0:
+            vh = amount_yuan / (vol_hands * 100.0)
+            if price > 0 and vh < price * 0.25:
+                vs = amount_yuan / vol_hands
+                if 0.5 * price <= vs <= 2.0 * price:
+                    return vs
+            if price <= 0 or (0.5 * price <= vh <= 2.0 * price):
+                return vh
+        return price
+
     if bars:
         step = max(1, len(bars) // 48)
         for idx, b in enumerate(bars):
-            if b.cum_volume_hands > 0 and b.cum_amount > 0:
-                cur_vwap = b.cum_amount / (b.cum_volume_hands * 100.0)
-            else:
-                cur_vwap = b.price
+            cur_vwap = _safe_vwap(b.price, b.cum_volume_hands, b.cum_amount)
             vwap = cur_vwap
             valid_vwap_count += 1
             if b.price >= cur_vwap * 0.999:
@@ -57,10 +65,7 @@ def compute_technical_metrics(
 
     if vwap <= 0:
         # Fallback approximation from live quote
-        if quote.volume_hands > 0 and quote.amount_yi > 0:
-            vwap = (quote.amount_yi * 1e8) / (quote.volume_hands * 100.0)
-        else:
-            vwap = quote.price
+        vwap = _safe_vwap(quote.price, quote.volume_hands, quote.amount_yi * 1e8)
 
     vwap_diff_pct = round(((quote.price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
     above_vwap_ratio = round(above_vwap_count / valid_vwap_count, 3) if valid_vwap_count > 0 else (

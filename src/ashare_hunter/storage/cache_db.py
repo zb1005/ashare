@@ -8,10 +8,11 @@ from typing import Any
 
 from ashare_hunter.etf.models import EtfMeta, EtfScanReport
 from ashare_hunter.models import ScanReport, StockConcepts
+from ashare_hunter.monitor.models import MonitorAlert, WatchItem
 
 
 class HunterDatabase:
-    """SQLite local store for F10/ETF caches and daily stock & ETF scan snapshots."""
+    """SQLite local store for F10/ETF caches, daily scan snapshots, and intraday watchlist/alerts."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -73,6 +74,25 @@ class HunterDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_etf_reports_date
                     ON etf_scan_reports(trade_date DESC, generated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS intraday_watchlist (
+                    code TEXT PRIMARY KEY,
+                    is_benchmark INTEGER NOT NULL DEFAULT 0,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS intraday_alerts (
+                    alert_id TEXT PRIMARY KEY,
+                    created_at INTEGER NOT NULL,
+                    code TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_intraday_alerts_time
+                    ON intraday_alerts(created_at DESC);
                 """
             )
 
@@ -304,4 +324,95 @@ class HunterDatabase:
             if not row:
                 return None
             return EtfScanReport.model_validate_json(row["payload_json"])
+
+    # ------------------------------------------------------------------
+    # Intraday Watchlist & Live Alert Persistence
+    # ------------------------------------------------------------------
+    def list_watchlist(self) -> list[WatchItem]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM intraday_watchlist ORDER BY is_benchmark ASC, sort_order ASC, updated_at DESC"
+            ).fetchall()
+            out: list[WatchItem] = []
+            for row in rows:
+                try:
+                    out.append(WatchItem.model_validate_json(row["payload_json"]))
+                except Exception:
+                    continue
+            return out
+
+    def get_watch_item(self, code: str) -> WatchItem | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM intraday_watchlist WHERE code = ?",
+                (code,),
+            ).fetchone()
+            if not row:
+                return None
+            return WatchItem.model_validate_json(row["payload_json"])
+
+    def upsert_watch_items(self, items: list[WatchItem], *, replace_all: bool = False) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            if replace_all:
+                conn.execute("DELETE FROM intraday_watchlist")
+            rows = [
+                (item.code, 1 if item.is_benchmark else 0, idx, now, item.model_dump_json())
+                for idx, item in enumerate(items)
+            ]
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO intraday_watchlist (code, is_benchmark, sort_order, updated_at, payload_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(code) DO UPDATE SET
+                        is_benchmark=excluded.is_benchmark,
+                        sort_order=excluded.sort_order,
+                        updated_at=excluded.updated_at,
+                        payload_json=excluded.payload_json
+                    """,
+                    rows,
+                )
+
+    def remove_watch_item(self, code: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM intraday_watchlist WHERE code = ?", (code,))
+            return cur.rowcount > 0
+
+    def clear_watchlist(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM intraday_watchlist")
+
+    def save_alerts(self, alerts: list[MonitorAlert]) -> None:
+        if not alerts:
+            return
+        now = int(time.time())
+        rows = [(a.alert_id, now, a.code, a.severity, a.model_dump_json()) for a in alerts]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO intraday_alerts (alert_id, created_at, code, severity, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def list_alerts(self, limit: int = 50) -> list[MonitorAlert]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM intraday_alerts ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[MonitorAlert] = []
+            for r in rows:
+                try:
+                    out.append(MonitorAlert.model_validate_json(r["payload_json"]))
+                except Exception:
+                    continue
+            return out
+
+    def clear_alerts(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM intraday_alerts")
+
 

@@ -22,6 +22,12 @@ from ashare_hunter.etf.reporting import (
 )
 from ashare_hunter.etf.swing_engine import EtfSwingScanner
 from ashare_hunter.models import SessionType
+from ashare_hunter.monitor.copilot import (
+    IntradayMonitorService,
+    build_watch_items_from_report,
+    watch_item_from_candidate,
+)
+from ashare_hunter.monitor.models import WatchItem
 from ashare_hunter.reporting import (
     render_html_report,
     render_markdown_report,
@@ -49,6 +55,33 @@ class EtfScanRequest(BaseModel):
     source: str = "live"  # "live" | "mock"
     categories: list[str] | None = None
     export_files: bool = True
+
+
+class MonitorImportRequest(BaseModel):
+    report_id: str | None = None
+    session: str | None = None
+    max_picks: int = 8
+    max_benchmarks: int = 3
+    replace_all: bool = True
+
+
+class MonitorAddFromReportRequest(BaseModel):
+    report_id: str
+    code: str
+
+
+class MonitorUpdateWatchRequest(BaseModel):
+    holding: bool | None = None
+    cost_price: float | None = None
+    plan_stop_loss: float | None = None
+    buy_strategy: str | None = None
+    notes: str | None = None
+
+
+class MonitorTickRequest(BaseModel):
+    simulate: bool = False
+    sim_step: int = 1
+    notify_webhook: bool = False
 
 
 def create_app(config: StrategyConfig | None = None) -> FastAPI:
@@ -243,5 +276,108 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             content=content,
             headers={"Content-Disposition": f'inline; filename="{filename}"'},
         )
+
+    # ------------------------------------------------------------------
+    # Intraday Live Monitor & Real-Time Trading Copilot API
+    # ------------------------------------------------------------------
+    monitor_service = IntradayMonitorService(cfg, db=db)
+
+    @app.get("/api/monitor/watchlist")
+    def get_watchlist() -> dict[str, Any]:
+        items = db.list_watchlist()
+        return {"items": [x.model_dump() for x in items]}
+
+    @app.post("/api/monitor/import-latest")
+    def import_latest_to_watchlist(req: MonitorImportRequest) -> dict[str, Any]:
+        report = db.get_report(req.report_id) if req.report_id else db.get_latest_report(session=req.session)
+        if report is None:
+            raise HTTPException(status_code=404, detail="尚未找到可导入的午盘/收盘扫描报告，请先执行一次个股扫描")
+        existing = {x.code: x for x in db.list_watchlist()}
+        new_items = build_watch_items_from_report(
+            report,
+            max_picks=req.max_picks,
+            max_benchmarks=req.max_benchmarks,
+            preserve_holdings=existing,
+        )
+        db.upsert_watch_items(new_items, replace_all=req.replace_all)
+        monitor_service._last_signal_code.clear()
+        return {
+            "imported_count": len(new_items),
+            "source_report_id": report.report_id,
+            "source_label": f"{report.trade_date} {report.session_label}",
+            "items": [x.model_dump() for x in db.list_watchlist()],
+        }
+
+    @app.post("/api/monitor/add-from-report")
+    def add_stock_from_report(req: MonitorAddFromReportRequest) -> dict[str, Any]:
+        report = db.get_report(req.report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到指定扫描报告")
+        all_cands = list(report.buyable_picks) + list(report.benchmarks)
+        target = next((c for c in all_cands if c.code == req.code), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"报告中未找到标的 {req.code}")
+        item = watch_item_from_candidate(
+            target,
+            report_id=report.report_id,
+            source_session=report.session.value,
+            source_date=report.trade_date,
+            is_benchmark=(target.leader_role == "板块风向标"),
+        )
+        existing = db.get_watch_item(req.code)
+        if existing:
+            item.holding = existing.holding
+            item.cost_price = existing.cost_price
+            item.notes = existing.notes
+        db.upsert_watch_items([item], replace_all=False)
+        return {"item": item.model_dump(), "total": len(db.list_watchlist())}
+
+    @app.patch("/api/monitor/watchlist/{code}")
+    def update_watch_item(code: str, req: MonitorUpdateWatchRequest) -> dict[str, Any]:
+        item = db.get_watch_item(code)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"盯盘池中未找到 {code}")
+        if req.holding is not None:
+            item.holding = req.holding
+        if req.cost_price is not None:
+            item.cost_price = max(0.0, req.cost_price)
+        if req.plan_stop_loss is not None and req.plan_stop_loss > 0:
+            item.plan_stop_loss = round(req.plan_stop_loss, 2)
+        if req.buy_strategy is not None and req.buy_strategy.strip():
+            item.buy_strategy = req.buy_strategy.strip()
+        if req.notes is not None:
+            item.notes = req.notes
+        db.upsert_watch_items([item], replace_all=False)
+        return {"item": item.model_dump()}
+
+    @app.delete("/api/monitor/watchlist/{code}")
+    def delete_watch_item(code: str) -> dict[str, Any]:
+        removed = db.remove_watch_item(code)
+        monitor_service._last_signal_code.pop(code, None)
+        return {"removed": removed, "total": len(db.list_watchlist())}
+
+    @app.delete("/api/monitor/watchlist")
+    def clear_watchlist() -> dict[str, Any]:
+        db.clear_watchlist()
+        monitor_service._last_signal_code.clear()
+        return {"cleared": True}
+
+    @app.post("/api/monitor/tick")
+    def run_monitor_tick(req: MonitorTickRequest) -> dict[str, Any]:
+        tick = monitor_service.tick(
+            simulate=req.simulate,
+            sim_step=req.sim_step,
+            notify_webhook=req.notify_webhook,
+        )
+        return {"tick": tick.model_dump()}
+
+    @app.get("/api/monitor/alerts")
+    def get_monitor_alerts(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": [a.model_dump() for a in db.list_alerts(limit=limit)]}
+
+    @app.delete("/api/monitor/alerts")
+    def clear_monitor_alerts() -> dict[str, Any]:
+        db.clear_alerts()
+        return {"cleared": True}
 
     return app

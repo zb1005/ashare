@@ -577,8 +577,33 @@
           ${(c.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>符合主线与双轨量化标准</li>"}
           ${(c.risk_flags || []).map((r) => `<li class="risk">风控提醒：${esc(r)}</li>`).join("")}
         </ul>
+        <div style="margin-top:12px;">
+          <button id="btn-drawer-add-watch" class="btn-ghost accent" type="button">+ 加入盘中实时盯盘</button>
+        </div>
       </div>
     `;
+
+    const addBtn = document.getElementById("btn-drawer-add-watch");
+    if (addBtn && state.report) {
+      addBtn.addEventListener("click", async () => {
+        addBtn.disabled = true;
+        addBtn.textContent = "加入中...";
+        try {
+          const r = await fetch("/api/monitor/add-from-report", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ report_id: state.report.report_id, code: c.code }),
+          });
+          if (!r.ok) throw new Error(await r.text());
+          const d = await r.json();
+          addBtn.textContent = `已加入盯盘（当前 ${d.total} 只）`;
+          if (typeof window.__refreshWatchBadge === "function") window.__refreshWatchBadge(d.total);
+        } catch (err) {
+          addBtn.textContent = "加入失败";
+          addBtn.disabled = false;
+        }
+      });
+    }
 
     els.drawerBackdrop.classList.remove("hidden");
     els.detailDrawer.classList.add("open");
@@ -595,6 +620,7 @@
     state.report = report;
     state.session = report.session;
     syncSessionButtons();
+    window.__activeStockReportId = report.report_id;
 
     els.cntBuyable.textContent = (report.buyable_picks || []).length;
     els.cntPopularity.textContent = (report.popularity_leaders || []).length;
@@ -604,6 +630,8 @@
 
     els.btnExportMd.disabled = false;
     els.btnExportHtml.disabled = false;
+    const sendBtn = document.getElementById("btn-send-to-monitor");
+    if (sendBtn) sendBtn.disabled = false;
 
     renderIndices(report.indices);
     renderSentiment(report);
