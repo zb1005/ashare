@@ -76,7 +76,7 @@ def render_etf_markdown_report(report: EtfScanReport) -> str:
         lines.append("> 今日暂无理想右侧或左侧波段买点，建议保持耐心等待回踩或企稳信号。")
         lines.append("")
 
-    lines.extend(["## 四、全市场 29 板块规模第一 ETF 全景表", ""])
+    lines.extend([f"## 四、全市场 {report.total_sectors} 板块规模第一 ETF 全景表", ""])
     lines.append("| 类别 | 板块 | 规模第一 ETF | 规模(亿) | 折溢价 | 5日净流 | 周线结构 | 现价 | 今日 | 20日 | 60日分位 | RSI | 4字指令 | 信号 |")
     lines.append("| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for c in report.all_etfs:

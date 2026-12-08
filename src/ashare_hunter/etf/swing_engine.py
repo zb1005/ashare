@@ -264,6 +264,142 @@ def resolve_largest_etf_per_sector(
     return selected
 
 
+_DYNAMIC_EXCLUDE_WORDS = (
+    "增强",
+    "上证指数",
+    "上证180",
+    "上证380",
+    "中证800",
+    "深证",
+    "创业板50",
+    "中证A50",
+    "价值",
+    "成长",
+    "质量",
+    "ESG",
+    "央企",
+    "国企",
+    "基准",
+)
+
+
+def _normalize_etf_theme_stem(name: str) -> str:
+    """Strip fund manager suffix after 'ETF' (e.g. '卫星ETF永赢' -> '卫星ETF') to group same-theme ETFs."""
+    s = name.strip()
+    idx = s.upper().find("ETF")
+    if idx > 0:
+        return s[: idx + 3]
+    return s
+
+
+def discover_dynamic_hot_etfs(
+    quotes: dict[str, EtfQuote],
+    config: EtfSectorConfig,
+    existing_codes: set[str],
+) -> list[tuple[EtfSectorDef, EtfQuote, list[EtfPeerBrief], int]]:
+    """Full-Market Dark-Horse Radar: auto-discover top uncovered thematic ETFs (#1 scale per stem) outside fixed sectors."""
+    max_picks = max(0, int(config.etf.dynamic_radar_max))
+    if max_picks == 0:
+        return []
+
+    min_scale = float(config.etf.dynamic_radar_min_scale_yi)
+    min_amt = float(config.etf.dynamic_radar_min_amount_yi)
+
+    # Group all unmatched, non-bond/non-money, thematic ETFs by normalized theme stem
+    by_stem: dict[str, list[EtfQuote]] = {}
+    for q in quotes.values():
+        if q.code in existing_codes or q.price <= 0:
+            continue
+        if q.scale_yi < min_scale or q.amount_yi < min_amt:
+            continue
+        if any(w in q.name for w in GLOBAL_EXCLUDED_ETF_WORDS):
+            continue
+        if any(w in q.name for w in _DYNAMIC_EXCLUDE_WORDS):
+            continue
+        # Skip peers that already belong to any configured core sector (they already have a #1 leader!)
+        if any(_matches_sector(q, sec) for sec in config.sectors):
+            continue
+        stem = _normalize_etf_theme_stem(q.name)
+        if not stem:
+            continue
+        by_stem.setdefault(stem, []).append(q)
+
+    ranked_groups: list[tuple[float, str, EtfQuote, list[EtfPeerBrief], int]] = []
+    for stem, peers in by_stem.items():
+        peers.sort(key=lambda x: (x.scale_yi, x.amount_yi), reverse=True)
+        king = peers[0]
+        # Balanced discovery score: real institutional scale + active liquidity + positive momentum
+        # (never pure 1-minute tiny-ETF spike; requires >= 12亿 scale and >= 1亿 turnover)
+        disc_score = (
+            min(king.scale_yi, 160.0) * 0.35
+            + min(king.amount_yi, 40.0) * 1.35
+            + max(-2.0, min(king.pct_chg, 8.0)) * 4.5
+        )
+        top_peers = [
+            EtfPeerBrief(code=p.code, name=p.name, scale_yi=p.scale_yi, amount_yi=round(p.amount_yi, 2))
+            for p in peers[:3]
+        ]
+        ranked_groups.append((disc_score, stem, king, top_peers, len(peers)))
+
+    ranked_groups.sort(key=lambda x: x[0], reverse=True)
+    discovered: list[tuple[EtfSectorDef, EtfQuote, list[EtfPeerBrief], int]] = []
+    for _, stem, king, top_peers, peer_cnt in ranked_groups[:max_picks]:
+        label = stem[:-3] if stem.upper().endswith("ETF") and len(stem) > 3 else stem
+        sec = EtfSectorDef(
+            id=f"radar_{king.code}",
+            name=f"{label}(黑马)",
+            category="市场黑马发现",
+            seed_codes=[king.code],
+        )
+        discovered.append((sec, king, top_peers, peer_cnt))
+    return discovered
+
+
+def _estimate_intraday_vol_scale(quote: EtfQuote, minute_bars: list[MinuteBar]) -> float:
+    """Project live intraday cumulative ETF volume to full-day equivalent using empirical A-share U-shaped curve.
+
+    Returns 1.0 after close (>=14:55), on historical/mock snapshots, or if intraday clock cannot be determined.
+    Prevents 10:30/11:30 scans from falsely labeling surging ETFs as '健康缩量 (0.4x)'!
+    """
+    hhmm = 0
+    # Prefer live minute bar last timestamp if present; fallback to Tencent quote timestamp (YYYYMMDDHHMMSS)
+    if minute_bars:
+        last_t = str(minute_bars[-1].time or "").replace(":", "")[:4]
+        if last_t.isdigit():
+            hhmm = int(last_t)
+    elif len(quote.timestamp) >= 12 and quote.timestamp[:12].isdigit():
+        hhmm = int(quote.timestamp[8:12])
+
+    if hhmm < 932 or hhmm >= 1455:
+        return 1.0
+
+    hh, mm = divmod(hhmm, 100)
+    if mm >= 60:
+        return 1.0
+    total_min = hh * 60 + mm
+    if total_min < 9 * 60 + 30:
+        return 1.0
+    if total_min <= 11 * 60 + 30:
+        elapsed = total_min - (9 * 60 + 30)
+    elif total_min < 13 * 60:
+        elapsed = 120
+    else:
+        elapsed = 120 + min(total_min - 13 * 60, 120)
+
+    # Empirical A-share U-shaped cumulative daily volume profile
+    if elapsed <= 30:
+        frac = 0.02 + (elapsed / 30.0) * 0.22        # 09:30 -> 10:00: 2%..24%
+    elif elapsed <= 120:
+        frac = 0.24 + ((elapsed - 30) / 90.0) * 0.31  # 10:00 -> 11:30: 24%..55%
+    elif elapsed <= 210:
+        frac = 0.55 + ((elapsed - 120) / 90.0) * 0.27 # 13:00 -> 14:30: 55%..82%
+    else:
+        frac = 0.82 + ((elapsed - 210) / 30.0) * 0.18 # 14:30 -> 15:00: 82%..100%
+
+    frac = max(frac, 0.22)  # Cap projection at <= 4.55x to prevent 09:32 spikes distorting volume ratios
+    return round(min(1.0 / frac, 4.55), 3)
+
+
 def compute_etf_swing_metrics(
     quote: EtfQuote,
     daily_bars: list[DailyBar],
@@ -465,8 +601,10 @@ def compute_etf_swing_metrics(
         else (60.0 if quote.pct_chg > 0.3 else (40.0 if quote.pct_chg < -0.3 else 50.0))
     )
 
-    # Volume ratios (vs prev 1d, 5d, 20d)
-    cur_vol = quote.volume_hands if quote.volume_hands > 0 else (vols[-1] if vols else 0.0)
+    # Volume ratios (vs prev 1d, 5d, 20d) with realistic intraday U-shaped full-day volume projection
+    raw_cur_vol = quote.volume_hands if quote.volume_hands > 0 else (vols[-1] if vols else 0.0)
+    intraday_vol_scale = _estimate_intraday_vol_scale(quote, minute_bars)
+    cur_vol = raw_cur_vol * intraday_vol_scale
     prev_vols = vols[:-1] if len(vols) >= 2 else vols
     prev1_v = prev_vols[-1] if prev_vols else 0.0
     avg5_v = (sum(prev_vols[-5:]) / len(prev_vols[-5:])) if prev_vols else 0.0
@@ -1364,18 +1502,19 @@ def evaluate_etf_swing_plan(
 
 
 def _select_diversified_focus_picks(candidates: list[EtfCandidate], top_n: int = 3) -> list[EtfCandidate]:
-    """Select TOP N highest-conviction actionable ETFs diversified across distinct asset categories."""
-    tier_rank = {
-        "S级波段焦点": 3,
-        "A级优选波段": 2,
-        "B级轻仓试错": 1,
+    """Select TOP N highest-conviction actionable ETFs diversified across distinct asset categories (smooth ranking)."""
+    tier_smooth = {
+        "S级波段焦点": 4.0,
+        "A级优选波段": 2.0,
+        "B级轻仓试错": 0.0,
     }
     pool = [c for c in candidates if c.plan.actionable]
     pool.sort(
         key=lambda c: (
-            tier_rank.get(c.plan.priority_tier, 0),
-            c.plan.win_rate_score,
-            c.score.swing_score,
+            c.plan.win_rate_score * 0.55
+            + c.score.swing_score * 0.45
+            + tier_smooth.get(c.plan.priority_tier, 0.0),
+            c.scale_yi,
         ),
         reverse=True,
     )
@@ -1537,7 +1676,13 @@ class EtfSwingScanner:
         save_to_db: bool = True,
     ) -> EtfScanReport:
         quotes, trade_date, warnings = self.provider.fetch_universe_quotes(self.config)
-        resolved = resolve_largest_etf_per_sector(quotes, self.config)
+        core_resolved = resolve_largest_etf_per_sector(quotes, self.config)
+
+        # Full-Market Dark-Horse Radar: auto-discover top uncovered thematic ETFs (#1 scale per stem)
+        core_codes = {q.code for _, q, _, _ in core_resolved}
+        dynamic_resolved = discover_dynamic_hot_etfs(quotes, self.config, core_codes)
+        dynamic_code_set = {q.code for _, q, _, _ in dynamic_resolved}
+        resolved = core_resolved + dynamic_resolved
 
         if categories:
             cat_set = set(categories)
@@ -1579,12 +1724,13 @@ class EtfSwingScanner:
         if len(hs300_bars) > 5 and hs300_bars[-6].close > 0:
             hs300_ret_5d = round(((hs300_bars[-1].close - hs300_bars[-6].close) / hs300_bars[-6].close) * 100.0, 2)
 
-        # Fetch official 5-day share creation/redemption net flows (cached in SQLite)
+        # Fetch 5-day share creation/redemption net flows for BOTH SH (official SSE) and SZ (QFQ implied + live)
         ref_bars = hs300_bars or next((b for b in daily_map.values() if b), [])
         recent_trade_dates = [b.date for b in ref_bars[-10:]]
         share_flows = self.provider.fetch_share_flows(all_target_codes, quotes, recent_trade_dates)
 
-        # Pass 1: Compute swing metrics for all resolved sectors to measure Market Breadth (% above MA20)
+        # Pass 1: Compute swing metrics for all resolved sectors; measure Market Breadth strictly on fixed core sectors
+        # so dark-horse momentum picks never artificially inflate whole-market breadth!
         resolved_with_metrics: list[tuple[EtfSectorDef, EtfQuote, list[EtfPeerBrief], int, EtfSwingMetrics]] = []
         for sector, q, top_peers, peer_count in resolved:
             m = compute_etf_swing_metrics(
@@ -1597,11 +1743,12 @@ class EtfSwingScanner:
             )
             resolved_with_metrics.append((sector, q, top_peers, peer_count, m))
 
+        breadth_base = [row for row in resolved_with_metrics if row[1].code not in dynamic_code_set] or resolved_with_metrics
         above_ma20_cnt = sum(
-            1 for _, q, _, _, m in resolved_with_metrics if m.ma20 > 0 and q.price >= m.ma20 * 0.995
+            1 for _, q, _, _, m in breadth_base if m.ma20 > 0 and q.price >= m.ma20 * 0.995
         )
         breadth_above_ma20_pct = round(
-            (above_ma20_cnt / max(len(resolved_with_metrics), 1)) * 100.0, 1
+            (above_ma20_cnt / max(len(breadth_base), 1)) * 100.0, 1
         )
         if breadth_above_ma20_pct >= 62.0:
             market_regime = "全市场顺风做多"
@@ -1639,6 +1786,7 @@ class EtfSwingScanner:
                     top_peers=top_peers,
                     is_watchlist=(q.code in watchlist_code_set),
                     is_custom_only=False,
+                    is_dynamic_discovery=(q.code in dynamic_code_set),
                     price=q.price,
                     pct_chg=q.pct_chg,
                     amount_yi=round(q.amount_yi, 2),
@@ -1707,6 +1855,7 @@ class EtfSwingScanner:
             c for c in candidates if c.plan.signal_side == "逢高止盈" or c.plan.action_verb in ("立即清仓", "严禁追溢")
         ]
         high_prem_etfs = [c for c in candidates if c.metrics.premium_pct >= 3.0]
+        dyn_picks = [c for c in candidates if c.is_dynamic_discovery]
 
         momentum_ranking = [
             {
@@ -1743,7 +1892,7 @@ class EtfSwingScanner:
         # Build concise executive summary notes
         notes: list[str] = []
         notes.append(
-            f"市场波段定调【{market_regime}】（{above_ma20_cnt}/{len(candidates)} 个板块站上 MA20，占比 {breadth_above_ma20_pct:.0f}%）："
+            f"市场波段定调【{market_regime}】（核心板块 {above_ma20_cnt}/{len(breadth_base)} 个站上 MA20，占比 {breadth_above_ma20_pct:.0f}% · 全市场扫描 {len(quotes)} 只 ETF）："
             f"右侧买点 {len(right_picks)} 个 · 左侧低吸 {len(left_picks)} 个 · "
             f"卖出/止盈/止损警示 {len(exit_alerts)} 个。"
         )
@@ -1753,6 +1902,11 @@ class EtfSwingScanner:
                 for c in focus_picks
             )
             notes.append(f"今日 TOP 3 多元优选焦点：{fp_txt}")
+        if dyn_picks:
+            dp_txt = "、".join(
+                f"{c.name}({c.code} 规模{c.scale_yi:.0f}亿·{c.pct_chg:+.1f}%)" for c in dyn_picks[:4]
+            )
+            notes.append(f"🔍 全市场黑马雷达（自动捕获未在预设清单的新兴强势 ETF）：{dp_txt}")
         if high_prem_etfs:
             hp_txt = "、".join(f"{c.name}({c.code} 溢价+{c.metrics.premium_pct:.1f}%)" for c in high_prem_etfs[:3])
             notes.append(f"🚨 IOPV 高溢价排雷警报：{hp_txt} —— 场内显著高于参考净值，已强制拦截买点，持仓建议趁高溢价套利减仓。")
@@ -1768,6 +1922,7 @@ class EtfSwingScanner:
 
         now_cn = datetime.now(CHINA_TZ)
         report_id = f"etf_{trade_date.replace('-', '')}_{now_cn.strftime('%H%M%S')}"
+        flow_covered = sum(1 for c in candidates if c.metrics.share_flow_label)
         report = EtfScanReport(
             report_id=report_id,
             generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1789,7 +1944,10 @@ class EtfSwingScanner:
             warnings=warnings,
             stats={
                 "universe_etfs_scanned": len(quotes),
+                "core_sectors_resolved": len(breadth_base),
+                "dynamic_radar_count": len(dyn_picks),
                 "sectors_resolved": len(candidates),
+                "share_flow_covered_count": flow_covered,
                 "watchlist_count": len(watchlist_candidates),
                 "right_buy_count": len(right_picks),
                 "left_buy_count": len(left_picks),

@@ -284,7 +284,9 @@
     const exitCnt = st.exit_alert_count ?? (report.all_etfs || []).filter(isExitOrStopAlert).length;
     const highPremCnt = st.high_premium_count ?? (report.all_etfs || []).filter((c) => Number(c.metrics?.premium_pct || 0) >= 3.0).length;
 
-    els.etfMetaStamp.textContent = `${report.trade_date} · 共 ${report.total_sectors} 板块（每板块规模第1）· ${report.data_source}`;
+    const univTxt = st.universe_etfs_scanned ? `扫描全市场 ${st.universe_etfs_scanned} 只 ETF · ` : "";
+    const dynTxt = st.dynamic_radar_count ? `（含 ${st.dynamic_radar_count} 只黑马）` : "";
+    els.etfMetaStamp.textContent = `${report.trade_date} · ${univTxt}共 ${report.total_sectors} 板块${dynTxt} · ${report.data_source}`;
     els.etfSummaryBody.innerHTML = `
       <div class="env-badges-strip" style="margin-bottom:8px;">
         <span class="env-badge ${regimeCls}">波段定调：<b>${esc(regime)}</b></span>
@@ -552,7 +554,11 @@
         const m = c.metrics || {};
         const p = c.plan || {};
         const starred = etfState.watchlistCodes.has(c.code);
-        const badgeTxt = c.is_custom_only ? "自选" : `第1/${c.peer_count}只`;
+        const badgeTxt = c.is_custom_only
+          ? "自选"
+          : c.is_dynamic_discovery
+          ? `🔍 黑马第1/${c.peer_count}只`
+          : `第1/${c.peer_count}只`;
         const tm = tierBadgeMeta(p.priority_tier);
         return `
         <tr data-etf-code="${esc(c.code)}">

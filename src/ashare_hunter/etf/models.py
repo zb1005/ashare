@@ -18,11 +18,14 @@ def infer_etf_prefix(code: str) -> str:
 
 
 class EtfSettings(BaseModel):
-    sina_pages_to_scan: int = 6
+    sina_pages_to_scan: int = 18
     meta_cache_ttl_days: int = 14
     kline_days: int = 120
     min_scale_yi: float = 5.0
     min_daily_amount_yi: float = 0.2
+    dynamic_radar_max: int = 6
+    dynamic_radar_min_scale_yi: float = 12.0
+    dynamic_radar_min_amount_yi: float = 1.0
 
 
 class EtfSectorDef(BaseModel):
@@ -215,6 +218,7 @@ class EtfCandidate(BaseModel):
     top_peers: list[EtfPeerBrief] = Field(default_factory=list)
     is_watchlist: bool = False        # 是否在用户自选列表中
     is_custom_only: bool = False      # 是否为用户手动添加的非板块第1自选标的
+    is_dynamic_discovery: bool = False  # 是否由「全市场黑马雷达」动态发现的非预设新兴强势板块
 
     price: float = 0.0
     pct_chg: float = 0.0
