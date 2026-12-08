@@ -205,6 +205,85 @@ class EtfWatchlistItem(BaseModel):
     added_at: str = ""
 
 
+class EtfMacroRegime(BaseModel):
+    """Cross-asset quantitative market risk appetite & style regime (Equity-Bond + Growth/Value + Small/Large + Global)."""
+
+    risk_appetite_score: float = 50.0             # 0-100: >=65 Risk-On 进攻, 42-64 结构均衡, <42 Risk-Off 防御避险
+    risk_appetite_label: str = "结构均衡"          # 进攻风险偏好(Risk-On) / 结构轮动均衡 / 防御避险偏好(Risk-Off)
+    dominant_style: str = "均衡轮动"               # 科技成长进攻 / 中小盘高弹性 / 顺周期景气 / 红利避险防御 / 均衡轮动
+    bond_30y_ret_5d: float = 0.0                  # 30年国债ETF(511090) 近5日涨幅（股债跷跷板核心锚）
+    bond_30y_ret_20d: float = 0.0                 # 30年国债ETF 近20日涨幅
+    equity_bond_signal: str = "股债中性"           # 股强债弱(Risk-On) / 股债双强(宽流动性) / 债强股弱(Risk-Off避险) / 股债中性
+    growth_vs_value_5d: float = 0.0               # (科创50+创业板+科创100) vs (红利低波+银行) 5日剪刀差
+    growth_vs_value_20d: float = 0.0              # 成长 vs 红利 20日剪刀差
+    small_vs_large_20d: float = 0.0               # (中证1000+中证2000) vs (沪深300+上证50) 20日剪刀差
+    gold_ret_20d: float = 0.0                     # 黄金实物 20日涨幅（地缘/避险温度计）
+    hstech_ret_20d: float = 0.0                   # 恒生科技 20日涨幅（外资风险偏好锚）
+    nasdaq_ret_20d: float = 0.0                   # 纳指100 20日涨幅（全球科技风偏锚）
+    style_summary: str = ""
+    allocation_hint: str = ""
+
+
+class MacroNewsItem(BaseModel):
+    time: str = ""
+    source: str = ""
+    category: str = ""
+    title: str = ""
+    summary: str = ""
+
+
+class MacroNarrative(BaseModel):
+    title: str                                    # 主线叙事名，如「政治局稳市定调 + 科技自主可控」
+    driver: str                                   # 核心驱动逻辑（政策/景气/资金/海外）
+    sustainability: str = "阶段政策催化"           # 中期主升逻辑 / 阶段政策催化 / 短期情绪轮动
+    beneficiary_sectors: list[str] = Field(default_factory=list)
+
+
+class EtfSectorLogicVerdict(BaseModel):
+    code: str
+    name: str = ""
+    logic_grade: str = "景气反转催化"              # 硬核主线逻辑 / 景气反转催化 / 防御对冲逻辑 / 纯技术反抽(缺逻辑) / 逻辑承压警示
+    logic_score_delta: float = 0.0                # -10 ~ +10 逻辑置信度校准（不可突破 IOPV/破位硬风控！）
+    logic_thesis: str = ""                        # 1句话核心波段逻辑
+    falsification_point: str = ""                 # 1句话逻辑证伪信号
+
+
+class EtfMacroBrief(BaseModel):
+    """Hybrid Macro Strategist output: synthesizes Cross-Asset Risk Appetite + Live Financial News + ETF Flows via LLM (or rule fallback)."""
+
+    trade_date: str
+    generated_at: str
+    mode: str = "rule_macro_engine"               # "llm" | "rule_macro_engine"
+    model_name: str = "跨资产量化主线引擎 (未配置大模型)"
+    risk_appetite_verdict: str = ""
+    main_narratives: list[MacroNarrative] = Field(default_factory=list)
+    allocation_strategy: str = ""
+    macro_risks: list[str] = Field(default_factory=list)
+    sector_verdicts: list[EtfSectorLogicVerdict] = Field(default_factory=list)
+    news_headlines: list[MacroNewsItem] = Field(default_factory=list)
+    warning_note: str = ""
+
+
+class EtfSingleLogicAudit(BaseModel):
+    """Deep per-ETF swing logic & macro-fit audit for the ETF Detail Drawer."""
+
+    code: str
+    name: str
+    sector_name: str
+    trade_date: str
+    analyzed_at: str
+    mode: str = "rule_macro_engine"
+    model_name: str = "跨资产量化主线引擎"
+    logic_grade: str = "景气反转催化"
+    macro_fit: str = "风格中性"                    # 顺风契合 / 防御对冲 / 逆风博弈 / 风格中性
+    core_logic: str = ""
+    catalyst_watch: str = ""
+    falsification_risk: str = ""
+    tactical_advice: str = ""
+    matched_news: list[str] = Field(default_factory=list)
+    warning_note: str = ""
+
+
 class EtfCandidate(BaseModel):
     sector_id: str
     sector_name: str
@@ -219,6 +298,11 @@ class EtfCandidate(BaseModel):
     is_watchlist: bool = False        # 是否在用户自选列表中
     is_custom_only: bool = False      # 是否为用户手动添加的非板块第1自选标的
     is_dynamic_discovery: bool = False  # 是否由「全市场黑马雷达」动态发现的非预设新兴强势板块
+    risk_style: str = "均衡宽基"       # 进攻成长 / 顺周期景气 / 防御红利避险 / 均衡宽基 / 跨境外盘
+    logic_grade: str = ""             # AI/宏观逻辑评级：硬核主线逻辑 / 景气反转催化 / 防御对冲逻辑 / 纯技术反抽(缺逻辑) / 逻辑承压警示
+    logic_thesis: str = ""            # 一句话波段核心逻辑
+    logic_falsification: str = ""     # 一句话逻辑证伪红线
+    logic_score_delta: float = 0.0    # 逻辑置信度校准分 (-10 ~ +10)
 
     price: float = 0.0
     pct_chg: float = 0.0
@@ -242,6 +326,8 @@ class EtfScanReport(BaseModel):
     breadth_above_ma20_pct: float = 50.0
     position_advice: str = ""
     national_team_hint: str = ""
+    macro_regime: EtfMacroRegime = Field(default_factory=EtfMacroRegime)
+    macro_brief: EtfMacroBrief | None = None
     focus_picks: list[EtfCandidate] = Field(default_factory=list)  # TOP 3 多元化高胜率执行焦点
     right_buy_picks: list[EtfCandidate] = Field(default_factory=list)
     left_buy_picks: list[EtfCandidate] = Field(default_factory=list)

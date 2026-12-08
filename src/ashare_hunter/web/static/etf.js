@@ -10,6 +10,7 @@
     watchlistCodes: new Set(),
     watchlistMap: new Map(), // code -> EtfCandidate
     loading: false,
+    aiMacroLoading: false,
     bootstrapped: false,
   };
 
@@ -30,6 +31,12 @@
     etfSummaryBody: document.getElementById("etf-summary-body"),
     etfRadarBody: document.getElementById("etf-radar-body"),
     etfNotesBar: document.getElementById("etf-notes-bar"),
+    etfMacroSection: document.getElementById("etf-macro-section"),
+    etfMacroMeta: document.getElementById("etf-macro-meta"),
+    etfMacroBody: document.getElementById("etf-macro-body"),
+    btnRunEtfAiMacro: document.getElementById("btn-run-etf-ai-macro"),
+    btnEtfMacroConfig: document.getElementById("btn-etf-macro-config"),
+    btnEtfAiSettings: document.getElementById("btn-etf-ai-settings"),
     etfFocusSection: document.getElementById("etf-focus-section"),
     etfFocusMeta: document.getElementById("etf-focus-meta"),
     etfFocusGrid: document.getElementById("etf-focus-grid"),
@@ -145,6 +152,18 @@
       return `<span class="etf-micro-pill flow-in" style="font-weight:700;">${esc(tag)}</span>`;
     }
     return `<span class="etf-micro-pill week-turn" style="font-weight:700;">${esc(tag)}</span>`;
+  }
+
+  function renderLogicGradeBadge(c) {
+    const lg = c?.logic_grade || "";
+    if (!lg) return "";
+    let cls = "cat";
+    if (lg === "硬核主线逻辑") cls = "core";
+    else if (lg === "防御对冲逻辑") cls = "def";
+    else if (lg.includes("缺逻辑")) cls = "weak";
+    else if (lg.includes("承压") || lg.includes("警示")) cls = "risk";
+    const tip = [c.logic_thesis, c.logic_falsification ? `证伪红线：${c.logic_falsification}` : ""].filter(Boolean).join(" | ");
+    return `<span class="logic-pill ${cls}" title="${esc(tip)}">🧠 ${esc(lg)}</span>`;
   }
 
   function signalPillClass(side) {
@@ -310,6 +329,103 @@
     `;
   }
 
+  function renderEtfMacroPanel(report) {
+    if (!els.etfMacroSection || !els.etfMacroBody) return;
+    const mr = report.macro_regime || {};
+    const mb = report.macro_brief || null;
+    if (!mr.risk_appetite_label && !mb) {
+      els.etfMacroSection.classList.add("hidden");
+      return;
+    }
+    els.etfMacroSection.classList.remove("hidden");
+
+    const raScore = Number(mr.risk_appetite_score ?? 50);
+    const raCls = raScore >= 65 ? "up" : raScore < 42 ? "down" : "";
+    const isLlm = mb?.mode === "llm";
+    if (els.etfMacroMeta) {
+      els.etfMacroMeta.textContent = mb
+        ? `${isLlm ? "✨ AI 大模型深度研判" : "⚡ 跨资产量化主线引擎"} · ${mb.model_name || ""} · ${mb.generated_at || ""}`
+        : "融合股债跷跷板(30年国债)、成长/红利风格剪刀差与外盘风偏";
+    }
+    if (els.btnRunEtfAiMacro) {
+      els.btnRunEtfAiMacro.textContent = isLlm ? "🔄 刷新 AI 宏观研判" : "🧠 AI 宏观主逻辑研判";
+    }
+
+    const sustCls = (s) => (s === "中期主升逻辑" ? "mid" : s === "阶段政策催化" ? "cat" : "short");
+    const narrativesHtml = (mb?.main_narratives || [])
+      .map(
+        (n) => `
+      <div class="macro-narrative-card">
+        <div class="macro-narrative-head">
+          <span class="macro-narrative-title">${esc(n.title)}</span>
+          <span class="macro-sust-pill ${sustCls(n.sustainability)}">${esc(n.sustainability || "阶段催化")}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;margin-bottom:6px;">${esc(n.driver)}</div>
+        ${
+          (n.beneficiary_sectors || []).length
+            ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${n.beneficiary_sectors
+                .map((s) => `<span class="scale-badge" style="margin:0;">${esc(s)}</span>`)
+                .join("")}</div>`
+            : ""
+        }
+      </div>
+    `
+      )
+      .join("");
+
+    const risksHtml = (mb?.macro_risks || [])
+      .map((r) => `<div style="font-size:12px;color:#fcd34d;">⚠️ ${esc(r)}</div>`)
+      .join("");
+
+    const newsHtml = (mb?.news_headlines || [])
+      .slice(0, 6)
+      .map(
+        (n) =>
+          `<span class="macro-news-chip" title="${esc(n.summary || n.title)}">[${esc(n.category || "快讯")}] ${esc(n.title)}</span>`
+      )
+      .join("");
+
+    els.etfMacroBody.innerHTML = `
+      <div class="macro-gauge-strip num">
+        <div class="kpi-cell">
+          <label>全市场风险偏好</label>
+          <strong class="${raCls}">${raScore.toFixed(0)}<span style="font-size:11px;font-weight:500;"> / ${esc(mr.risk_appetite_label || "结构均衡")}</span></strong>
+        </div>
+        <div class="kpi-cell">
+          <label>当前主导风格</label>
+          <strong style="font-size:13px;color:var(--cyan);">${esc(mr.dominant_style || "均衡轮动")}</strong>
+        </div>
+        <div class="kpi-cell">
+          <label>股债跷跷板(30年国债5日)</label>
+          <strong class="${Number(mr.bond_30y_ret_5d || 0) >= 0.45 ? "down" : "up"}" style="font-size:12px;">${fmtSigned(mr.bond_30y_ret_5d || 0, 2)} · ${esc((mr.equity_bond_signal || "中性").split("(")[0])}</strong>
+        </div>
+        <div class="kpi-cell">
+          <label>成长 vs 红利 (20日/5日)</label>
+          <strong class="${pctClass(mr.growth_vs_value_20d)}" style="font-size:12px;">${fmtSigned(mr.growth_vs_value_20d || 0, 1)} / ${fmtSigned(mr.growth_vs_value_5d || 0, 1)}</strong>
+        </div>
+        <div class="kpi-cell">
+          <label>中小盘 vs 大盘 (20日)</label>
+          <strong class="${pctClass(mr.small_vs_large_20d)}">${fmtSigned(mr.small_vs_large_20d || 0, 1)}</strong>
+        </div>
+        <div class="kpi-cell">
+          <label>黄金 / 恒科 / 纳指 (20日)</label>
+          <strong style="font-size:11px;">${fmtSigned(mr.gold_ret_20d || 0, 1)} / ${fmtSigned(mr.hstech_ret_20d || 0, 1)} / ${fmtSigned(mr.nasdaq_ret_20d || 0, 1)}</strong>
+        </div>
+      </div>
+
+      ${mb?.warning_note ? `<div style="font-size:12px;color:#fcd34d;margin-bottom:8px;">${esc(mb.warning_note)}</div>` : ""}
+      ${mb?.risk_appetite_verdict ? `<p style="margin:0 0 10px;font-size:13px;color:var(--text);line-height:1.5;"><strong>宏观定调：</strong>${esc(mb.risk_appetite_verdict)}</p>` : ""}
+
+      ${narrativesHtml ? `<div class="macro-narratives-grid">${narrativesHtml}</div>` : ""}
+
+      <div class="volume-guide-box" style="margin-top:0;">
+        <strong>波段配置策略：</strong>${esc(mb?.allocation_strategy || mr.allocation_hint || report.position_advice || "")}
+        ${risksHtml ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:2px;">${risksHtml}</div>` : ""}
+      </div>
+      ${newsHtml ? `<div class="macro-news-strip"><span class="meta-stamp" style="align-self:center;">实时要闻锚：</span>${newsHtml}</div>` : ""}
+    `;
+  }
+
   function renderEtfFocusCards(report) {
     if (!els.etfFocusSection || !els.etfFocusGrid) return;
     const picks = report.focus_picks || [];
@@ -336,13 +452,14 @@
                 <span class="tier-badge ${tm.cls}">${esc(p.priority_tier || "A级优选波段")}</span>
                 <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "右侧低吸")}</span>
                 <span class="pill ${signalPillClass(p.signal_side)}" style="font-size:10px;padding:1px 6px;">${esc(p.signal_label)}</span>
+                ${renderLogicGradeBadge(c)}
               </div>
               <div style="font-weight:700;font-size:15px;margin-top:5px;">
                 ${esc(c.sector_name)} · ${esc(c.name)}
                 <span class="num flat" style="font-size:11px;font-weight:500;">${esc(c.code)}</span>
               </div>
               <div class="etf-tag-row">
-                <span class="scale-badge" style="margin-left:0;">${esc(c.category)}</span>
+                <span class="scale-badge" style="margin-left:0;">${esc(c.risk_style || c.category)}</span>
                 ${renderWeeklyBadge(m.weekly_trend)}
                 ${renderPremiumBadge(m)}
                 ${renderShareFlowBadge(m)}
@@ -355,6 +472,8 @@
               <div class="flat" style="font-size:11px;">合规 ${Number(p.win_rate_score ?? 65).toFixed(0)}</div>
             </div>
           </div>
+
+          ${c.logic_thesis ? `<div style="font-size:12px;color:#cbd5e1;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.2);border-radius:6px;padding:6px 8px;margin-bottom:8px;"><strong>波段逻辑：</strong>${esc(c.logic_thesis)}</div>` : ""}
 
           <div class="focus-price-strip num">
             <div><label>参考买点区间</label><strong class="up">${Number(p.buy_zone_low).toFixed(3)}~${Number(p.buy_zone_high).toFixed(3)}</strong></div>
@@ -371,7 +490,7 @@
           ${p.sell_guidance ? `<div class="sell-hint-banner">${esc(p.sell_guidance)}</div>` : ""}
 
           <div class="focus-card-actions">
-            <button class="btn-ghost btn-focus-etf-detail" data-code="${esc(c.code)}" type="button">7维波段体检</button>
+            <button class="btn-ghost btn-focus-etf-detail" data-code="${esc(c.code)}" type="button">8维体检 &amp; AI逻辑</button>
             <button class="btn-ghost accent btn-focus-etf-monitor" data-code="${esc(c.code)}" type="button">+ 送入盘中盯盘</button>
           </div>
         </article>
@@ -567,7 +686,7 @@
           </td>
           <td>
             <div style="font-weight:700;">${esc(c.sector_name)}</div>
-            <div class="stock-cell-sub">${esc(c.category)}</div>
+            <div class="stock-cell-sub">${esc(c.category)}${c.risk_style ? ` · ${esc(c.risk_style)}` : ""}</div>
           </td>
           <td>
             <div class="stock-cell-name">
@@ -584,6 +703,7 @@
             <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
               <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "观望等待")}</span>
               <span class="pill ${signalPillClass(p.signal_side)}" style="font-size:11px;padding:1px 6px;">${esc(p.signal_label)}</span>
+              ${renderLogicGradeBadge(c)}
             </div>
             <div class="etf-tag-row">
               <span class="tier-badge ${tm.cls}" style="font-size:9px;padding:1px 5px;">${esc(p.priority_tier || "持有观望")}</span>
@@ -818,12 +938,33 @@
         checksHtml
           ? `
       <div class="drawer-section">
-        <h3>7维波段胜率合规体检（综合合规分 ${Number(p.win_rate_score ?? 65).toFixed(0)} / 100）</h3>
+        <h3>${(p.checks || []).length}维波段胜率与宏观风偏体检（综合合规分 ${Number(p.win_rate_score ?? 65).toFixed(0)} / 100）</h3>
         <div class="checks-grid">${checksHtml}</div>
       </div>
       `
           : ""
       }
+
+      <div class="drawer-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">
+            波段逻辑与宏观风偏深度研判
+            ${renderLogicGradeBadge(c)}
+          </h3>
+          <button id="btn-run-etf-single-ai" class="btn-ghost accent" type="button" style="padding:4px 10px;font-size:12px;">
+            🧠 AI 深度研判逻辑
+          </button>
+        </div>
+        <div id="drawer-etf-ai-body" class="deep-audit-card">
+          ${
+            c.logic_thesis
+              ? `<div><strong>当前波段逻辑：</strong><span style="color:var(--text-secondary);">${esc(c.logic_thesis)}</span></div>
+                 ${c.logic_falsification ? `<div style="margin-top:4px;color:#fcd34d;"><strong>逻辑证伪红线：</strong>${esc(c.logic_falsification)}</div>` : ""}
+                 <div class="meta-stamp" style="margin-top:6px;">点击右上角按钮可调用大模型结合最新财经要闻、行业景气与宏观风险偏好做单只 ETF 深度剖析。</div>`
+              : '<span class="flat">点击右上角按钮，结合当前市场风险偏好、实时行业要闻与 5 日机构申赎资金，研判该 ETF 是「硬核主线逻辑」还是「纯技术反抽」。</span>'
+          }
+        </div>
+      </div>
 
       <div class="drawer-section">
         <h3>
@@ -878,6 +1019,50 @@
       </div>
     `;
 
+    // Wire single-ETF AI logic deep audit button inside drawer
+    const singleAiBtn = document.getElementById("btn-run-etf-single-ai");
+    const singleAiBody = document.getElementById("drawer-etf-ai-body");
+    if (singleAiBtn && singleAiBody && etfState.report) {
+      singleAiBtn.addEventListener("click", async () => {
+        singleAiBtn.disabled = true;
+        singleAiBtn.textContent = "研判中...";
+        singleAiBody.innerHTML = '<span class="flat">正在结合宏观风险偏好、实时行业要闻与 5 日机构申赎资金进行波段逻辑深读...</span>';
+        try {
+          const resp = await fetch("/api/etf/ai-analyze-single", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ report_id: etfState.report.report_id, code: c.code }),
+          });
+          if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+          const d = await resp.json();
+          const a = d.audit || {};
+          singleAiBody.innerHTML = `
+            <div class="deep-audit-header">
+              ${renderLogicGradeBadge({ logic_grade: a.logic_grade })}
+              <span class="pill pill-strat">${esc(a.macro_fit || "风格中性")}</span>
+              <span class="meta-stamp" style="margin-left:auto;">${esc(a.model_name || "")}</span>
+            </div>
+            ${a.warning_note ? `<div style="color:#fcd34d;font-size:11px;margin-bottom:6px;">${esc(a.warning_note)}</div>` : ""}
+            <div style="margin-bottom:5px;"><strong>核心波段逻辑：</strong><span style="color:var(--text-secondary);">${esc(a.core_logic)}</span></div>
+            <div style="margin-bottom:5px;"><strong>关键催化跟踪：</strong><span style="color:var(--text-secondary);">${esc(a.catalyst_watch)}</span></div>
+            <div style="margin-bottom:6px;"><strong>逻辑证伪风险：</strong><span style="color:#fcd34d;">${esc(a.falsification_risk)}</span></div>
+            <div class="volume-guide-box" style="margin-top:4px;"><strong>波段执行锦囊：</strong>${esc(a.tactical_advice)}</div>
+            ${
+              (a.matched_news || []).length
+                ? `<div style="margin-top:6px;font-size:11px;color:var(--muted);">关联快讯：${a.matched_news.map((x) => esc(x)).join(" | ")}</div>`
+                : ""
+            }
+          `;
+          singleAiBtn.textContent = "重新研判";
+          singleAiBtn.disabled = false;
+        } catch (err) {
+          singleAiBody.innerHTML = `<span style="color:#fca5a5;">逻辑研判失败：${esc(err.message)}</span>`;
+          singleAiBtn.textContent = "重试研判";
+          singleAiBtn.disabled = false;
+        }
+      });
+    }
+
     els.drawerBackdrop.classList.remove("hidden");
     els.detailDrawer.classList.add("open");
     els.detailDrawer.setAttribute("aria-hidden", "false");
@@ -901,6 +1086,7 @@
     renderSummary(report);
     renderRadar(report);
     renderNotes(report.summary_notes);
+    renderEtfMacroPanel(report);
     renderEtfFocusCards(report);
     renderEtfWorkspace();
   }
@@ -1022,6 +1208,62 @@
     }
   }
 
+  async function runEtfAiMacro(forceRefresh = true) {
+    if (!etfState.report) {
+      setStatus("请先执行一次「扫描全市场 ETF」，再触发 AI 宏观主逻辑研判。", true);
+      return;
+    }
+    if (etfState.aiMacroLoading) return;
+    etfState.aiMacroLoading = true;
+    const origBtnText = els.btnRunEtfAiMacro ? els.btnRunEtfAiMacro.textContent : "";
+    if (els.btnRunEtfAiMacro) {
+      els.btnRunEtfAiMacro.disabled = true;
+      els.btnRunEtfAiMacro.textContent = "🧠 研判中...";
+    }
+    setStatus("正在抓取最新宏观/行业财经快讯，并调用 AI 波段策略师结合跨资产风偏校验各 ETF 逻辑...");
+    try {
+      const resp = await fetch("/api/etf/ai-macro", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          report_id: etfState.report.report_id,
+          force_refresh: Boolean(forceRefresh),
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (data.report) {
+        applyEtfReport(data.report);
+      }
+      const brief = data.brief || data.report?.macro_brief;
+      if (brief && brief.mode === "llm") {
+        const narrCnt = (brief.main_narratives || []).length;
+        const verdictCnt = (brief.sector_verdicts || []).length;
+        setStatus(
+          `AI 宏观主逻辑研判完成（模型 ${brief.model_name || "LLM"}${data.cached ? " · 复用缓存" : ""}）：提炼 ${narrCnt} 条市场主线，完成 ${verdictCnt} 只核心 ETF 逻辑定级与胜率微调。`
+        );
+      } else if (!data.active_llm) {
+        setStatus(
+          "已刷新【跨资产风偏 + 实时财经要闻规则引擎】基线。如需大模型深度提炼主线逻辑与证伪红线，请点击「配置模型」填入 DeepSeek / 通义千问 API Key 或本地 Ollama。"
+        );
+      } else if (brief?.warning_note) {
+        setStatus(`AI 宏观研判已自动回退至规则引擎：${brief.warning_note}`, true);
+      } else {
+        setStatus("宏观风险偏好与主逻辑基线已更新。");
+      }
+    } catch (err) {
+      setStatus(`AI 宏观主逻辑研判失败：${err.message}`, true);
+    } finally {
+      etfState.aiMacroLoading = false;
+      if (els.btnRunEtfAiMacro) {
+        els.btnRunEtfAiMacro.disabled = false;
+        els.btnRunEtfAiMacro.textContent = origBtnText || "🧠 AI 宏观主逻辑研判";
+      }
+    }
+  }
+
   async function runEtfScan() {
     if (etfState.loading) return;
     etfState.loading = true;
@@ -1030,7 +1272,7 @@
     const src = els.etfSource.value;
     setStatus(
       src === "live"
-        ? "正在扫描全市场近 500 只活跃 ETF：锁定 29 板块规模第 1 龙头、校验实时 IOPV 折溢价、拉取近 5 日官方份额申赎并执行日周双周期体检（约 8–15 秒）..."
+        ? "正在扫描全市场 1400+ 只 ETF：锁定 45 板块规模龙头 + 6 席动量黑马雷达、校验实时 IOPV 折溢价、拉取近 5 日份额申赎与 30 年国债跨资产风偏（约 10–18 秒）..."
         : "正在运行离线模拟 ETF 波段扫描..."
     );
 
@@ -1046,9 +1288,25 @@
       const data = await resp.json();
       applyEtfReport(data.report);
       const st = data.report.stats || {};
+      const mr = data.report.macro_regime || {};
+      const riskSnippet = mr.risk_appetite_label
+        ? ` · 风偏 ${mr.risk_appetite_label}(${Math.round(Number(mr.risk_appetite_score || 50))}分)`
+        : "";
       setStatus(
-        `ETF 扫描完成（${data.report.trade_date} · ${data.report.market_regime || "结构轮动"}）：锁定 ${data.report.total_sectors} 板块规模第 1 龙头 → 右侧 ${st.right_buy_count || 0} · 左侧 ${st.left_buy_count || 0} · 卖出/清仓警示 ${st.exit_alert_count || 0} · 高溢价避雷 ${st.high_premium_count || 0}。`
+        `ETF 扫描完成（${data.report.trade_date} · ${data.report.market_regime || "结构轮动"}${riskSnippet}）：锁定 ${data.report.total_sectors} 只龙头/黑马 → 右侧 ${st.right_buy_count || 0} · 左侧 ${st.left_buy_count || 0} · 卖出/清仓警示 ${st.exit_alert_count || 0} · 高溢价避雷 ${st.high_premium_count || 0}。`
       );
+
+      // If an LLM model is configured and enabled, automatically run deep macro & logic synthesis in background
+      if (src === "live") {
+        fetch("/api/ai/config")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((cfg) => {
+            if (cfg && cfg.active_llm && etfState.report?.report_id === data.report.report_id) {
+              runEtfAiMacro(false);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setStatus(`ETF 扫描失败：${err.message}`, true);
     } finally {
@@ -1093,6 +1351,13 @@
 
   // Bind events
   els.btnRunEtfScan.addEventListener("click", runEtfScan);
+  els.btnRunEtfAiMacro?.addEventListener("click", () => runEtfAiMacro(true));
+  els.btnEtfMacroConfig?.addEventListener("click", () => {
+    document.getElementById("btn-ai-settings")?.click();
+  });
+  els.btnEtfAiSettings?.addEventListener("click", () => {
+    document.getElementById("btn-ai-settings")?.click();
+  });
   els.etfWatchForm?.addEventListener("submit", addCustomWatchlistEtf);
   els.btnEtfRefreshWatch?.addEventListener("click", refreshWatchlistOnly);
 

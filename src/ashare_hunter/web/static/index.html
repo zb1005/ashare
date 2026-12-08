@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v13" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v14" />
 </head>
 <body>
   <div class="app-shell">
@@ -91,6 +91,7 @@
         </button>
 
         <div class="export-actions">
+          <button id="btn-etf-ai-settings" class="btn-ghost" type="button" title="配置 DeepSeek / 通义千问 / Kimi / 本地 Ollama，驱动 ETF 宏观主逻辑与波段逻辑深度研判">🧠 AI 模型</button>
           <button id="btn-etf-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
           <button id="btn-etf-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
@@ -311,7 +312,7 @@
               <span id="etf-meta-stamp" class="meta-stamp">--</span>
             </div>
             <div id="etf-summary-body">
-              <div class="empty-inline">点击右上角「扫描全市场 ETF」，自动比对 29 大主流板块实时规模并筛选每板块规模第 1 的龙头 ETF。</div>
+              <div class="empty-inline">点击右上角「扫描全市场 ETF」，自动扫描全市场 1400+ 只 ETF，锁定 45 大核心板块龙头 + 全市场动量黑马雷达，同步测算跨资产风险偏好与 AI 主逻辑研判。</div>
             </div>
           </div>
 
@@ -327,6 +328,25 @@
         </section>
 
         <section id="etf-notes-bar" class="notes-bar hidden" aria-label="ETF 波段核心结论"></section>
+
+        <!-- Cross-Asset Risk Appetite & Hybrid LLM Main-Logic Strategist -->
+        <section id="etf-macro-section" class="panel etf-macro-panel hidden" aria-label="市场风险偏好与 AI 宏观主逻辑大脑">
+          <div class="panel-header" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <div>
+              <h2>市场整体风险偏好 × 当前主逻辑 &amp; AI 波段策略师</h2>
+              <span id="etf-macro-meta" class="meta-stamp">融合股债跷跷板(30年国债)、成长/红利风格剪刀差、外盘风偏、实时财经要闻与大模型逻辑研判</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button id="btn-run-etf-ai-macro" class="btn-ghost accent" type="button" style="padding:5px 11px;font-size:12px;">
+                🧠 AI 宏观主逻辑研判
+              </button>
+              <button id="btn-etf-macro-config" class="btn-ghost" type="button" style="padding:5px 10px;font-size:12px;">
+                配置模型
+              </button>
+            </div>
+          </div>
+          <div id="etf-macro-body"></div>
+        </section>
 
         <!-- TOP 3 Diversified High-Win-Rate ETF Focus Execution Cards -->
         <section id="etf-focus-section" class="panel focus-picks-panel hidden" aria-label="ETF 波段核心焦点执行卡">
@@ -521,8 +541,8 @@
     <div class="modal-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <div>
-          <h2 style="margin:0;font-size:16px;">AI 公告正文排雷 &amp; 逻辑精判配置（可选）</h2>
-          <span class="meta-stamp">不配置密钥时默认启用零费用「内置公告正文规则引擎」；接入大模型仅用于文本语义排雷，量化价位与风控红线始终由代码硬控</span>
+          <h2 style="margin:0;font-size:16px;">AI 大模型投研大脑配置（个股公告排雷 + ETF 宏观主逻辑）</h2>
+          <span class="meta-stamp">接入 DeepSeek / 通义千问 / Kimi / 本地 Ollama 后，既能深读个股公告排雷，又能结合实时要闻与跨资产风偏研判 ETF 市场主逻辑；不配密钥时自动降级零费用内置引擎，量化止损与 IOPV 红线始终硬控</span>
         </div>
         <button id="btn-ai-close" class="btn-icon" type="button" aria-label="关闭弹窗">✕</button>
       </div>
@@ -530,7 +550,7 @@
       <div class="modal-field">
         <label class="chk-pill" style="display:inline-flex;padding:5px 10px;">
           <input id="ai-enabled" type="checkbox" />
-          <span>启用大模型增强公告正文与题材逻辑深读</span>
+          <span>启用大模型增强（个股公告排雷 + ETF 宏观主逻辑与波段逻辑评级）</span>
         </label>
       </div>
 
@@ -571,9 +591,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261207v13"></script>
-  <script src="/static/etf.js?v=20261207v13"></script>
-  <script src="/static/national_team.js?v=20261207v13"></script>
-  <script src="/static/monitor.js?v=20261207v13"></script>
+  <script src="/static/app.js?v=20261207v14"></script>
+  <script src="/static/etf.js?v=20261207v14"></script>
+  <script src="/static/national_team.js?v=20261207v14"></script>
+  <script src="/static/monitor.js?v=20261207v14"></script>
 </body>
 </html>

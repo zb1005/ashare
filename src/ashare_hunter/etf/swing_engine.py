@@ -7,6 +7,7 @@ from typing import Any
 
 from ashare_hunter.etf.models import (
     EtfCandidate,
+    EtfMacroRegime,
     EtfPeerBrief,
     EtfQuote,
     EtfScanReport,
@@ -17,6 +18,12 @@ from ashare_hunter.etf.models import (
     EtfSwingMetrics,
     EtfSwingPlan,
 )
+from ashare_hunter.ai.etf_macro_analyst import (
+    analyze_etf_macro_and_logic,
+    apply_macro_brief_to_report,
+    infer_etf_risk_style,
+)
+from ashare_hunter.config import LlmConfig
 from ashare_hunter.etf.provider import EtfDataProvider
 from ashare_hunter.models import DailyBar, MinuteBar
 from ashare_hunter.storage.cache_db import HunterDatabase
@@ -731,14 +738,128 @@ def compute_etf_swing_metrics(
     )
 
 
+def compute_macro_risk_regime(
+    resolved_with_metrics: list[tuple[EtfSectorDef, EtfQuote, list[EtfPeerBrief], int, EtfSwingMetrics]],
+    *,
+    breadth_above_ma20_pct: float,
+    hs300_ret_5d: float,
+    hs300_ret_20d: float,
+    bond_30y_bars: list[DailyBar],
+) -> EtfMacroRegime:
+    """Compute Cross-Asset Market Risk Appetite Gauge (30Y Treasury vs Equity + Growth/Value + Small/Large + Global)."""
+    by_id = {sec.id: m for sec, _, _, _, m in resolved_with_metrics}
+
+    def _avg_metric(ids: tuple[str, ...], attr: str) -> float:
+        vals = [float(getattr(by_id[i], attr)) for i in ids if i in by_id]
+        return round(sum(vals) / len(vals), 2) if vals else 0.0
+
+    # 1. 30Y Treasury Bond ETF (511090) — Equity-Bond Seesaw
+    bond_5d = 0.0
+    bond_20d = 0.0
+    if len(bond_30y_bars) > 5 and bond_30y_bars[-6].close > 0:
+        bond_5d = round(((bond_30y_bars[-1].close - bond_30y_bars[-6].close) / bond_30y_bars[-6].close) * 100.0, 2)
+    if len(bond_30y_bars) > 20 and bond_30y_bars[-21].close > 0:
+        bond_20d = round(((bond_30y_bars[-1].close - bond_30y_bars[-21].close) / bond_30y_bars[-21].close) * 100.0, 2)
+
+    if bond_5d >= 0.45 and hs300_ret_5d <= -0.3:
+        eb_sig = "债强股弱(Risk-Off避险)"
+    elif bond_5d <= -0.35 and hs300_ret_5d >= 0.3:
+        eb_sig = "股强债弱(Risk-On进攻)"
+    elif bond_5d >= 0.25 and hs300_ret_5d >= 0.5:
+        eb_sig = "股债双强(宽流动性)"
+    else:
+        eb_sig = "股债中性"
+
+    # 2. Style Spreads: Growth vs Dividend/Value, Small-Cap vs Large-Cap
+    growth_5d = _avg_metric(("kc50", "cyb", "kc100"), "ret_5d_pct")
+    growth_20d = _avg_metric(("kc50", "cyb", "kc100"), "ret_20d_pct")
+    value_5d = _avg_metric(("dividend", "bank"), "ret_5d_pct")
+    value_20d = _avg_metric(("dividend", "bank"), "ret_20d_pct")
+    gv_5d = round(growth_5d - value_5d, 2)
+    gv_20d = round(growth_20d - value_20d, 2)
+
+    small_20d = _avg_metric(("zz1000", "zz2000", "kc100"), "ret_20d_pct")
+    large_20d = _avg_metric(("hs300", "sz50"), "ret_20d_pct")
+    sl_20d = round(small_20d - large_20d, 2)
+
+    gold_20d = _avg_metric(("gold",), "ret_20d_pct")
+    hstech_20d = _avg_metric(("hstech",), "ret_20d_pct")
+    nasdaq_20d = _avg_metric(("nasdaq100",), "ret_20d_pct")
+
+    # 3. Composite Risk Appetite Score (0-100)
+    score = 50.0
+    score += _clamp((breadth_above_ma20_pct - 50.0) * 0.45, -18.0, 18.0)
+    score += _clamp(gv_20d * 1.2 + gv_5d * 1.5, -14.0, 14.0)
+    score += _clamp(sl_20d * 1.0, -8.0, 8.0)
+    if eb_sig == "股强债弱(Risk-On进攻)":
+        score += 7.0
+    elif eb_sig == "股债双强(宽流动性)":
+        score += 4.0
+    elif eb_sig == "债强股弱(Risk-Off避险)":
+        score -= 9.0
+    score += _clamp((hstech_20d * 0.5 + nasdaq_20d * 0.5) * 0.7, -6.0, 6.0)
+    if gold_20d >= 5.0 and hs300_ret_20d < 0:
+        score -= 4.0
+    score = round(_clamp(score, 10.0, 95.0), 1)
+
+    if score >= 65.0:
+        label = "进攻风险偏好(Risk-On)"
+    elif score >= 42.0:
+        label = "结构轮动均衡"
+    else:
+        label = "防御避险偏好(Risk-Off)"
+
+    # Dominant style classification
+    if gv_20d >= 2.5 and sl_20d >= 2.0:
+        dom_style = "中小盘高弹性成长"
+    elif gv_20d >= 2.5 or (gv_5d >= 2.0 and score >= 60.0):
+        dom_style = "科技成长进攻"
+    elif gv_20d <= -2.5 or (eb_sig == "债强股弱(Risk-Off避险)" and score < 46.0):
+        dom_style = "红利避险防御"
+    elif sl_20d <= -2.5:
+        dom_style = "大盘核心权重"
+    else:
+        dom_style = "哑铃结构轮动"
+
+    if score >= 65.0:
+        alloc = "风险偏好顺风（建议 进攻成长 50% + 顺周期/弹性黑马 30% + 红利/黄金底仓 20%）：主攻高景气科技/成长右侧波段。"
+    elif score >= 42.0:
+        alloc = "哑铃结构均衡（建议 核心主线进攻 40% + 景气反转周期 30% + 红利/黄金防御 30%）：严选有机构净申购支撑的真主线，忌追纯技术反抽。"
+    else:
+        alloc = "防御避险优先（建议 红利低波/黄金防御 50% + 宽基/景气底背离轻仓 20% + 现金 30%）：严控高弹性科技右侧追涨，耐心等风偏回暖。"
+
+    summary = (
+        f"全市场风险偏好 {score:.0f}/100【{label}】· 主导风格「{dom_style}」"
+        f"（{eb_sig} · 成长vs红利20日 {gv_20d:+.1f}% · 中小盘vs大盘20日 {sl_20d:+.1f}% · 黄金20日 {gold_20d:+.1f}%）"
+    )
+    return EtfMacroRegime(
+        risk_appetite_score=score,
+        risk_appetite_label=label,
+        dominant_style=dom_style,
+        bond_30y_ret_5d=bond_5d,
+        bond_30y_ret_20d=bond_20d,
+        equity_bond_signal=eb_sig,
+        growth_vs_value_5d=gv_5d,
+        growth_vs_value_20d=gv_20d,
+        small_vs_large_20d=sl_20d,
+        gold_ret_20d=gold_20d,
+        hstech_ret_20d=hstech_20d,
+        nasdaq_ret_20d=nasdaq_20d,
+        style_summary=summary,
+        allocation_hint=alloc,
+    )
+
+
 def evaluate_etf_swing_plan(
     quote: EtfQuote,
     m: EtfSwingMetrics,
     *,
     breadth_above_ma20_pct: float = 50.0,
     national_team_stance: str = "",
+    macro_regime: EtfMacroRegime | None = None,
+    risk_style: str = "均衡宽基",
 ) -> tuple[EtfSwingPlan, EtfScoreBreakdown, list[str], list[str]]:
-    """Generate dual-mode ETF swing plan with IOPV guard, 5d share flow, Weekly×Daily resonance, 7-dim checks & sell guidance."""
+    """Generate dual-mode ETF swing plan with IOPV guard, 5d share flow, Weekly×Daily resonance, Macro Risk-Appetite fit & sell guidance."""
     p = quote.price
     atr_abs = max(p * (m.atr14_pct / 100.0), p * 0.01)
     reasons: list[str] = []
@@ -1435,6 +1556,50 @@ def evaluate_etf_swing_plan(
             detail=f"仅 {breadth_above_ma20_pct:.0f}% 板块站上MA20（偏弱防守），降低右侧仓位{nt_suffix}",
         ))
 
+    # Check 8: 宏观风险偏好与风格契合 (Cross-Asset Risk Appetite Alignment)
+    risk_off_growth_cap = False
+    if macro_regime is not None:
+        ra_sc = macro_regime.risk_appetite_score
+        if ra_sc >= 64.0 and risk_style == "进攻成长":
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="pass", impact=5.0,
+                detail=f"全市场 Risk-On({ra_sc:.0f}分·{macro_regime.dominant_style}) 与「{risk_style}」高度顺风共振",
+            ))
+            reasons.append(f"宏观风险偏好顺风（{macro_regime.risk_appetite_label}），利好{risk_style}波段延续")
+        elif ra_sc < 42.0 and risk_style == "防御红利避险":
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="pass", impact=6.0,
+                detail=f"全市场 Risk-Off({ra_sc:.0f}分·{macro_regime.equity_bond_signal})，防御红利/避险具备压舱石顺风",
+            ))
+            reasons.append(f"当前市场处于避险防御周期，{risk_style}具备配置对冲优势")
+        elif ra_sc < 42.0 and risk_style == "进攻成长" and signal_side == "右侧买点":
+            risk_off_growth_cap = True
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="fail", impact=-8.0,
+                detail=f"全市场 Risk-Off({ra_sc:.0f}分·{macro_regime.equity_bond_signal}) 逆风压制高弹性成长右侧追涨，封顶 B 级轻仓试错",
+            ))
+            risks.append(f"宏观风险偏好偏弱（{macro_regime.risk_appetite_label}），进攻成长右侧突破易反复，严控仓位")
+        elif ra_sc < 42.0 and risk_style == "进攻成长":
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="warn", impact=-2.0,
+                detail=f"全市场 Risk-Off({ra_sc:.0f}分·{macro_regime.dominant_style})，「进攻成长」宜依托机构净申购左侧分批轻仓潜伏，切忌追高右侧",
+            ))
+        elif ra_sc < 42.0 and risk_style == "顺周期景气" and signal_side == "右侧买点":
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="warn", impact=-3.0,
+                detail=f"市场风险偏好偏弱({ra_sc:.0f}分)，顺周期右侧宜依托低位与机构净申购分批介入",
+            ))
+        elif ra_sc >= 64.0 and risk_style == "防御红利避险":
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="warn", impact=0.0,
+                detail=f"全市场 Risk-On({ra_sc:.0f}分·进攻顺风)，防御红利弹性偏弱，仅作组合底仓压舱石",
+            ))
+        else:
+            checks.append(EtfSwingCheck(
+                label="风险偏好与风格契合", status="pass", impact=2.0,
+                detail=f"风偏 {ra_sc:.0f}分（{macro_regime.dominant_style}），「{risk_style}」适配当前结构轮动格局",
+            ))
+
     win_rate_score = round(_clamp(62.0 + sum(c.impact for c in checks), 15.0, 98.0), 1)
 
     if signal_side == "逢高止盈" or action_verb == "严禁追溢":
@@ -1446,6 +1611,7 @@ def evaluate_etf_swing_plan(
             m.weekly_trend == "周线空头压制"
             or m.premium_pct >= 1.5
             or m.share_flow_label == "资金大举赎回"
+            or risk_off_growth_cap
         )
         if not capped_b and win_rate_score >= 78.0 and rr_ratio >= 1.5:
             priority_tier = "S级波段焦点"
@@ -1703,9 +1869,10 @@ class EtfSwingScanner:
             extra_watch_codes = [c for c in extra_watch_codes if c in quotes]
 
         all_target_codes = list(dict.fromkeys(target_codes + extra_watch_codes))
-        # Ensure HS300 benchmark is fetched for 5d/20d relative strength calculation
+        # Ensure HS300 benchmark & 30Y Treasury Bond ETF (511090, Equity-Bond Risk Appetite anchor) are fetched
         hs300_code = next((q.code for sec, q, _, _ in resolved if sec.id == "hs300"), "510300")
-        fetch_codes = list(dict.fromkeys(all_target_codes + [hs300_code]))
+        bond_code = "511090"
+        fetch_codes = list(dict.fromkeys(all_target_codes + [hs300_code, bond_code]))
 
         with ThreadPoolExecutor(max_workers=3) as ex:
             fut_daily = ex.submit(self.provider.fetch_daily_bars, fetch_codes, self.config.etf.kline_days)
@@ -1760,17 +1927,28 @@ class EtfSwingScanner:
             market_regime = "偏弱防守低吸"
             position_advice = "防守控仓（总仓位 2–4 成）：多数板块位于 MA20 下方，严格控制右侧追涨，仅轻仓分批试错有机构净申购的左侧标的"
 
+        # Compute Cross-Asset Risk Appetite & Style Regime (Equity-Bond + Growth/Value + Small/Large + Global)
+        macro_regime = compute_macro_risk_regime(
+            breadth_base,
+            breadth_above_ma20_pct=breadth_above_ma20_pct,
+            hs300_ret_5d=hs300_ret_5d,
+            hs300_ret_20d=hs300_ret_20d,
+            bond_30y_bars=daily_map.get(bond_code, []),
+        )
         nt_short, nt_full = self._get_national_team_context()
 
-        # Pass 2: Evaluate swing plan with Market Breadth & National Team regime context
+        # Pass 2: Evaluate swing plan with Market Breadth, National Team & Cross-Asset Risk Appetite Style Alignment
         candidates: list[EtfCandidate] = []
         for sector, q, top_peers, peer_count, metrics in resolved_with_metrics:
             meta = meta_map.get(q.code)
+            r_style = infer_etf_risk_style(sector.id, sector.category, q.name)
             plan, score, reasons, risks = evaluate_etf_swing_plan(
                 q,
                 metrics,
                 breadth_above_ma20_pct=breadth_above_ma20_pct,
                 national_team_stance=nt_short,
+                macro_regime=macro_regime,
+                risk_style=r_style,
             )
             candidates.append(
                 EtfCandidate(
@@ -1787,6 +1965,7 @@ class EtfSwingScanner:
                     is_watchlist=(q.code in watchlist_code_set),
                     is_custom_only=False,
                     is_dynamic_discovery=(q.code in dynamic_code_set),
+                    risk_style=r_style,
                     price=q.price,
                     pct_chg=q.pct_chg,
                     amount_yi=round(q.amount_yi, 2),
@@ -1804,6 +1983,8 @@ class EtfSwingScanner:
         for c_code in extra_watch_codes:
             q = quotes[c_code]
             meta = meta_map.get(c_code)
+            sec_id, sec_name, cat = self._infer_sector_info(q, watchlist_label_map.get(c_code, ""))
+            r_style = infer_etf_risk_style(sec_id, cat, q.name)
             metrics = compute_etf_swing_metrics(
                 quote=q,
                 daily_bars=daily_map.get(c_code, []),
@@ -1817,8 +1998,9 @@ class EtfSwingScanner:
                 metrics,
                 breadth_above_ma20_pct=breadth_above_ma20_pct,
                 national_team_stance=nt_short,
+                macro_regime=macro_regime,
+                risk_style=r_style,
             )
-            sec_id, sec_name, cat = self._infer_sector_info(q, watchlist_label_map.get(c_code, ""))
             watchlist_candidates.append(
                 EtfCandidate(
                     sector_id=sec_id,
@@ -1833,6 +2015,7 @@ class EtfSwingScanner:
                     top_peers=[EtfPeerBrief(code=q.code, name=q.name, scale_yi=q.scale_yi, amount_yi=round(q.amount_yi, 2))],
                     is_watchlist=True,
                     is_custom_only=True,
+                    risk_style=r_style,
                     price=q.price,
                     pct_chg=q.pct_chg,
                     amount_yi=round(q.amount_yi, 2),
@@ -1896,6 +2079,7 @@ class EtfSwingScanner:
             f"右侧买点 {len(right_picks)} 个 · 左侧低吸 {len(left_picks)} 个 · "
             f"卖出/止盈/止损警示 {len(exit_alerts)} 个。"
         )
+        notes.append(f"跨资产风险偏好：{macro_regime.style_summary}")
         if focus_picks:
             fp_txt = " / ".join(
                 f"{c.sector_name}({c.code}·{c.plan.priority_tier}·{c.plan.action_verb})"
@@ -1933,6 +2117,7 @@ class EtfSwingScanner:
             breadth_above_ma20_pct=breadth_above_ma20_pct,
             position_advice=position_advice,
             national_team_hint=nt_full,
+            macro_regime=macro_regime,
             focus_picks=focus_picks,
             right_buy_picks=right_picks,
             left_buy_picks=left_picks,
@@ -1948,6 +2133,8 @@ class EtfSwingScanner:
                 "dynamic_radar_count": len(dyn_picks),
                 "sectors_resolved": len(candidates),
                 "share_flow_covered_count": flow_covered,
+                "risk_appetite_score": macro_regime.risk_appetite_score,
+                "risk_appetite_label": macro_regime.risk_appetite_label,
                 "watchlist_count": len(watchlist_candidates),
                 "right_buy_count": len(right_picks),
                 "left_buy_count": len(left_picks),
@@ -1962,6 +2149,16 @@ class EtfSwingScanner:
                 "hs300_ret_20d": hs300_ret_20d,
             },
         )
+
+        # Attach fast cross-asset + live-news baseline Macro & Logic Brief (upgraded on-demand or auto via LLM API!)
+        try:
+            base_brief = analyze_etf_macro_and_logic(
+                report=report,
+                llm_cfg=LlmConfig(enabled=False),
+            )
+            apply_macro_brief_to_report(report, base_brief)
+        except Exception:
+            pass
 
         if save_to_db and self.db is not None:
             self.db.save_etf_report(report)

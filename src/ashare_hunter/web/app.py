@@ -10,6 +10,11 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from ashare_hunter.ai.etf_macro_analyst import (
+    analyze_etf_macro_and_logic,
+    analyze_single_etf_logic,
+    apply_macro_brief_to_report,
+)
 from ashare_hunter.ai.llm_analyst import LLM_PRESETS, analyze_stock_deep, mask_api_key
 from ashare_hunter.config import LlmConfig, StrategyConfig, load_config
 from ashare_hunter.data.live_provider import LiveMarketDataProvider
@@ -80,6 +85,17 @@ class EtfWatchlistAddRequest(BaseModel):
 
 class EtfWatchlistRefreshRequest(BaseModel):
     source: str = "live"
+
+
+class EtfMacroAuditRequest(BaseModel):
+    report_id: str | None = None
+    force_refresh: bool = False
+
+
+class EtfSingleLogicRequest(BaseModel):
+    report_id: str | None = None
+    code: str
+    force_refresh: bool = False
 
 
 class NationalTeamScanRequest(BaseModel):
@@ -794,6 +810,65 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         # Only cache if it succeeded in the requested mode (don't cache transient LLM fallback errors)
         if not audit.warning_note:
             db.save_stock_deep_audit(cache_key, norm_code, report.trade_date, audit.mode, audit.model_dump_json())
+        return {"audit": audit.model_dump(), "cached": False}
+
+    @app.post("/api/etf/ai-macro")
+    def analyze_etf_macro_endpoint(req: EtfMacroAuditRequest) -> dict[str, Any]:
+        report = db.get_etf_report(req.report_id) if req.report_id else db.get_latest_etf_report()
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到 ETF 扫描报告，请先执行一次「扫描全市场 ETF」")
+
+        llm_cfg = _resolve_llm_config()
+        resolved_key = llm_cfg.resolved_api_key()
+        active_llm = bool(llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama"))
+
+        # Return existing LLM brief on this report unless force_refresh is requested
+        if not req.force_refresh and active_llm and report.macro_brief and report.macro_brief.mode == "llm":
+            return {
+                "brief": report.macro_brief.model_dump(),
+                "report": report.model_dump(),
+                "active_llm": active_llm,
+                "cached": True,
+            }
+
+        brief = analyze_etf_macro_and_logic(report=report, llm_cfg=llm_cfg)
+        apply_macro_brief_to_report(report, brief)
+        db.save_etf_report(report)
+        return {
+            "brief": brief.model_dump(),
+            "report": report.model_dump(),
+            "active_llm": active_llm,
+            "cached": False,
+        }
+
+    @app.post("/api/etf/ai-analyze-single")
+    def analyze_single_etf_endpoint(req: EtfSingleLogicRequest) -> dict[str, Any]:
+        clean_code = re.sub(r"[^0-9]", "", req.code or "")[-6:]
+        if len(clean_code) != 6:
+            raise HTTPException(status_code=400, detail="请输入有效的 6 位 ETF 代码")
+
+        report = db.get_etf_report(req.report_id) if req.report_id else db.get_latest_etf_report()
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到 ETF 扫描报告，请先执行一次「扫描全市场 ETF」")
+
+        pool = list(report.all_etfs) + list(report.watchlist_etfs)
+        cand = next((c for c in pool if c.code == clean_code), None)
+        if cand is None:
+            raise HTTPException(status_code=404, detail=f"当前 ETF 报告中未找到标的 {clean_code}")
+
+        llm_cfg = _resolve_llm_config()
+        resolved_key = llm_cfg.resolved_api_key()
+        target_mode = "llm" if (llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama")) else "rule_macro_engine"
+        cache_key = f"etf_logic:{report.trade_date}:{clean_code}:{target_mode}:{llm_cfg.resolved_model() if target_mode == 'llm' else 'rule'}"
+
+        if not req.force_refresh:
+            cached = db.get_stock_deep_audit(cache_key, ttl_hours=8)
+            if cached:
+                return {"audit": cached, "cached": True}
+
+        audit = analyze_single_etf_logic(cand=cand, report=report, llm_cfg=llm_cfg)
+        if not audit.warning_note:
+            db.save_stock_deep_audit(cache_key, clean_code, report.trade_date, audit.mode, audit.model_dump_json())
         return {"audit": audit.model_dump(), "cached": False}
 
     return app

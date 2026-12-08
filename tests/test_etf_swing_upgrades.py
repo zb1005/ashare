@@ -262,9 +262,9 @@ def test_full_etf_scan_breadth_national_team_focus_cards_and_monitor_handoff(tmp
     assert nasdaq.plan.action_verb == "严禁追溢"
     assert all(c.code != "159941" for c in report.focus_picks)
 
-    # Every ETF has 7 checks, action_verb, sell_guidance & 3 branches
+    # Every ETF has 8 checks (incl. Cross-Asset Risk Appetite & Style fit), action_verb, sell_guidance & 3 branches
     for c in report.all_etfs:
-        assert len(c.plan.checks) == 7
+        assert len(c.plan.checks) == 8
         assert c.plan.action_verb != ""
         assert c.plan.sell_guidance != ""
         assert c.plan.strong_branch != ""
