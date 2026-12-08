@@ -103,6 +103,8 @@ class NationalTeamEtfItem(BaseModel):
     # Official exchange share tracking
     latest_share_date: str = ""
     latest_shares_yi: float = 0.0
+    peak_shares_yi: float = 0.0         # 近3年历史峰值份额（满仓容量参考，亿份）
+    est_position_pct: float = 0.0       # 单只ETF当前预估仓位占比（当前份额 / 历史峰值份额 %）
     share_history_days: int = 0
     delta_1d_shares_yi: float = 0.0
     est_flow_1d_yi: float = 0.0
@@ -144,6 +146,14 @@ class DailyAggregateFlow(BaseModel):
     etf_count: int = 0
 
 
+class PositionTrendPoint(BaseModel):
+    date: str
+    position_pct: float = 0.0           # 国家队核心池预估总仓位占比（当前仓位 / 历史满仓容量 %）
+    large_cap_pct: float = 0.0          # 大盘蓝筹阵营预估仓位占比 (%)
+    small_growth_pct: float = 0.0       # 中小盘成长阵营预估仓位占比 (%)
+    est_value_yi: float = 0.0           # 恒定价口径估算当前持仓市值（亿元）
+
+
 class CampSummary(BaseModel):
     camp: str
     camp_label: str
@@ -156,6 +166,7 @@ class CampSummary(BaseModel):
     flow_5d_yi: float = 0.0
     flow_10d_yi: float = 0.0
     since_quarter_flow_yi: float = 0.0
+    est_position_pct: float = 0.0
     anomaly_count: int = 0
 
 
@@ -171,6 +182,18 @@ class NationalTeamReport(BaseModel):
     stance_label: str = "中性观望维持"   # 强力护盘增持 / 温和托底吸筹 / 中性观望维持 / 逢高减持降温 / 明显撤离减仓
     style_bias: str = "均衡观望"
     timing_advice: str = ""
+
+    # Estimated National Team Position Ratio (% of 3-year historical peak capacity)
+    est_position_ratio_pct: float = 0.0
+    est_position_delta_1d_pct: float = 0.0
+    est_position_delta_10d_pct: float = 0.0
+    large_cap_position_pct: float = 0.0
+    small_growth_position_pct: float = 0.0
+    remaining_ammo_pct: float = 0.0
+    est_peak_capacity_yi: float = 0.0
+    position_formula_note: str = ""
+    daily_position_series: list[PositionTrendPoint] = Field(default_factory=list)
+    quarterly_position_series: list[PositionTrendPoint] = Field(default_factory=list)
 
     # Aggregate flow totals
     total_scale_yi: float = 0.0

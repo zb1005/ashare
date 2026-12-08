@@ -5,6 +5,7 @@ from ashare_hunter.models import (
     DailyBar,
     LimitPoolItem,
     MarketSentiment,
+    RegulatoryNotice,
     StockQuote,
     TechnicalMetrics,
     ThemeHeat,
@@ -32,31 +33,82 @@ def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, val))
 
 
+def _benchmark_symbol_for_quote(quote: StockQuote) -> str:
+    if quote.board == BoardType.STAR or quote.code.startswith("688"):
+        return "sh000688"
+    if quote.board == BoardType.CHINEXT or quote.code.startswith("30"):
+        return "sz399006"
+    if quote.code.startswith(("00", "002", "003")):
+        return "sz399001"
+    return "sh000001"
+
+
 def _compute_rolling_deviation(
     quote: StockQuote,
     daily_bars: list[DailyBar],
     *,
     window_days: int,
-    index_drift_pct: float = 0.0,
-) -> float:
-    """Estimate max rolling N-day cumulative gain excess (%) against exchange severe-deviation thresholds."""
-    closes = [b.close for b in daily_bars if b.close > 0]
-    if quote.price > 0:
-        if closes:
-            closes[-1] = quote.price
-        else:
-            closes = [quote.prev_close or quote.price, quote.price]
-    if len(closes) < 2:
-        return max(0.0, round(quote.pct_chg, 1))
+    index_bars: list[DailyBar] | None = None,
+    today_index_pct: float = 0.0,
+    fallback_index_drift_pct: float = 0.0,
+) -> tuple[float, bool]:
+    """Compute max rolling N-day cumulative gain excess (%) against SSE/SZSE severe-deviation rules.
 
-    # Measure gain from lowest close inside the last `window_days` trading days to current price
-    # (captures the worst-case consecutive N-day deviation window monitored by SSE/SZSE)
-    lookback = closes[-(window_days + 1) :]
-    base_close = min(lookback[:-1]) if len(lookback) >= 2 else lookback[0]
-    if base_close <= 0:
-        return 0.0
-    raw_gain = ((closes[-1] - base_close) / base_close) * 100.0
-    return round(raw_gain - index_drift_pct, 1)
+    When date-aligned benchmark index daily bars are provided, computes exact
+    `(stock_gain - index_gain)` across all rolling windows up to `window_days` ending at current price.
+    """
+    series: list[tuple[str, float]] = [(b.date, b.close) for b in daily_bars if b.close > 0]
+    appended_today = False
+    if quote.price > 0:
+        if series:
+            # If daily_bars ended yesterday (close ≈ prev_close while today moved), append today's live price
+            if (
+                quote.prev_close > 0
+                and abs(series[-1][1] - quote.prev_close) / quote.prev_close < 0.005
+                and abs(quote.price - quote.prev_close) / quote.prev_close >= 0.005
+            ):
+                series.append(("__LIVE__", quote.price))
+                appended_today = True
+            else:
+                series[-1] = (series[-1][0], quote.price)
+        else:
+            series = [("__PREV__", quote.prev_close or quote.price), ("__LIVE__", quote.price)]
+            appended_today = True
+
+    if len(series) < 2:
+        return max(0.0, round(quote.pct_chg - today_index_pct, 1)), False
+
+    idx_map: dict[str, float] = {b.date: b.close for b in (index_bars or []) if b.close > 0}
+    end_date, end_close = series[-1]
+    idx_end_close = 0.0
+    if idx_map:
+        if end_date in idx_map:
+            idx_end_close = idx_map[end_date]
+        elif index_bars:
+            last_idx = index_bars[-1].close
+            idx_end_close = last_idx * (1.0 + today_index_pct / 100.0) if appended_today else last_idx
+
+    lookback = series[-(window_days + 1) :]
+    base_candidates = lookback[:-1]
+    if not base_candidates:
+        return 0.0, False
+
+    best_dev: float | None = None
+    used_exact_index = False
+    for d_start, c_start in base_candidates:
+        if c_start <= 0:
+            continue
+        stock_gain = ((end_close - c_start) / c_start) * 100.0
+        if idx_end_close > 0 and d_start in idx_map and idx_map[d_start] > 0:
+            idx_gain = ((idx_end_close - idx_map[d_start]) / idx_map[d_start]) * 100.0
+            dev = stock_gain - idx_gain
+            used_exact_index = True
+        else:
+            dev = stock_gain - fallback_index_drift_pct
+        if best_dev is None or dev > best_dev:
+            best_dev = dev
+
+    return round(best_dev if best_dev is not None else 0.0, 1), used_exact_index
 
 
 def assess_tradeability(
@@ -72,11 +124,13 @@ def assess_tradeability(
     zt_item: LimitPoolItem | None,
     zb_item: LimitPoolItem | None,
     national_team_stance: str = "",
+    index_daily_bars: dict[str, list[DailyBar]] | None = None,
+    recent_notices: list[RegulatoryNotice] | None = None,
 ) -> TradeabilityAssessment:
     """7-dimension practical win-rate & feasibility gate for A-share theme leaders.
 
     Explicitly evaluates:
-      1. Exchange regulatory severe-deviation red lines (10-day +100% / 30-day +200%)
+      1. Exchange regulatory severe-deviation red lines (index-adjusted 10d +100% / 30d +200%) & real official notices
       2. Market consecutive-board height ceiling & spatial headroom
       3. Market relay money-making effect (yesterday limit-up premium, promotion rate, broken rate)
       4. Theme echelon completeness (mainline depth vs lone wolf)
@@ -90,11 +144,36 @@ def assess_tradeability(
     lbc = zt_item.limit_up_days if zt_item else 0
     broken_cnt = (zt_item.broken_count if zt_item else (zb_item.broken_count if zb_item else 0))
 
-    # Approximate benchmark index drift over recent window (conservative: 0 when negative so we don't under-report risk)
-    idx_ref = max(0.0, sentiment.cyb_pct if is_20cm else sentiment.sh_pct)
-    dev_10d = _compute_rolling_deviation(quote, daily_bars, window_days=10, index_drift_pct=idx_ref * 0.5)
-    dev_30d = _compute_rolling_deviation(quote, daily_bars, window_days=30, index_drift_pct=idx_ref)
+    bench_sym = _benchmark_symbol_for_quote(quote)
+    bench_bars = (index_daily_bars or {}).get(bench_sym, [])
+    today_idx_pct = (
+        sentiment.kc50_pct
+        if bench_sym == "sh000688"
+        else (sentiment.cyb_pct if bench_sym == "sz399006" else sentiment.sh_pct)
+    )
+    idx_fallback = max(0.0, today_idx_pct)
+    dev_10d, exact_10d = _compute_rolling_deviation(
+        quote,
+        daily_bars,
+        window_days=10,
+        index_bars=bench_bars,
+        today_index_pct=today_idx_pct,
+        fallback_index_drift_pct=idx_fallback * 0.5,
+    )
+    dev_30d, _ = _compute_rolling_deviation(
+        quote,
+        daily_bars,
+        window_days=30,
+        index_bars=bench_bars,
+        today_index_pct=today_idx_pct,
+        fallback_index_drift_pct=idx_fallback,
+    )
     headroom_100 = round(100.0 - dev_10d, 1)
+    idx_tag = "指数精确偏离" if exact_10d else "估算偏离"
+
+    notices = list(recent_notices or [])
+    severe_notices = [n for n in notices if n.level == "severe"]
+    abnormal_notices = [n for n in notices if n.level == "abnormal"]
 
     checks: list[TradeabilityCheck] = []
     score = 62.0
@@ -102,40 +181,75 @@ def assess_tradeability(
     veto_reasons: list[str] = []
 
     # ------------------------------------------------------------------
-    # 1. Regulatory Red-Line Check (10d +100% / 30d +200% 严重异动停牌红线)
+    # 1. Regulatory Red-Line Check (official exchange notices + 10d +100% / 30d +200%)
     # ------------------------------------------------------------------
-    if dev_10d >= 85.0 or dev_30d >= 175.0 or (lbc >= 7 and sentiment.regulation_env in ("高压压制", "严控异动")):
+    if (
+        severe_notices
+        or dev_10d >= 85.0
+        or dev_30d >= 175.0
+        or (lbc >= 7 and sentiment.regulation_env in ("高压压制", "严控异动"))
+    ):
         reg_risk = "红线警戒"
         hard_veto = True
-        veto_reasons.append("逼近交易所严重异动/停牌核查红线")
+        if severe_notices:
+            top_n = severe_notices[0]
+            veto_reasons.append(f"官方已发重点监管/严重异动公告({top_n.date})")
+            detail = (
+                f"近14日披露官方重点监管公告「{top_n.date} {top_n.title[:32]}」；"
+                f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），面临停牌核查/重点监控砸盘风险！"
+            )
+        else:
+            veto_reasons.append("逼近交易所严重异动/停牌核查红线")
+            detail = (
+                f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线仅余 {headroom_100:.1f}%），30日 {dev_30d:+.1f}%；"
+                f"随时面临重点监控/控异动砸盘！"
+            )
         imp = -22.0
         checks.append(
             TradeabilityCheck(
                 label="监管异动红线",
                 status="fail",
-                detail=f"10日涨幅偏离约 {dev_10d:+.1f}%（距+100%红线仅余 {headroom_100:.1f}%），30日 {dev_30d:+.1f}%；随时面临重点监控/控异动砸盘！",
+                detail=detail,
                 impact=imp,
             )
         )
-    elif dev_10d >= 62.0 or dev_30d >= 135.0 or (lbc >= 5 and sentiment.regulation_env != "宽松活跃"):
+    elif (
+        len(abnormal_notices) >= 2
+        or dev_10d >= 62.0
+        or dev_30d >= 135.0
+        or (lbc >= 5 and sentiment.regulation_env != "宽松活跃")
+    ):
         reg_risk = "异动临近"
         imp = -9.0
+        notice_hint = (
+            f"近14日已发 {len(abnormal_notices)} 次官方异常波动/风险提示公告（最新 {abnormal_notices[0].date}）；"
+            if abnormal_notices
+            else ""
+        )
         checks.append(
             TradeabilityCheck(
                 label="监管异动红线",
                 status="warn",
-                detail=f"10日偏离 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），已进入监管敏感区，谨防主力主动压盘控异动。",
+                detail=(
+                    f"{notice_hint}{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），"
+                    f"已进入监管敏感区，谨防主力主动压盘控异动。"
+                ),
                 impact=imp,
             )
         )
     else:
         reg_risk = "监管安全"
         imp = 7.0
+        notice_hint = (
+            f"近14日有1次常规异动公告({abnormal_notices[0].date})，"
+            if abnormal_notices
+            else "近14日无严重异动/监管函公告，"
+        )
         checks.append(
             TradeabilityCheck(
                 label="监管异动红线",
                 status="pass",
-                detail=f"10日偏离 {dev_10d:+.1f}% / 30日 {dev_30d:+.1f}%，距交易所严重异动红线余量充裕（余 {headroom_100:.1f}%）。",
+                detail=f"{notice_hint}{idx_tag} 10日 {dev_10d:+.1f}% / 30日 {dev_30d:+.1f}%，距+100%红线余量充裕（余 {headroom_100:.1f}%）。",
                 impact=imp,
             )
         )
@@ -469,5 +583,6 @@ def assess_tradeability(
         headroom_to_100_pct=headroom_100,
         height_status=height_status,
         summary=summary,
+        recent_notices=notices,
         checks=checks,
     )

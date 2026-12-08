@@ -177,14 +177,24 @@ class TechLeaderScanner:
         tech_pool_codes.sort(key=_prelim_rank, reverse=True)
         selected_for_tech = tech_pool_codes[:55]
 
-        # 7. Fetch minute bars & daily QFQ K-lines concurrently for filtered tech leaders
+        # 7. Fetch minute bars, daily QFQ K-lines, benchmark index bars & official regulatory notices concurrently
         from concurrent.futures import ThreadPoolExecutor
 
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=4) as ex:
             fut_min = ex.submit(self.provider.fetch_minute_bars, selected_for_tech)
             fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 45)
+            fut_idx = ex.submit(self.provider.fetch_index_daily_bars, 35)
+            fut_not = ex.submit(self.provider.fetch_regulatory_notices, selected_for_tech[:35], 14)
             minute_map = fut_min.result()
             daily_map = fut_day.result()
+            try:
+                index_daily_map = fut_idx.result()
+            except Exception:
+                index_daily_map = {}
+            try:
+                notice_map = fut_not.result()
+            except Exception:
+                notice_map = {}
         snapshot.minute_bars = minute_map
         snapshot.daily_bars = daily_map
 
@@ -192,15 +202,20 @@ class TechLeaderScanner:
         sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
         scale = sess_cfg.amount_scale_factor
 
-        # Optional synergy: read latest National Team stance from SQLite if available
+        # Optional synergy: read latest National Team stance & estimated position ratio from SQLite if available
         nt_stance = ""
         if self.db is not None:
             try:
                 latest_nt = self.db.get_latest_national_team_report()
                 if latest_nt is not None:
                     nt_stance = latest_nt.stance_label
+                    pos_part = (
+                        f" · 预估仓位 {latest_nt.est_position_ratio_pct:.1f}%"
+                        if latest_nt.est_position_ratio_pct > 0
+                        else ""
+                    )
                     sentiment.national_team_hint = (
-                        f"{latest_nt.stance_label}（5日净流 {latest_nt.total_flow_5d_yi:+.1f}亿 · {latest_nt.style_bias}）"
+                        f"{latest_nt.stance_label}（5日净流 {latest_nt.total_flow_5d_yi:+.1f}亿{pos_part} · {latest_nt.style_bias}）"
                     )
             except Exception:
                 pass
@@ -269,10 +284,15 @@ class TechLeaderScanner:
                 zt_item=zt_item,
                 zb_item=zb_item,
                 national_team_stance=nt_stance,
+                index_daily_bars=index_daily_map,
+                recent_notices=notice_map.get(code, []),
             )
 
             combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
-            if tradeability.regulation_risk == "红线警戒":
+            severe_n = [n for n in tradeability.recent_notices if n.level == "severe"]
+            if severe_n:
+                combined_risks.insert(0, f"官方重点监管公告({severe_n[0].date})：{severe_n[0].title[:36]}")
+            elif tradeability.regulation_risk == "红线警戒":
                 combined_risks.insert(0, f"交易所监管红线警戒：10日偏离 {tradeability.dev_10d_pct:+.1f}%（距+100%红线余 {tradeability.headroom_to_100_pct:.1f}%）")
             elif tradeability.regulation_risk == "异动临近":
                 combined_risks.append(f"临近异动敏感区：10日偏离 {tradeability.dev_10d_pct:+.1f}%，谨防控异动压盘")

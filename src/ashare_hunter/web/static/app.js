@@ -357,7 +357,7 @@
               <span class="verdict-pill ${verdictPillClass(verdictTxt)}">${esc(verdictTxt)}</span>
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
             </div>
-            <div class="stock-cell-sub num">胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%</div>
+            <div class="stock-cell-sub num">胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}</div>
           </td>
           <td>
             <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
@@ -581,6 +581,26 @@
       : "";
 
     const tr = c.tradeability || null;
+    const notices = (tr && tr.recent_notices) || [];
+    const hasSevereNotice = notices.some((n) => n.level === "severe");
+    const noticesHtml = notices.length
+      ? `
+        <div class="notice-box ${hasSevereNotice ? "has-severe" : ""}">
+          <div class="notice-box-title">近14日交易所官方披露异动 / 监管公告（东财公告源实时核验 · ${notices.length} 条）</div>
+          ${notices
+            .map(
+              (n) => `
+            <div class="notice-item">
+              <span class="notice-tag ${n.level === "severe" ? "severe" : "abnormal"}">${n.level === "severe" ? "重点监管" : "异常波动"}</span>
+              <span class="num flat" style="flex:0 0 auto;">${esc(n.date)}</span>
+              <span>${esc(n.title)}</span>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      `
+      : "";
     const tradeabilitySectionHtml =
       tr && tr.checks && tr.checks.length
         ? `
@@ -592,10 +612,11 @@
         </h3>
         <p style="margin:0 0 8px;font-size:12px;color:var(--text);">${esc(tr.summary)}</p>
         <div class="levels-grid num" style="margin-bottom:8px;">
-          <div class="level-box"><label>10日偏离 (红线+100%)</label><strong class="${Number(tr.dev_10d_pct) >= 85 ? "down" : ""}">${Number(tr.dev_10d_pct) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct).toFixed(1)}% (余${Number(tr.headroom_to_100_pct).toFixed(0)}%)</strong></div>
-          <div class="level-box"><label>30日偏离 (红线+200%)</label><strong>${Number(tr.dev_30d_pct) >= 0 ? "+" : ""}${Number(tr.dev_30d_pct).toFixed(1)}%</strong></div>
+          <div class="level-box"><label>10日指数偏离 (红线+100%)</label><strong class="${Number(tr.dev_10d_pct) >= 85 ? "down" : ""}">${Number(tr.dev_10d_pct) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct).toFixed(1)}% (余${Number(tr.headroom_to_100_pct).toFixed(0)}%)</strong></div>
+          <div class="level-box"><label>30日指数偏离 (红线+200%)</label><strong>${Number(tr.dev_30d_pct) >= 0 ? "+" : ""}${Number(tr.dev_30d_pct).toFixed(1)}%</strong></div>
           <div class="level-box"><label>单票仓位上限</label><strong style="color:var(--amber);font-size:12px;">${esc(tr.position_cap)}</strong></div>
         </div>
+        ${noticesHtml}
         <div class="checks-grid">
           ${tr.checks
             .map(
@@ -765,7 +786,7 @@
     const src = els.selectSource.value;
     setStatus(
       src === "live"
-        ? "正在并行采集东财五池 / 东财人气榜 / 东财F10概念 / 腾讯实时分时与日K，请稍候约 5-10 秒..."
+        ? "正在并行采集东财五池 / 人气榜 / 官方交易所异动监管公告 / F10概念 / 腾讯+新浪双源分时日K与大盘基准指数，请稍候约 5-10 秒..."
         : "正在运行离线模拟科技主线扫描..."
     );
 

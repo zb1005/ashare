@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from ashare_hunter.models import DailyBar, MarketSnapshot, MinuteBar, SessionType, StockConcepts
+from ashare_hunter.models import DailyBar, MarketSnapshot, MinuteBar, RegulatoryNotice, SessionType, StockConcepts
 
 
 class DataProvider(ABC):
@@ -29,3 +29,11 @@ class DataProvider(ABC):
     @abstractmethod
     def fetch_daily_bars(self, codes: list[str], count: int = 45) -> dict[str, list[DailyBar]]:
         """Fetch daily forward-adjusted (QFQ) OHLCV bars for trend, MA, bias, and RPS metrics."""
+
+    def fetch_index_daily_bars(self, count: int = 35) -> dict[str, list[DailyBar]]:
+        """Fetch benchmark index daily bars (sh000001/sz399001/sz399006/sh000688) for exact deviation calc."""
+        return {}
+
+    def fetch_regulatory_notices(self, codes: list[str], days: int = 14) -> dict[str, list[RegulatoryNotice]]:
+        """Fetch recent official exchange abnormal-fluctuation / suspension / regulatory notices."""
+        return {}

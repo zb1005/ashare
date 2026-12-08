@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v5" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v6" />
 </head>
 <body>
   <div class="app-shell">
@@ -376,6 +376,22 @@
           </div>
         </section>
 
+        <section class="panel nt-pos-panel">
+          <div class="panel-header" style="margin-bottom:10px;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <h2>国家队预估仓位占比走势（当前仓位 / 近 3 年历史满仓容量）</h2>
+              <span id="team-pos-subtitle" class="meta-stamp">恒定价份额加权口径，剔除指数涨跌价格干扰，直观反映国家队当前仓位占总仓位的历史位置</span>
+            </div>
+            <div class="segmented" role="group" aria-label="仓位走势周期切换">
+              <button id="btn-pos-quarterly" class="seg-btn active" data-pos-mode="quarterly" type="button">近3年季度周期</button>
+              <button id="btn-pos-daily" class="seg-btn" data-pos-mode="daily" type="button">近10日日度跟踪</button>
+            </div>
+          </div>
+          <div id="team-pos-chart-body">
+            <div class="empty-inline">扫描后绘制国家队预估总仓位占比（红实线）、大盘蓝筹仓位（青虚线）与中小盘成长仓位（紫虚线）走势曲线。</div>
+          </div>
+        </section>
+
         <section id="team-notes-bar" class="notes-bar hidden" aria-label="国家队动向核心研判"></section>
 
         <section class="panel workspace-panel">
@@ -401,6 +417,7 @@
             <div class="filter-tools" id="team-table-filters">
               <select id="team-sort-select" class="ctrl-select compact" aria-label="国家队 ETF 排序">
                 <option value="default">按阵营与5日净流</option>
+                <option value="pos">按预估仓位占比</option>
                 <option value="flow1d">按最新1日净申赎</option>
                 <option value="flow5d">按近5日净申赎</option>
                 <option value="sinceq">按较季末份额变动</option>
@@ -440,9 +457,9 @@
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
 
-  <script src="/static/app.js?v=20261207v5"></script>
-  <script src="/static/etf.js?v=20261207v5"></script>
-  <script src="/static/national_team.js?v=20261207v5"></script>
-  <script src="/static/monitor.js?v=20261207v5"></script>
+  <script src="/static/app.js?v=20261207v6"></script>
+  <script src="/static/etf.js?v=20261207v6"></script>
+  <script src="/static/national_team.js?v=20261207v6"></script>
+  <script src="/static/monitor.js?v=20261207v6"></script>
 </body>
 </html>

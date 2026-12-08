@@ -305,6 +305,12 @@ class VolumeProfile(BaseModel):
 
 
 
+class RegulatoryNotice(BaseModel):
+    date: str
+    title: str
+    level: str = "abnormal"               # "severe" (严重异动/停牌核查/监管函/立案) | "abnormal" (一般异常波动/风险提示)
+
+
 class TradeabilityCheck(BaseModel):
     label: str
     status: str = "pass"                  # "pass" | "warn" | "fail"
@@ -317,11 +323,12 @@ class TradeabilityAssessment(BaseModel):
     verdict: str = "谨慎试错"              # 优选可做 / 谨慎试错 / 建议放弃
     position_cap: str = "单票 ≤ 10%"       # 仓位上限建议
     regulation_risk: str = "监管安全"      # 监管安全 / 异动临近 / 红线警戒
-    dev_10d_pct: float = 0.0              # 近10日涨幅偏离估算 (%)，红线 +100%
-    dev_30d_pct: float = 0.0              # 近30日涨幅偏离估算 (%)，红线 +200%
+    dev_10d_pct: float = 0.0              # 近10日指数修正涨幅偏离 (%)，红线 +100%
+    dev_30d_pct: float = 0.0              # 近30日指数修正涨幅偏离 (%)，红线 +200%
     headroom_to_100_pct: float = 100.0    # 距 10日+100% 严重异动红线剩余空间 (%)
     height_status: str = ""               # 连板高度相对市场天花板状态
     summary: str = ""                     # 一句话可做性结论
+    recent_notices: list[RegulatoryNotice] = Field(default_factory=list)
     checks: list[TradeabilityCheck] = Field(default_factory=list)
 
 

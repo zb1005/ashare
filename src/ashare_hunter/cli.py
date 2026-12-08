@@ -220,27 +220,34 @@ def cmd_team(args: argparse.Namespace) -> int:
     analyzer = NationalTeamAnalyzer(nt_cfg, provider, db=db)
     report = analyzer.run_scan(save_to_db=not args.no_save)
 
-    print("=" * 102)
+    print("=" * 112)
     print(
         f"A股国家队宽基ETF动向追踪 | {report.trade_date} (官方份额基准: {report.latest_share_date}) | "
         f"综合姿态: {report.stance_label} ({report.stance_score:+.0f}) | 风格: {report.style_bias}"
     )
-    print("=" * 102)
+    print(
+        f"预估总仓位占比: {report.est_position_ratio_pct:.1f}% "
+        f"(较上日 {report.est_position_delta_1d_pct:+.1f}% / 近10日 {report.est_position_delta_10d_pct:+.1f}%) | "
+        f"大盘 {report.large_cap_position_pct:.1f}% / 中小盘 {report.small_growth_position_pct:.1f}% | "
+        f"剩余弹药 {report.remaining_ammo_pct:.1f}%"
+    )
+    print("=" * 112)
     for note in report.summary_notes:
         print(f"  * {note}")
     print(f"  * 择时建议: {report.timing_advice}")
-    print("-" * 102)
-    print(f"{'代码':<8} {'名称':<16} {'指数':<8} {'机构占比':>7} {'规模':>7} {'1日净流':>8} {'5日净流':>8} {'较季末份额':>9} {'量比':>6} {'尾盘30m':>7} {'盘中指纹':<10} {'趋势'}")
-    print("-" * 102)
+    print("-" * 112)
+    print(f"{'代码':<8} {'名称':<14} {'指数':<7} {'仓位':>6} {'机构':>6} {'规模':>7} {'1日净流':>8} {'5日净流':>8} {'较季末份额':>9} {'量比':>6} {'尾盘30m':>7} {'盘中指纹':<10} {'趋势'}")
+    print("-" * 112)
     for e in report.etfs:
         inst_s = f"{e.inst_hold_pct:>5.1f}%" if e.inst_hold_pct > 0 else "     -"
+        pos_s = f"{e.est_position_pct:>5.1f}%" if e.est_position_pct > 0 else "     -"
         tail_s = f"{e.tail_30m_vol_pct:>5.1f}%" if e.tail_30m_vol_pct > 0 else "     -"
         print(
-            f"{e.code:<8} {e.name[:12]:<14} {e.index_group:<7} {inst_s:>7} {e.scale_yi:>6.0f}亿 "
+            f"{e.code:<8} {e.name[:12]:<14} {e.index_group:<7} {pos_s:>6} {inst_s:>6} {e.scale_yi:>6.0f}亿 "
             f"{e.est_flow_1d_yi:>+7.1f}亿 {e.est_flow_5d_yi:>+7.1f}亿 {e.since_quarter_delta_shares_yi:>+7.1f}亿份 "
             f"{e.vol_ratio_20d:>5.2f}x {tail_s:>7} {e.intraday_signal:<10} {e.position_trend}"
         )
-    print("=" * 102)
+    print("=" * 112)
 
     if not args.no_export:
         reports_dir = Path(args.output_dir) if args.output_dir else cfg.resolve_path(cfg.app.reports_dir)

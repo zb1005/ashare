@@ -1,6 +1,7 @@
 (() => {
   const teamState = {
     activeTab: "all", // "all" | "large_cap" | "small_growth" | "anomaly" | "history"
+    posChartMode: "quarterly", // "quarterly" | "daily"
     sortBy: "default",
     report: null,
     history: [],
@@ -18,6 +19,8 @@
     metaStamp: document.getElementById("team-meta-stamp"),
     stanceBody: document.getElementById("team-stance-body"),
     flowChartBody: document.getElementById("team-flow-chart-body"),
+    posChartBody: document.getElementById("team-pos-chart-body"),
+    posSubtitle: document.getElementById("team-pos-subtitle"),
     notesBar: document.getElementById("team-notes-bar"),
     tableFilters: document.getElementById("team-table-filters"),
     sortSelect: document.getElementById("team-sort-select"),
@@ -171,6 +174,194 @@
     `;
   }
 
+  function buildPositionRatioChart(report, mode) {
+    const qSeries = report.quarterly_position_series || [];
+    const dSeries = report.daily_position_series || [];
+    const activeMode = mode === "daily" && dSeries.length >= 2 ? "daily" : (qSeries.length >= 2 ? "quarterly" : "daily");
+    const series = activeMode === "daily" ? dSeries : qSeries;
+
+    const curPos = Number(report.est_position_ratio_pct || 0);
+    const d1 = Number(report.est_position_delta_1d_pct || 0);
+    const d10 = Number(report.est_position_delta_10d_pct || 0);
+    const lcPos = Number(report.large_cap_position_pct || 0);
+    const sgPos = Number(report.small_growth_position_pct || 0);
+    const ammo = Number(report.remaining_ammo_pct || 0);
+    const peakCap = Number(report.est_peak_capacity_yi || 0);
+
+    const kpiStrip = `
+      <div class="pos-kpi-strip">
+        <div class="pos-kpi-card">
+          <label>国家队当前预估总仓位</label>
+          <div class="pos-kpi-main num">
+            <strong style="color:${curPos >= 75 ? "#fca5a5" : curPos <= 45 ? "#7dd3fc" : "var(--amber)"};">${curPos.toFixed(1)}%</strong>
+            <span class="${pctClass(d1)}" style="font-size:11px;">较上日 ${fmtSigned(d1, 1, "%")}</span>
+          </div>
+          <div class="pos-gauge-track"><div class="pos-gauge-fill" style="width:${Math.min(100, Math.max(0, curPos))}%"></div></div>
+          <div class="pos-kpi-sub num">近10日变动 ${fmtSigned(d10, 1, "%")} · 满仓锚约 ${peakCap.toFixed(0)}亿</div>
+        </div>
+        <div class="pos-kpi-card">
+          <label>大盘蓝筹阵营仓位 (300/50/180)</label>
+          <div class="pos-kpi-main num">
+            <strong style="color:#38bdf8;">${lcPos.toFixed(1)}%</strong>
+          </div>
+          <div class="pos-gauge-track"><div style="height:100%;background:#38bdf8;width:${Math.min(100, Math.max(0, lcPos))}%"></div></div>
+          <div class="pos-kpi-sub">护指数核心压舱石仓位水位</div>
+        </div>
+        <div class="pos-kpi-card">
+          <label>中小盘成长阵营仓位 (500/1000/创/科)</label>
+          <div class="pos-kpi-main num">
+            <strong style="color:#a78bfa;">${sgPos.toFixed(1)}%</strong>
+          </div>
+          <div class="pos-gauge-track"><div style="height:100%;background:#a78bfa;width:${Math.min(100, Math.max(0, sgPos))}%"></div></div>
+          <div class="pos-kpi-sub">小盘流动性风险兜底水位</div>
+        </div>
+        <div class="pos-kpi-card">
+          <label>预估剩余可增持弹药空间</label>
+          <div class="pos-kpi-main num">
+            <strong style="color:${ammo >= 35 ? "#86efac" : "var(--amber)"};">${ammo.toFixed(1)}%</strong>
+          </div>
+          <div class="pos-gauge-track"><div style="height:100%;background:#22c55e;width:${Math.min(100, Math.max(0, ammo))}%"></div></div>
+          <div class="pos-kpi-sub">距3年历史峰值满仓的潜在空间</div>
+        </div>
+      </div>
+    `;
+
+    if (!series.length) {
+      return `${kpiStrip}<div class="empty-inline">暂无国家队仓位占比走势序列。</div>`;
+    }
+
+    const W = 920;
+    const H = 210;
+    const padL = 44;
+    const padR = 46;
+    const padT = 22;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const allVals = [];
+    series.forEach((p) => {
+      allVals.push(Number(p.position_pct || 0));
+      if (Number(p.large_cap_pct || 0) > 0) allVals.push(Number(p.large_cap_pct));
+      if (Number(p.small_growth_pct || 0) > 0) allVals.push(Number(p.small_growth_pct));
+    });
+    let yMin = 0;
+    let yMax = 100;
+    if (activeMode === "daily" && allVals.length) {
+      const lo = Math.min(...allVals);
+      const hi = Math.max(...allVals);
+      yMin = Math.max(0, Math.floor((lo - 6) / 10) * 10);
+      yMax = Math.min(100, Math.ceil((hi + 6) / 10) * 10);
+      if (yMax - yMin < 20) {
+        yMin = Math.max(0, yMin - 10);
+        yMax = Math.min(100, yMax + 10);
+      }
+    }
+    const ySpan = Math.max(yMax - yMin, 1);
+    const xAt = (i) => padL + (series.length <= 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
+    const yAt = (v) => padT + plotH - ((Math.max(yMin, Math.min(yMax, Number(v || 0))) - yMin) / ySpan) * plotH;
+
+    // Reference grid lines
+    const refLevels = activeMode === "quarterly" ? [100, 80, 50, 30, 0] : [yMax, Math.round((yMax + yMin) / 2), yMin];
+    const gridSvg = refLevels
+      .map((lvl) => {
+        const yy = yAt(lvl);
+        const isZone = lvl === 80 || lvl === 50 || lvl === 30;
+        const zoneLbl = lvl === 80 ? "重仓托底" : lvl === 50 ? "均衡中枢" : lvl === 30 ? "轻仓蓄力" : "";
+        return `
+          <line x1="${padL}" y1="${yy.toFixed(1)}" x2="${W - padR}" y2="${yy.toFixed(1)}" stroke="${isZone ? "#334155" : "#1e2938"}" stroke-width="1" stroke-dasharray="${isZone ? "4,3" : "2,3"}" />
+          <text x="${padL - 6}" y="${(yy + 3).toFixed(1)}" text-anchor="end" fill="#7f91a8" font-size="10" font-family="monospace">${lvl}%</text>
+          ${zoneLbl ? `<text x="${W - padR + 4}" y="${(yy + 3).toFixed(1)}" fill="#64748b" font-size="9">${zoneLbl}</text>` : ""}
+        `;
+      })
+      .join("");
+
+    const totalCoords = series.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.position_pct).toFixed(1)}`).join(" ");
+    const largeCoords = series.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.large_cap_pct).toFixed(1)}`).join(" ");
+    const smallCoords = series.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.small_growth_pct).toFixed(1)}`).join(" ");
+
+    const areaPath =
+      `M ${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} ` +
+      series.map((p, i) => `L ${xAt(i).toFixed(1)},${yAt(p.position_pct).toFixed(1)}`).join(" ") +
+      ` L ${xAt(series.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+    // Find peak & trough index for key point labels
+    let peakIdx = 0;
+    let troughIdx = 0;
+    series.forEach((p, i) => {
+      if (Number(p.position_pct) > Number(series[peakIdx].position_pct)) peakIdx = i;
+      if (Number(p.position_pct) < Number(series[troughIdx].position_pct)) troughIdx = i;
+    });
+
+    const stepLbl = series.length > 10 ? 2 : 1;
+    const nodesSvg = series
+      .map((p, i) => {
+        const cx = xAt(i);
+        const cy = yAt(p.position_pct);
+        const isLast = i === series.length - 1;
+        const isKey = isLast || i === 0 || i === peakIdx || i === troughIdx || series.length <= 8;
+        const shortDate = String(p.date || "").includes("(现)")
+          ? String(p.date)
+          : activeMode === "daily"
+          ? String(p.date || "").slice(5)
+          : String(p.date || "").slice(2, 7);
+        const showX = isLast || i === 0 || i % stepLbl === 0;
+        const valY = cy < padT + 16 ? cy + 14 : cy - 7;
+        return `
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isLast ? 4.5 : 3}" fill="${isLast ? "#ef4444" : "#e5a93c"}" stroke="#0b0f14" stroke-width="1.2">
+            <title>${esc(p.date)} | 总仓位: ${Number(p.position_pct).toFixed(1)}% · 大盘蓝筹: ${Number(p.large_cap_pct).toFixed(1)}% · 中小盘成长: ${Number(p.small_growth_pct).toFixed(1)}% (恒定价规模 ${Number(p.est_value_yi || 0).toFixed(0)}亿)</title>
+          </circle>
+          ${
+            isKey
+              ? `<text x="${cx.toFixed(1)}" y="${valY.toFixed(1)}" text-anchor="middle" fill="${isLast ? "#fca5a5" : "#e2e8f0"}" font-size="${isLast ? 11 : 9.5}" font-weight="${isLast ? 700 : 600}" font-family="monospace">${Number(p.position_pct).toFixed(1)}%</text>`
+              : ""
+          }
+          ${
+            showX
+              ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="${isLast ? "#e5a93c" : "#7f91a8"}" font-size="9.5" font-family="monospace">${esc(shortDate)}</text>`
+              : ""
+          }
+        `;
+      })
+      .join("");
+
+    return `
+      ${kpiStrip}
+      <div class="flow-chart-wrap">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" aria-label="国家队预估仓位占比走势图">
+          <defs>
+            <linearGradient id="ntPosAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#ef4444" stop-opacity="0.26" />
+              <stop offset="100%" stop-color="#ef4444" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          ${gridSvg}
+          <path d="${areaPath}" fill="url(#ntPosAreaGrad)" />
+          <polyline fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="3,3" opacity="0.85" points="${smallCoords}" />
+          <polyline fill="none" stroke="#38bdf8" stroke-width="1.7" stroke-dasharray="5,3" opacity="0.9" points="${largeCoords}" />
+          <polyline fill="none" stroke="#ef4444" stroke-width="2.4" points="${totalCoords}" />
+          ${nodesSvg}
+        </svg>
+        <div class="pos-chart-legend">
+          <div class="pos-legend-items">
+            <span class="pos-legend-item"><span class="pos-legend-swatch" style="background:#ef4444;"></span>预估总仓位占比 (${curPos.toFixed(1)}%)</span>
+            <span class="pos-legend-item"><span class="pos-legend-swatch" style="background:#38bdf8;"></span>大盘蓝筹仓位 (${lcPos.toFixed(1)}%)</span>
+            <span class="pos-legend-item"><span class="pos-legend-swatch" style="background:#a78bfa;"></span>中小盘成长仓位 (${sgPos.toFixed(1)}%)</span>
+          </div>
+          <span>${esc(report.position_formula_note || "口径：12大核心宽基当前官方份额 ÷ 近3年历史峰值份额（恒定价市值加权）")}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPositionChart(report) {
+    if (!report || !els.posChartBody) return;
+    els.posChartBody.innerHTML = buildPositionRatioChart(report, teamState.posChartMode);
+    document.querySelectorAll("[data-pos-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-pos-mode") === teamState.posChartMode);
+    });
+  }
+
   function buildIntradayTailChart(points, w = 490, h = 104) {
     if (!points || points.length < 2) {
       return '<div class="flat" style="font-size:12px;padding:10px 0;">暂无当日分钟分时数据</div>';
@@ -214,10 +405,11 @@
               <span class="num ${pctClass(c.flow_5d_yi)}">5日 ${fmtSigned(c.flow_5d_yi, 1)}</span>
             </div>
             <div class="camp-metrics num">
+              <span>预估仓位 <b style="color:var(--amber);">${Number(c.est_position_pct || 0).toFixed(1)}%</b></span>
               <span>1日 <b class="${pctClass(c.flow_1d_yi)}">${fmtSigned(c.flow_1d_yi, 1)}</b></span>
               <span>10日 <b class="${pctClass(c.flow_10d_yi)}">${fmtSigned(c.flow_10d_yi, 1)}</b></span>
-              <span>今日均量 <b>${Number(c.avg_vol_ratio_20d).toFixed(2)}x</b></span>
-              <span>总规模 <b>${Number(c.total_scale_yi).toFixed(0)}亿</b></span>
+              <span>均量 <b>${Number(c.avg_vol_ratio_20d).toFixed(2)}x</b></span>
+              <span>规模 <b>${Number(c.total_scale_yi).toFixed(0)}亿</b></span>
               <span>较季末 <b class="${pctClass(c.since_quarter_flow_yi)}">${fmtSigned(c.since_quarter_flow_yi, 0)}</b></span>
             </div>
           </div>
@@ -235,11 +427,11 @@
           <span class="pill pill-strat">${esc(report.style_bias)}</span>
         </div>
         <div class="etf-kpis">
+          <div class="kpi-cell"><label>当前预估总仓位</label><strong class="num" style="color:var(--amber);">${Number(report.est_position_ratio_pct || 0).toFixed(1)}%</strong></div>
           <div class="kpi-cell"><label>最新1日净申赎</label><strong class="num ${pctClass(report.total_flow_1d_yi)}">${fmtSigned(report.total_flow_1d_yi, 1)}</strong></div>
           <div class="kpi-cell"><label>近5日累计净流</label><strong class="num ${pctClass(report.total_flow_5d_yi)}">${fmtSigned(report.total_flow_5d_yi, 1)}</strong></div>
           <div class="kpi-cell"><label>近10日累计净流</label><strong class="num ${pctClass(report.total_flow_10d_yi)}">${fmtSigned(report.total_flow_10d_yi, 1)}</strong></div>
-          <div class="kpi-cell"><label>12大核心总规模</label><strong class="num">${Number(report.total_scale_yi || 0).toFixed(0)}亿</strong></div>
-          <div class="kpi-cell"><label>盘中异动指纹</label><strong class="num" style="color:var(--amber);">${(report.intraday_anomaly_etfs || []).length} 只</strong></div>
+          <div class="kpi-cell"><label>盘中异动指纹</label><strong class="num" style="color:var(--cyan);">${(report.intraday_anomaly_etfs || []).length} 只</strong></div>
         </div>
         <div class="camp-compare-grid">${campsHtml}</div>
         <p class="position-advice"><strong>择时协同建议：</strong>${esc(report.timing_advice)}</p>
@@ -249,6 +441,8 @@
     if (els.flowChartBody) {
       els.flowChartBody.innerHTML = buildDailyFlowChart(report.daily_aggregate_series || []);
     }
+
+    renderPositionChart(report);
 
     if (els.notesBar) {
       const notes = report.summary_notes || [];
@@ -270,7 +464,9 @@
       list = list.filter((e) => e.intraday_signal !== "常规运行");
     }
 
-    if (teamState.sortBy === "flow1d") {
+    if (teamState.sortBy === "pos") {
+      list.sort((a, b) => (b.est_position_pct || 0) - (a.est_position_pct || 0));
+    } else if (teamState.sortBy === "flow1d") {
       list.sort((a, b) => b.est_flow_1d_yi - a.est_flow_1d_yi);
     } else if (teamState.sortBy === "flow5d") {
       list.sort((a, b) => b.est_flow_5d_yi - a.est_flow_5d_yi);
@@ -320,6 +516,11 @@
               </div>
             </td>
             <td class="num">
+              <div style="font-weight:700;color:${Number(e.est_position_pct || 0) >= 80 ? "#fca5a5" : "var(--text)"};">${Number(e.est_position_pct || 0) > 0 ? `${Number(e.est_position_pct).toFixed(1)}%` : "-"}</div>
+              <div class="inst-bar-wrap"><div class="pos-bar-fill" style="width:${Math.min(100, Number(e.est_position_pct || 0))}%"></div></div>
+              <div class="stock-cell-sub">峰值 ${Number(e.peak_shares_yi || 0).toFixed(0)}亿份</div>
+            </td>
+            <td class="num">
               <div style="font-weight:700;">${Number(e.inst_hold_pct || 0) > 0 ? `${Number(e.inst_hold_pct).toFixed(1)}%` : "-"}</div>
               <div class="inst-bar-wrap"><div class="inst-bar-fill" style="width:${Math.min(100, Number(e.inst_hold_pct || 0))}%"></div></div>
               <div class="stock-cell-sub">${esc(e.inst_report_date || "")}</div>
@@ -357,6 +558,7 @@
         <thead>
           <tr>
             <th>核心控盘宽基 ETF / 定位</th>
+            <th>预估仓位 / 3年峰值</th>
             <th>机构控盘度</th>
             <th>规模 / 总份额</th>
             <th>最新1日净申赎</th>
@@ -443,8 +645,8 @@
       <div class="drawer-section">
         <h3>核心指标总览</h3>
         <div class="levels-grid">
-          <div class="level-box"><label>最新机构控盘度</label><strong class="num">${Number(e.inst_hold_pct).toFixed(1)}%</strong></div>
-          <div class="level-box"><label>上期机构占比</label><strong class="num">${Number(e.inst_hold_prev_pct).toFixed(1)}%</strong></div>
+          <div class="level-box"><label>当前预估仓位 (3年峰值)</label><strong class="num" style="color:var(--amber);">${Number(e.est_position_pct || 0).toFixed(1)}% (${Number(e.peak_shares_yi || 0).toFixed(0)}亿份)</strong></div>
+          <div class="level-box"><label>最新机构控盘度</label><strong class="num">${Number(e.inst_hold_pct).toFixed(1)}% (上期 ${Number(e.inst_hold_prev_pct).toFixed(1)}%)</strong></div>
           <div class="level-box"><label>实时流通规模</label><strong class="num">${Number(e.scale_yi).toFixed(0)}亿</strong></div>
           <div class="level-box"><label>20日均额 / 今日</label><strong class="num">${Number(e.avg_amount_20d_yi).toFixed(1)} / ${Number(e.amount_yi).toFixed(1)}亿</strong></div>
           <div class="level-box"><label>较上季末份额变动</label><strong class="num ${pctClass(e.since_quarter_delta_shares_yi)}">${fmtSigned(e.since_quarter_delta_shares_yi, 1, "亿份")}</strong></div>
@@ -462,7 +664,7 @@
       </div>
 
       <div class="drawer-section">
-        <h3>季度申购赎回与规模变迁（东财季报）</h3>
+        <h3>近 3 年季度申购赎回与份额变迁（东财季报）</h3>
         ${
           qRows
             ? `<table class="history-table"><thead><tr><th>季报日</th><th>期间申购(亿份)</th><th>期间赎回(亿份)</th><th>期末份额(亿份)</th><th>期末规模</th></tr></thead><tbody>${qRows}</tbody></table>`
@@ -568,7 +770,7 @@
     const src = els.sourceSelect ? els.sourceSelect.value : "live";
     setStatus(
       src === "live"
-        ? "正在并行采集上交所近 10 日官方 ETF 份额、深交所最新官方份额、东财机构控盘比例与 12 大核心宽基分钟分时，约需 4–8 秒..."
+        ? "正在并行采集上交所近 10 日官方 ETF 份额、深交所最新官方份额、东财近 3 年季报份额与 12 大核心宽基分钟分时，约需 4–8 秒..."
         : "正在运行国家队动向离线模拟演示..."
     );
 
@@ -583,7 +785,7 @@
       applyTeamReport(data.report);
       const r = data.report;
       setStatus(
-        `国家队动向扫描完成（行情 ${r.trade_date} / 官方份额 ${r.latest_share_date}）：综合姿态【${r.stance_label}】，最新1日净申赎 ${fmtSigned(r.total_flow_1d_yi, 1)} · 近5日 ${fmtSigned(r.total_flow_5d_yi, 1)} · 风格「${r.style_bias}」。`
+        `国家队动向扫描完成（行情 ${r.trade_date} / 官方份额 ${r.latest_share_date}）：综合姿态【${r.stance_label}】，预估总仓位 ${Number(r.est_position_ratio_pct || 0).toFixed(1)}%（剩余弹药 ${Number(r.remaining_ammo_pct || 0).toFixed(1)}%），近5日净申赎 ${fmtSigned(r.total_flow_5d_yi, 1)}。`
       );
     } catch (err) {
       setStatus(`国家队动向扫描失败：${err.message}`, true);
@@ -616,6 +818,12 @@
   els.btnScan?.addEventListener("click", runTeamScan);
   document.querySelectorAll(".team-tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTeamTab(btn.getAttribute("data-team-tab")));
+  });
+  document.querySelectorAll("[data-pos-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      teamState.posChartMode = btn.getAttribute("data-pos-mode") || "quarterly";
+      renderPositionChart(teamState.report);
+    });
   });
   els.sortSelect?.addEventListener("change", (e) => {
     teamState.sortBy = e.target.value;

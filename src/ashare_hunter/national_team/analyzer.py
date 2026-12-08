@@ -14,6 +14,7 @@ from ashare_hunter.national_team.models import (
     NationalTeamEtfDef,
     NationalTeamEtfItem,
     NationalTeamReport,
+    PositionTrendPoint,
 )
 from ashare_hunter.national_team.provider import NationalTeamDataProvider
 from ashare_hunter.storage.cache_db import HunterDatabase
@@ -205,6 +206,14 @@ def _evaluate_single_etf(
     else:
         pos_trend = "持仓稳定"
 
+    # Peak share capacity (3-year quarterly peak + recent daily peak) for position ratio estimation
+    hist_sh_vals = [q.end_shares_yi for q in holder.quarterly_history if q.end_shares_yi > 0]
+    hist_sh_vals.extend(p.shares_yi for p in share_series if p.shares_yi > 0)
+    if latest_shares > 0:
+        hist_sh_vals.append(latest_shares)
+    peak_shares = round(max(hist_sh_vals), 2) if hist_sh_vals else round(max(latest_shares, 1.0), 2)
+    est_pos_pct = round(min(100.0, (latest_shares / max(peak_shares, 0.01)) * 100.0), 1) if latest_shares > 0 else 0.0
+
     return NationalTeamEtfItem(
         code=edef.code,
         name=quote.name or edef.name,
@@ -222,6 +231,8 @@ def _evaluate_single_etf(
         vol_ratio_20d=vol_ratio_20d,
         latest_share_date=latest_share_date,
         latest_shares_yi=round(latest_shares, 2),
+        peak_shares_yi=peak_shares,
+        est_position_pct=est_pos_pct,
         share_history_days=len(share_series),
         delta_1d_shares_yi=round(delta_1d, 2),
         est_flow_1d_yi=round(flow_1d, 2),
@@ -287,6 +298,110 @@ class NationalTeamAnalyzer:
             )
             items.append(item)
 
+        # Constant-price value-weighted capacity anchors (eliminates market-price distortion so ratio reflects PURE share positioning)
+        peak_cap_total = sum(x.peak_shares_yi * x.price for x in items if x.price > 0 and x.peak_shares_yi > 0)
+        peak_cap_large = sum(x.peak_shares_yi * x.price for x in items if x.camp == "large_cap" and x.price > 0 and x.peak_shares_yi > 0)
+        peak_cap_small = sum(x.peak_shares_yi * x.price for x in items if x.camp == "small_growth" and x.price > 0 and x.peak_shares_yi > 0)
+
+        def _calc_pos_point(label_date: str, share_lookup: dict[str, float]) -> PositionTrendPoint:
+            tot_v = 0.0
+            lc_v = 0.0
+            sg_v = 0.0
+            for x in items:
+                sh = share_lookup.get(x.code, x.latest_shares_yi)
+                val = sh * x.price
+                tot_v += val
+                if x.camp == "large_cap":
+                    lc_v += val
+                else:
+                    sg_v += val
+            tot_pct = round(min(100.0, (tot_v / peak_cap_total) * 100.0), 1) if peak_cap_total > 0 else 0.0
+            lc_pct = round(min(100.0, (lc_v / peak_cap_large) * 100.0), 1) if peak_cap_large > 0 else 0.0
+            sg_pct = round(min(100.0, (sg_v / peak_cap_small) * 100.0), 1) if peak_cap_small > 0 else 0.0
+            return PositionTrendPoint(
+                date=label_date,
+                position_pct=tot_pct,
+                large_cap_pct=lc_pct,
+                small_growth_pct=sg_pct,
+                est_value_yi=round(tot_v, 1),
+            )
+
+        # Build 10-day Daily Estimated Position Ratio Series
+        all_daily_dates = sorted({pt.date for x in items for pt in x.daily_share_series})[-11:]
+        item_daily_maps = {x.code: {pt.date: pt.shares_yi for pt in x.daily_share_series} for x in items}
+        daily_pos_series: list[PositionTrendPoint] = []
+        for d in all_daily_dates:
+            lookup: dict[str, float] = {}
+            for x in items:
+                dmap = item_daily_maps[x.code]
+                if d in dmap:
+                    lookup[x.code] = dmap[d]
+                else:
+                    # Use latest share on or before date d (or latest known share if single-day baseline)
+                    prior = [dt for dt in dmap if dt <= d]
+                    if prior:
+                        lookup[x.code] = dmap[max(prior)]
+                    elif dmap:
+                        lookup[x.code] = dmap[min(dmap)]
+                    else:
+                        lookup[x.code] = x.latest_shares_yi
+            daily_pos_series.append(_calc_pos_point(d, lookup))
+
+        # Build 3-Year Quarterly Position Cycle Series (+ current live point)
+        q_date_counts: dict[str, int] = {}
+        item_q_maps: dict[str, dict[str, float]] = {}
+        for x in items:
+            qmap: dict[str, float] = {}
+            for qp in x.quarterly_history:
+                if qp.end_shares_yi > 0:
+                    qmap[qp.report_date] = qp.end_shares_yi
+                    q_date_counts[qp.report_date] = q_date_counts.get(qp.report_date, 0) + 1
+            item_q_maps[x.code] = qmap
+
+        min_q_etfs = max(1, int(len(items) * 0.65))
+        common_q_dates = sorted(d for d, cnt in q_date_counts.items() if cnt >= min_q_etfs)[-12:]
+        quarterly_pos_series: list[PositionTrendPoint] = []
+        for qd in common_q_dates:
+            lookup_q: dict[str, float] = {}
+            for x in items:
+                qmap = item_q_maps[x.code]
+                if qd in qmap:
+                    lookup_q[x.code] = qmap[qd]
+                elif qmap:
+                    nearest = min(qmap.keys(), key=lambda k: abs(int(k.replace("-", "")) - int(qd.replace("-", ""))))
+                    lookup_q[x.code] = qmap[nearest]
+                else:
+                    lookup_q[x.code] = x.latest_shares_yi
+            quarterly_pos_series.append(_calc_pos_point(qd, lookup_q))
+
+        latest_share_dates = [x.latest_share_date for x in items if x.latest_share_date]
+        latest_share_date = max(latest_share_dates) if latest_share_dates else trade_date
+
+        current_pos = _calc_pos_point(latest_share_date, {x.code: x.latest_shares_yi for x in items})
+        if not quarterly_pos_series or quarterly_pos_series[-1].date < latest_share_date:
+            quarterly_pos_series.append(
+                current_pos.model_copy(update={"date": f"{latest_share_date[:7]}(现)"})
+            )
+
+        est_pos_ratio = current_pos.position_pct
+        lc_pos_pct = current_pos.large_cap_pct
+        sg_pos_pct = current_pos.small_growth_pct
+        remaining_ammo_pct = round(max(0.0, 100.0 - est_pos_ratio), 1)
+        pos_delta_1d = (
+            round(daily_pos_series[-1].position_pct - daily_pos_series[-2].position_pct, 2)
+            if len(daily_pos_series) >= 2
+            else 0.0
+        )
+        pos_delta_10d = (
+            round(daily_pos_series[-1].position_pct - daily_pos_series[0].position_pct, 2)
+            if len(daily_pos_series) >= 2
+            else 0.0
+        )
+        pos_formula_note = (
+            f"估算口径：以 12 只核心控盘宽基 ETF 近 3 年历史峰值总份额为 100% 满仓容量锚（按现价折算约 {peak_cap_total:.0f} 亿），"
+            f"采用恒定价份额加权法计算当前持仓占比（剔除指数涨跌干扰，纯粹反映仓位加减变化）。"
+        )
+
         # Build camp summaries (large_cap vs small_growth)
         camps: list[CampSummary] = []
         for camp_key in ("large_cap", "small_growth"):
@@ -306,6 +421,7 @@ class NationalTeamAnalyzer:
                     flow_5d_yi=round(sum(x.est_flow_5d_yi for x in grp), 2),
                     flow_10d_yi=round(sum(x.est_flow_10d_yi for x in grp), 2),
                     since_quarter_flow_yi=round(sum(x.since_quarter_est_flow_yi for x in grp), 1),
+                    est_position_pct=lc_pos_pct if camp_key == "large_cap" else sg_pos_pct,
                     anomaly_count=sum(1 for x in grp if x.intraday_signal != "常规运行"),
                 )
             )
@@ -345,9 +461,6 @@ class NationalTeamAnalyzer:
         total_flow_10d = round(sum(x.est_flow_10d_yi for x in items), 2)
         total_since_q = round(sum(x.since_quarter_est_flow_yi for x in items), 1)
         avg_vol_ratio = round(sum(x.vol_ratio_20d for x in items) / max(len(items), 1), 2)
-
-        latest_share_dates = [x.latest_share_date for x in items if x.latest_share_date]
-        latest_share_date = max(latest_share_dates) if latest_share_dates else trade_date
 
         support_etfs = [x for x in items if x.intraday_signal in ("疑似尾盘护盘", "疑似盘中放量吸筹")]
         sell_etfs = [x for x in items if x.intraday_signal == "疑似高位放量派发"]
@@ -398,32 +511,34 @@ class NationalTeamAnalyzer:
         # Actionable timing advice linking National Team stance to stock/ETF strategy
         if stance_label == "强力护盘增持":
             timing_advice = (
-                f"核心宽基近5日大幅净申购 {total_flow_5d:+.1f} 亿（最新1日 {total_flow_1d:+.1f} 亿），且盘中出现 {len(support_etfs)} 只异常放量托底指纹。"
+                f"当前国家队预估仓位 {est_pos_ratio:.1f}%（近10日 {pos_delta_10d:+.1f}%，距历史满仓尚余 {remaining_ammo_pct:.1f}% 弹药），"
+                f"核心宽基近5日大幅净申购 {total_flow_5d:+.1f} 亿且盘中出现 {len(support_etfs)} 只托底指纹。"
                 f"指数向下空间被国家队托底锁死，可大胆执行「ETF左侧/右侧买点」并提高科技主线龙头仓位至 6–7 成！"
             )
         elif stance_label == "温和托底吸筹":
             timing_advice = (
-                f"核心宽基维持温和净流入（近5日 {total_flow_5d:+.1f} 亿），属于震荡筑底/慢牛承接特征。"
+                f"当前国家队预估仓位 {est_pos_ratio:.1f}%（剩余满仓空间 {remaining_ammo_pct:.1f}%），核心宽基维持温和净流入（近5日 {total_flow_5d:+.1f} 亿）。"
                 f"建议保持 5 成左右稳健仓位，以回踩 MA5/MA10/分时均价低吸为主，配合「{style_bias}」侧重对应风格标的。"
             )
         elif stance_label == "逢高减持降温":
             timing_advice = (
-                f"监测到核心宽基出现持续净赎回（近5日 {total_flow_5d:+.1f} 亿）或高位放量派发迹象，大资金倾向于给市场降温。"
+                f"当前预估仓位 {est_pos_ratio:.1f}%（近10日 {pos_delta_10d:+.1f}%），核心宽基出现持续净赎回（近5日 {total_flow_5d:+.1f} 亿），大资金倾向于给市场降温。"
                 f"切忌盲目追高连板或 RSI>74 的过热 ETF，建议将总仓位收紧至 3–4 成，逢脉冲分批落袋。"
             )
         elif stance_label == "明显撤离减仓":
             timing_advice = (
-                f"核心宽基连续出现大额净赎回（近5日 {total_flow_5d:+.1f} 亿），国家队/大机构阶段性兑现力度较大。"
+                f"当前预估仓位已回落至 {est_pos_ratio:.1f}%（近10日 {pos_delta_10d:+.1f}%），核心宽基连续出现大额净赎回（近5日 {total_flow_5d:+.1f} 亿）。"
                 f"严控总仓位在 2–3 成以内，严守每只标的止损线，回避高位接力，等待大盘充分缩量企稳后再重启。"
             )
         else:
             timing_advice = (
-                f"国家队核心宽基份额与成交均处于常规平稳区（最新1日 {total_flow_1d:+.1f} 亿 / 近5日 {total_flow_5d:+.1f} 亿）。"
+                f"当前国家队预估仓位稳定在 {est_pos_ratio:.1f}%（大盘权重 {lc_pos_pct:.1f}% / 中小盘 {sg_pos_pct:.1f}%），份额与成交均处常规平稳区。"
                 f"此时市场由游资与机构自身主线轮动主导，直接按「个股科技龙头情绪周期」与「ETF波段信号」正常节奏操作即可。"
             )
 
         # Executive summary notes
         notes: list[str] = [
+            f"【国家队预估仓位：{est_pos_ratio:.1f}%（较上日 {pos_delta_1d:+.1f}% · 近10日 {pos_delta_10d:+.1f}%）】大盘权重阵营仓位 {lc_pos_pct:.1f}% · 中小盘阵营仓位 {sg_pos_pct:.1f}% · 距3年峰值满仓容量尚余 {remaining_ammo_pct:.1f}% 弹药空间。",
             f"【国家队姿态：{stance_label}（评分 {stance_score:+.0f}）】核心 12 只控盘宽基 ETF 总实时规模 {total_scale:.0f} 亿，最新官方份额日({latest_share_date})单日估算净申赎 {total_flow_1d:+.1f} 亿，近5日累计 {total_flow_5d:+.1f} 亿，近10日累计 {total_flow_10d:+.1f} 亿。",
             f"【风格拆解：{style_bias}】"
             + (f"大盘蓝筹阵营近5日 {lc_5d:+.1f} 亿（今日均量 {large_camp.avg_vol_ratio_20d:.2f}x）" if large_camp else "")
@@ -450,6 +565,16 @@ class NationalTeamAnalyzer:
             stance_label=stance_label,
             style_bias=style_bias,
             timing_advice=timing_advice,
+            est_position_ratio_pct=est_pos_ratio,
+            est_position_delta_1d_pct=pos_delta_1d,
+            est_position_delta_10d_pct=pos_delta_10d,
+            large_cap_position_pct=lc_pos_pct,
+            small_growth_position_pct=sg_pos_pct,
+            remaining_ammo_pct=remaining_ammo_pct,
+            est_peak_capacity_yi=round(peak_cap_total, 1),
+            position_formula_note=pos_formula_note,
+            daily_position_series=daily_pos_series,
+            quarterly_position_series=quarterly_pos_series,
             total_scale_yi=total_scale,
             total_amount_yi=total_amount,
             total_flow_1d_yi=total_flow_1d,
@@ -470,6 +595,7 @@ class NationalTeamAnalyzer:
                 "sell_anomaly_count": len(sell_etfs),
                 "large_cap_flow_5d_yi": lc_5d,
                 "small_growth_flow_5d_yi": sg_5d,
+                "est_position_ratio_pct": est_pos_ratio,
             },
         )
 

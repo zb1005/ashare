@@ -194,7 +194,7 @@ class LiveNationalTeamProvider(NationalTeamDataProvider):
         except Exception:
             pass
 
-        # 2. Quarterly scale & shares history (gmbd)
+        # 2. Quarterly scale & shares history (gmbd) - fetch up to 12 quarters (3 full years) for true peak capacity
         try:
             r2 = self._get(
                 "https://fundf10.eastmoney.com/FundArchivesDatas.aspx",
@@ -203,7 +203,7 @@ class LiveNationalTeamProvider(NationalTeamDataProvider):
                 retries=1,
             )
             tr_list = re.findall(r"<tr>(.*?)</tr>", r2.text, flags=re.S)
-            for tr in tr_list[1:7]:
+            for tr in tr_list[1:13]:
                 tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)
                 if len(tds) >= 6:
                     dt = re.sub(r"<[^>]+>", "", tds[0]).strip()
@@ -240,8 +240,10 @@ class LiveNationalTeamProvider(NationalTeamDataProvider):
         missing = list(codes)
         if self.db is not None:
             cached = self.db.get_cached_holder_meta(codes, ttl_days=ttl_days)
-            result.update(cached)
-            missing = [c for c in codes if c not in cached]
+            # Upgrade any older cached entries that only stored <= 6 quarters so we have full 3-year peak capacity
+            usable = {k: v for k, v in cached.items() if len(v.quarterly_history) >= 8}
+            result.update(usable)
+            missing = [c for c in codes if c not in usable]
         if not missing:
             return result
 
@@ -454,6 +456,16 @@ class MockNationalTeamProvider(NationalTeamDataProvider):
                 mbars.append(MinuteBar(time=hhmm, price=p_now, cum_volume_hands=round(cum_v, 1), cum_amount=round(cum_a, 1)))
             minute_bars[code] = mbars
 
+            q_dates_mult = [
+                ("2026-09-30", 1.00),
+                ("2026-06-30", 0.78),
+                ("2026-03-31", 1.15),
+                ("2025-12-31", 1.48),
+                ("2025-09-30", 1.52),
+                ("2025-06-30", 1.58),
+                ("2025-03-31", 1.42),
+                ("2024-12-31", 1.46),
+            ]
             holder_meta[code] = EtfHolderMeta(
                 code=code,
                 inst_hold_pct=inst_p,
@@ -462,8 +474,15 @@ class MockNationalTeamProvider(NationalTeamDataProvider):
                 quarter_end_shares_yi=q_sh,
                 quarter_report_date="2026-09-30",
                 quarterly_history=[
-                    QuarterlySharePoint(report_date="2026-09-30", subscribe_yi=round(q_sh * 0.25, 1), redeem_yi=round(q_sh * 0.18, 1), end_shares_yi=q_sh, end_nav_yi=round(q_sh * price, 1), nav_change_pct=8.4),
-                    QuarterlySharePoint(report_date="2026-06-30", subscribe_yi=round(q_sh * 0.20, 1), redeem_yi=round(q_sh * 0.22, 1), end_shares_yi=round(q_sh * 0.93, 1), end_nav_yi=round(q_sh * 0.93 * price, 1), nav_change_pct=-2.1),
+                    QuarterlySharePoint(
+                        report_date=qd,
+                        subscribe_yi=round(q_sh * mult * 0.22, 1),
+                        redeem_yi=round(q_sh * mult * 0.19, 1),
+                        end_shares_yi=round(q_sh * mult, 1),
+                        end_nav_yi=round(q_sh * mult * price, 1),
+                        nav_change_pct=4.2 if idx % 2 == 0 else -1.8,
+                    )
+                    for idx, (qd, mult) in enumerate(q_dates_mult)
                 ],
             )
 

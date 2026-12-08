@@ -506,29 +506,67 @@ class LiveMarketDataProvider(DataProvider):
                     result[code] = []
         return result
 
-    def _fetch_single_daily(self, code: str, count: int = 45) -> list[DailyBar]:
-        prefixed = f"{infer_market_prefix(code)}{code}"
+    def _fetch_sina_daily_by_symbol(self, prefixed_symbol: str, count: int = 45) -> list[DailyBar]:
         resp = self._get(
-            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
-            params={"param": f"{prefixed},day,,,{count},qfq"},
+            "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData",
+            params={"symbol": prefixed_symbol, "scale": 240, "ma": "no", "datalen": count},
+            headers={"Referer": "https://finance.sina.com.cn/"},
             retries=1,
         )
-        j = resp.json()
-        stock_data = (j.get("data") or {}).get(prefixed) or {}
-        raw_bars = stock_data.get("qfqday") or stock_data.get("day") or []
+        raw = resp.json()
+        if not isinstance(raw, list):
+            return []
         bars: list[DailyBar] = []
-        for row in raw_bars:
-            if len(row) >= 6:
-                bars.append(
-                    DailyBar(
-                        date=str(row[0]),
-                        open=_to_float(row[1]),
-                        close=_to_float(row[2]),
-                        high=_to_float(row[3]),
-                        low=_to_float(row[4]),
-                        volume_hands=_to_float(row[5]),
-                    )
+        for row in raw:
+            c = _to_float(row.get("close"))
+            if c <= 0:
+                continue
+            # Sina stock daily volume is in shares; convert to hands (100 shares)
+            vol_hands = round(_to_float(row.get("volume")) / 100.0, 2)
+            bars.append(
+                DailyBar(
+                    date=str(row.get("day", ""))[:10],
+                    open=_to_float(row.get("open")),
+                    close=c,
+                    high=_to_float(row.get("high")),
+                    low=_to_float(row.get("low")),
+                    volume_hands=vol_hands,
                 )
+            )
+        return bars
+
+    def _fetch_single_daily(self, code: str, count: int = 45) -> list[DailyBar]:
+        prefixed = f"{infer_market_prefix(code)}{code}"
+        bars: list[DailyBar] = []
+        try:
+            resp = self._get(
+                "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+                params={"param": f"{prefixed},day,,,{count},qfq"},
+                retries=1,
+            )
+            j = resp.json()
+            stock_data = (j.get("data") or {}).get(prefixed) or {}
+            raw_bars = stock_data.get("qfqday") or stock_data.get("day") or []
+            for row in raw_bars:
+                if len(row) >= 6:
+                    bars.append(
+                        DailyBar(
+                            date=str(row[0]),
+                            open=_to_float(row[1]),
+                            close=_to_float(row[2]),
+                            high=_to_float(row[3]),
+                            low=_to_float(row[4]),
+                            volume_hands=_to_float(row[5]),
+                        )
+                    )
+        except Exception:
+            bars = []
+        # Automatic fallback to Sina daily K-lines if Tencent fqkline returns empty/throttled
+        if not bars:
+            try:
+                bars = self._fetch_sina_daily_by_symbol(prefixed, count=count)
+            except Exception:
+                bars = []
         return bars
 
     def fetch_daily_bars(self, codes: list[str], count: int = 45) -> dict[str, list[DailyBar]]:
@@ -545,6 +583,82 @@ class LiveMarketDataProvider(DataProvider):
                 except Exception:
                     result[code] = []
         return result
+
+    def fetch_index_daily_bars(self, count: int = 35) -> dict[str, list[DailyBar]]:
+        """Fetch recent daily K-lines for Shanghai/Shenzhen/ChiNext/STAR benchmark indices."""
+        syms = ["sh000001", "sz399001", "sz399006", "sh000688"]
+        result: dict[str, list[DailyBar]] = {}
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = {ex.submit(self._fetch_sina_daily_by_symbol, s, count): s for s in syms}
+            for fut in as_completed(futs):
+                s = futs[fut]
+                try:
+                    result[s] = fut.result()
+                except Exception:
+                    result[s] = []
+        return result
+
+    def fetch_regulatory_notices(self, codes: list[str], days: int = 14) -> dict[str, list[Any]]:
+        """Fetch real official SSE/SZSE listed-company abnormal fluctuation & regulatory notices via EastMoney."""
+        from ashare_hunter.models import RegulatoryNotice
+
+        unique_codes = list(dict.fromkeys(_normalize_code(c) for c in codes if len(_normalize_code(c)) == 6))
+        if not unique_codes:
+            return {}
+        cutoff_str = (datetime.now(CHINA_TZ) - timedelta(days=max(days, 3))).strftime("%Y-%m-%d")
+        severe_kws = ("严重异常波动", "停牌核查", "停牌自查", "监管工作函", "监管函", "关注函", "问询函", "立案", "重点监控")
+        abnormal_kws = ("异常波动", "交易风险提示", "股价异动", "股票交易风险")
+
+        chunks = [unique_codes[i : i + 5] for i in range(0, len(unique_codes), 5)]
+        result: dict[str, list[RegulatoryNotice]] = {c: [] for c in unique_codes}
+
+        def _fetch_chunk(chunk: list[str]) -> list[tuple[str, RegulatoryNotice]]:
+            found: list[tuple[str, RegulatoryNotice]] = []
+            resp = self._get(
+                "https://np-anotice-stock.eastmoney.com/api/security/ann",
+                params={
+                    "sr": -1,
+                    "page_size": 50,
+                    "page_index": 1,
+                    "ann_type": "A",
+                    "client_source": "web",
+                    "stock_list": ",".join(chunk),
+                },
+                headers={"Referer": "https://data.eastmoney.com/"},
+                retries=1,
+            )
+            items = (resp.json().get("data") or {}).get("list") or []
+            for it in items:
+                dt = str(it.get("notice_date", ""))[:10]
+                if not dt or dt < cutoff_str:
+                    continue
+                title = str(it.get("title", "")).strip()
+                if not title:
+                    continue
+                level = ""
+                if any(k in title for k in severe_kws):
+                    level = "severe"
+                elif any(k in title for k in abnormal_kws):
+                    level = "abnormal"
+                if not level:
+                    continue
+                for c_obj in it.get("codes") or []:
+                    sc = _normalize_code(c_obj.get("stock_code", ""))
+                    if sc in chunk:
+                        found.append((sc, RegulatoryNotice(date=dt, title=title[:80], level=level)))
+            return found
+
+        with ThreadPoolExecutor(max_workers=min(len(chunks), 6)) as ex:
+            futs = [ex.submit(_fetch_chunk, ch) for ch in chunks]
+            for fut in as_completed(futs):
+                try:
+                    for sc, notice in fut.result():
+                        bucket = result.setdefault(sc, [])
+                        if not any(x.date == notice.date and x.title == notice.title for x in bucket):
+                            bucket.append(notice)
+                except Exception:
+                    continue
+        return {k: v[:6] for k, v in result.items() if v}
 
     # ------------------------------------------------------------------
     # Full Snapshot Assembly

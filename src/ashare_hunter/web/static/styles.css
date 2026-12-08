@@ -1635,6 +1635,155 @@ html, body {
 .reg-tag.near { background: var(--amber-soft); color: #fcd34d; }
 .reg-tag.danger { background: var(--down-soft); color: #86efac; }
 
+/* National Team Position Ratio Trend Panel */
+.nt-pos-panel {
+  margin-bottom: 16px;
+}
+
+.pos-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.pos-kpi-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+}
+
+.pos-kpi-card label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.pos-kpi-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pos-kpi-main strong {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.pos-kpi-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.pos-gauge-track {
+  height: 6px;
+  background: #232f40;
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.pos-gauge-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #e5a93c 0%, #ef4444 100%);
+}
+
+.pos-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8 0%, #ef4444 100%);
+}
+
+.pos-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.pos-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.pos-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pos-legend-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+/* Official Exchange Regulatory Notices */
+.notice-box {
+  background: rgba(15, 20, 28, 0.9);
+  border: 1px solid rgba(229, 169, 60, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.notice-box.has-severe {
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.06);
+}
+
+.notice-box-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.notice-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  padding: 3px 0;
+}
+
+.notice-tag {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.notice-tag.severe {
+  background: var(--down-soft);
+  color: #86efac;
+}
+
+.notice-tag.abnormal {
+  background: var(--amber-soft);
+  color: #fcd34d;
+}
+
+@media (max-width: 960px) {
+  .pos-kpi-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* Footer */
 .app-footer {
   display: flex;
