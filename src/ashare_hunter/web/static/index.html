@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A股科技龙头 · 盘中盯盘 · ETF 波段复盘终端</title>
-  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一 ETF 双信号波段系统" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v4" />
+  <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
+  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v5" />
 </head>
 <body>
   <div class="app-shell">
@@ -15,15 +15,16 @@
         <div class="brand-group">
           <div class="brand-mark" aria-hidden="true">龙</div>
           <div>
-            <h1 class="brand-title">A股龙头 · 盯盘 · ETF 终端</h1>
-            <p class="brand-sub" id="brand-subtitle">午盘/收盘选龙 → 盘中实时盯盘即时指导 → 规模第一 ETF 波段</p>
+            <h1 class="brand-title">A股龙头 · 盯盘 · ETF · 国家队</h1>
+            <p class="brand-sub" id="brand-subtitle">午盘/收盘选龙 → 盘中实时盯盘 → 规模第一/自选 ETF → 国家队宽基动向</p>
           </div>
         </div>
 
         <nav class="mode-switcher" role="tablist" aria-label="主模块切换">
           <button id="btn-mode-stock" class="mode-btn active" data-mode="stock" role="tab" type="button">个股科技龙头</button>
           <button id="btn-mode-monitor" class="mode-btn" data-mode="monitor" role="tab" type="button">盘中实时盯盘 <span id="nav-mon-badge" class="nav-badge hidden">0</span></button>
-          <button id="btn-mode-etf" class="mode-btn" data-mode="etf" role="tab" type="button">ETF 规模龙波段</button>
+          <button id="btn-mode-etf" class="mode-btn" data-mode="etf" role="tab" type="button">ETF 波段自选</button>
+          <button id="btn-mode-team" class="mode-btn" data-mode="team" role="tab" type="button">国家队动向</button>
         </nav>
       </div>
 
@@ -91,6 +92,23 @@
           <button id="btn-etf-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
       </div>
+
+      <!-- National Team Controls -->
+      <div id="team-controls" class="controls-group hidden">
+        <select id="team-select-source" class="ctrl-select" aria-label="国家队数据源">
+          <option value="live" selected>实盘官方份额+分时</option>
+          <option value="mock">离线模拟演示</option>
+        </select>
+
+        <button id="btn-run-team-scan" class="btn-primary" type="button">
+          <span class="btn-label">扫描国家队动向</span>
+        </button>
+
+        <div class="export-actions">
+          <button id="btn-team-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
+          <button id="btn-team-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
+        </div>
+      </div>
     </header>
 
     <!-- Status Banner -->
@@ -152,11 +170,17 @@
 
             <div class="filter-tools" id="table-filters">
               <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
+              <select id="verdict-filter" class="ctrl-select compact" aria-label="按胜率结论筛选">
+                <option value="all">全部可做性结论</option>
+                <option value="good">仅看优选可做</option>
+                <option value="playable">优选可做 + 谨慎试错</option>
+              </select>
               <select id="strategy-filter" class="ctrl-select compact" aria-label="按策略筛选">
                 <option value="all">全部买点策略</option>
               </select>
               <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
-                <option value="composite">按综合分</option>
+                <option value="winrate">按胜率+综合优选</option>
+                <option value="composite">按双轨综合分</option>
                 <option value="popularity">按人气分</option>
                 <option value="rally">按领涨分</option>
                 <option value="pct">按涨跌幅</option>
@@ -259,10 +283,27 @@
         <section id="etf-notes-bar" class="notes-bar hidden" aria-label="ETF 波段核心结论"></section>
 
         <section class="panel workspace-panel">
+          <!-- Custom ETF Watchlist Quick-Add Bar -->
+          <div class="etf-watch-bar">
+            <form id="etf-watch-form" class="etf-watch-form">
+              <span class="etf-watch-bar-title">★ 自选 ETF 池</span>
+              <input id="etf-watch-code" class="search-input" style="width:170px;" type="text" placeholder="输入6位代码如 512480" autocomplete="off" />
+              <input id="etf-watch-label" class="search-input" style="width:140px;" type="text" placeholder="自定义标签（可选）" autocomplete="off" />
+              <button id="btn-etf-add-watch" class="btn-ghost accent" type="submit">+ 加入自选并分析</button>
+            </form>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="meta-stamp">提示：任意行点击 ☆ 可直接星标收藏，也可手动添加非板块第 1 的心仪 ETF</span>
+              <button id="btn-etf-refresh-watch" class="btn-ghost" type="button">仅刷新自选</button>
+            </div>
+          </div>
+
           <div class="workspace-toolbar">
             <nav class="tab-strip" role="tablist" aria-label="ETF 视图切换">
               <button class="etf-tab-btn active" data-etf-tab="all" role="tab" type="button">
                 全部板块 <span id="etf-cnt-all" class="tab-cnt">0</span>
+              </button>
+              <button class="etf-tab-btn" data-etf-tab="watchlist" role="tab" type="button">
+                ★ 我的自选 <span id="etf-cnt-watchlist" class="tab-cnt">0</span>
               </button>
               <button class="etf-tab-btn" data-etf-tab="right" role="tab" type="button">
                 右侧趋势买点 <span id="etf-cnt-right" class="tab-cnt">0</span>
@@ -286,6 +327,7 @@
                 <option value="制造医药">制造医药</option>
                 <option value="金融消费红利">金融消费红利</option>
                 <option value="黄金跨境">黄金跨境</option>
+                <option value="我的自选">我的自选（非板块第1）</option>
               </select>
               <input id="etf-search-input" class="search-input" type="search" placeholder="搜索板块 / ETF / 代码..." />
               <select id="etf-sort-select" class="ctrl-select compact" aria-label="ETF 排序">
@@ -302,7 +344,77 @@
           <div id="etf-workspace-body" class="workspace-body">
             <div class="empty-state">
               <p class="empty-title">尚未加载 ETF 波段数据</p>
-              <p class="empty-desc">点击右上角「扫描全市场 ETF」，系统将自动扫描近 500 只活跃 ETF，在每个主流板块/题材中仅锁定规模第一的标的，并输出右侧趋势与左侧低吸双信号计划。</p>
+              <p class="empty-desc">点击右上角「扫描全市场 ETF」获取 29 大主流板块规模第一标的，或直接在上方输入 6 位 ETF 代码添加个人自选并即刻生成波段买卖计划。</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ==================== VIEW 4: NATIONAL TEAM ETF TRACKER ==================== -->
+    <div id="team-view" class="hidden">
+      <main class="main-content">
+        <section class="overview-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>国家队综合姿态 &amp; 大小盘风格拆解</h2>
+              <span id="team-meta-stamp" class="meta-stamp">--</span>
+            </div>
+            <div id="team-stance-body">
+              <div class="empty-inline">点击右上角「扫描国家队动向」，拉取上交所/深交所官方 ETF 每日份额变动、东财机构控盘比例与盘中尾盘放量托底指纹。</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>近 10 日核心控盘宽基净申赎趋势（估算亿元）</h2>
+              <span class="meta-stamp">红柱=净申购增持 · 绿柱=净赎回减持 · 琥珀线=累计净流</span>
+            </div>
+            <div id="team-flow-chart-body">
+              <div class="empty-inline">扫描后绘制 12 大国家队核心宽基 ETF 近 10 个交易日官方份额净申赎柱状图与累计资金曲线。</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="team-notes-bar" class="notes-bar hidden" aria-label="国家队动向核心研判"></section>
+
+        <section class="panel workspace-panel">
+          <div class="workspace-toolbar">
+            <nav class="tab-strip" role="tablist" aria-label="国家队宽基视图切换">
+              <button class="team-tab-btn active" data-team-tab="all" role="tab" type="button">
+                全部核心池 <span id="team-cnt-all" class="tab-cnt">0</span>
+              </button>
+              <button class="team-tab-btn" data-team-tab="large_cap" role="tab" type="button">
+                大盘蓝筹权重 (300/50/180) <span id="team-cnt-large" class="tab-cnt">0</span>
+              </button>
+              <button class="team-tab-btn" data-team-tab="small_growth" role="tab" type="button">
+                中小盘成长托底 (500/1000/创/科) <span id="team-cnt-small" class="tab-cnt">0</span>
+              </button>
+              <button class="team-tab-btn" data-team-tab="anomaly" role="tab" type="button">
+                盘中异动指纹 <span id="team-cnt-anomaly" class="tab-cnt">0</span>
+              </button>
+              <button class="team-tab-btn" data-team-tab="history" role="tab" type="button">
+                历史存档
+              </button>
+            </nav>
+
+            <div class="filter-tools" id="team-table-filters">
+              <select id="team-sort-select" class="ctrl-select compact" aria-label="国家队 ETF 排序">
+                <option value="default">按阵营与5日净流</option>
+                <option value="flow1d">按最新1日净申赎</option>
+                <option value="flow5d">按近5日净申赎</option>
+                <option value="sinceq">按较季末份额变动</option>
+                <option value="inst">按机构控盘占比</option>
+                <option value="volratio">按20日均量比</option>
+                <option value="tail">按尾盘30分占比</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="team-workspace-body" class="workspace-body">
+            <div class="empty-state">
+              <p class="empty-title">尚未加载国家队核心宽基 ETF 追踪数据</p>
+              <p class="empty-desc">点击右上角「扫描国家队动向」，系统将并行采集沪深 300 四巨头、上证 50/180、中证 500/1000、创业板与科创 50 共 12 只高度控盘宽基 ETF 的官方份额变动与当日分时护盘指纹。</p>
             </div>
           </div>
         </section>
@@ -310,7 +422,7 @@
     </div>
 
     <footer class="app-footer">
-      <span>A-Share Tech Leader · Intraday Copilot · ETF Swing Terminal</span>
+      <span>A-Share Tech Leader · Intraday Copilot · ETF Swing · National Team Tracker</span>
       <span>数据与实时指令仅供个人复盘与交易纪律辅助，不构成任何投资建议</span>
     </footer>
   </div>
@@ -328,8 +440,9 @@
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
 
-  <script src="/static/app.js?v=20261207v4"></script>
-  <script src="/static/etf.js?v=20261207v4"></script>
-  <script src="/static/monitor.js?v=20261207v4"></script>
+  <script src="/static/app.js?v=20261207v5"></script>
+  <script src="/static/etf.js?v=20261207v5"></script>
+  <script src="/static/national_team.js?v=20261207v5"></script>
+  <script src="/static/monitor.js?v=20261207v5"></script>
 </body>
 </html>

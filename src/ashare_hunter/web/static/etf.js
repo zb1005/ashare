@@ -1,12 +1,14 @@
 (() => {
   const etfState = {
-    mode: "stock", // "stock" | "etf"
-    activeTab: "all", // "all" | "right" | "left" | "profit" | "history"
+    mode: "stock",
+    activeTab: "all", // "all" | "watchlist" | "right" | "left" | "profit" | "history"
     category: "all",
     searchQuery: "",
     sortBy: "score",
     report: null,
     history: [],
+    watchlistCodes: new Set(),
+    watchlistMap: new Map(), // code -> EtfCandidate
     loading: false,
     bootstrapped: false,
   };
@@ -34,7 +36,14 @@
     etfSearchInput: document.getElementById("etf-search-input"),
     etfSortSelect: document.getElementById("etf-sort-select"),
 
+    etfWatchForm: document.getElementById("etf-watch-form"),
+    etfWatchCode: document.getElementById("etf-watch-code"),
+    etfWatchLabel: document.getElementById("etf-watch-label"),
+    btnEtfAddWatch: document.getElementById("btn-etf-add-watch"),
+    btnEtfRefreshWatch: document.getElementById("btn-etf-refresh-watch"),
+
     cntAll: document.getElementById("etf-cnt-all"),
+    cntWatchlist: document.getElementById("etf-cnt-watchlist"),
     cntRight: document.getElementById("etf-cnt-right"),
     cntLeft: document.getElementById("etf-cnt-left"),
     cntProfit: document.getElementById("etf-cnt-profit"),
@@ -221,16 +230,44 @@
       .join("");
   }
 
-  function getFilteredEtfs() {
-    if (!etfState.report) return [];
-    let list = etfState.report.all_etfs || [];
+  function getWatchlistCandidates() {
+    const merged = new Map();
+    if (etfState.report) {
+      for (const c of etfState.report.watchlist_etfs || []) {
+        if (etfState.watchlistCodes.has(c.code)) merged.set(c.code, c);
+      }
+      for (const c of etfState.report.all_etfs || []) {
+        if (etfState.watchlistCodes.has(c.code) && !merged.has(c.code)) merged.set(c.code, c);
+      }
+    }
+    for (const [code, cand] of etfState.watchlistMap.entries()) {
+      if (etfState.watchlistCodes.has(code)) {
+        merged.set(code, cand);
+      }
+    }
+    return Array.from(merged.values());
+  }
 
-    if (etfState.activeTab === "right") {
-      list = list.filter((c) => c.plan.signal_side === "右侧买点");
-    } else if (etfState.activeTab === "left") {
-      list = list.filter((c) => c.plan.signal_side === "左侧低吸");
-    } else if (etfState.activeTab === "profit") {
-      list = list.filter((c) => c.plan.signal_side === "逢高止盈");
+  function updateWatchlistCountBadge() {
+    if (els.cntWatchlist) {
+      els.cntWatchlist.textContent = String(etfState.watchlistCodes.size);
+    }
+  }
+
+  function getFilteredEtfs() {
+    let list = [];
+    if (etfState.activeTab === "watchlist") {
+      list = getWatchlistCandidates();
+    } else {
+      if (!etfState.report) return [];
+      list = etfState.report.all_etfs || [];
+      if (etfState.activeTab === "right") {
+        list = list.filter((c) => c.plan.signal_side === "右侧买点");
+      } else if (etfState.activeTab === "left") {
+        list = list.filter((c) => c.plan.signal_side === "左侧低吸");
+      } else if (etfState.activeTab === "profit") {
+        list = list.filter((c) => c.plan.signal_side === "逢高止盈");
+      }
     }
 
     if (etfState.category !== "all") {
@@ -263,10 +300,15 @@
 
   function renderEtfTable(rows) {
     if (!rows.length) {
+      const isWl = etfState.activeTab === "watchlist";
       els.etfWorkspaceBody.innerHTML = `
         <div class="empty-state">
-          <p class="empty-title">当前筛选条件下暂无 ETF 标的</p>
-          <p class="empty-desc">可切换至「全部板块」或调整资产类别筛选条件。</p>
+          <p class="empty-title">${isWl ? "自选 ETF 池为空" : "当前筛选条件下暂无 ETF 标的"}</p>
+          <p class="empty-desc">${
+            isWl
+              ? "在上方输入任意 6 位 ETF 代码（如 512480、513100、159915）点击「+ 加入自选并分析」，或在「全部板块」中点击行首 ☆ 星标收藏。"
+              : "可切换至「全部板块」或调整资产类别筛选条件。"
+          }</p>
         </div>
       `;
       return;
@@ -276,8 +318,13 @@
       .map((c) => {
         const m = c.metrics;
         const p = c.plan;
+        const starred = etfState.watchlistCodes.has(c.code);
+        const badgeTxt = c.is_custom_only ? "自选" : `第1/${c.peer_count}只`;
         return `
         <tr data-etf-code="${esc(c.code)}">
+          <td style="width:34px;text-align:center;">
+            <button class="star-btn ${starred ? "active" : ""}" data-star-code="${esc(c.code)}" type="button" title="${starred ? "移出自选" : "加入自选"}">${starred ? "★" : "☆"}</button>
+          </td>
           <td>
             <div style="font-weight:700;">${esc(c.sector_name)}</div>
             <div class="stock-cell-sub">${esc(c.category)}</div>
@@ -289,7 +336,7 @@
             </div>
             <div class="stock-cell-sub num">
               规模 ${Number(c.scale_yi).toFixed(0)}亿
-              <span class="scale-badge">第1/${c.peer_count}只</span>
+              <span class="scale-badge">${badgeTxt}</span>
               · 日额 ${Number(c.amount_yi).toFixed(1)}亿
             </div>
           </td>
@@ -333,8 +380,9 @@
       <table class="stock-table">
         <thead>
           <tr>
+            <th style="width:34px;text-align:center;">自选</th>
             <th>板块 / 类别</th>
-            <th>规模第一 ETF / 实时规模</th>
+            <th>ETF / 实时规模</th>
             <th>波段信号 / 趋势</th>
             <th>现价 / 今日</th>
             <th>60日趋势 / MA20</th>
@@ -350,6 +398,15 @@
     `;
 
     const map = new Map(rows.map((r) => [r.code, r]));
+    els.etfWorkspaceBody.querySelectorAll(".star-btn").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const code = btn.getAttribute("data-star-code");
+        const cand = map.get(code);
+        await toggleWatchlistStar(code, cand);
+      });
+    });
+
     els.etfWorkspaceBody.querySelectorAll("tbody tr").forEach((tr) => {
       tr.addEventListener("click", () => {
         const item = map.get(tr.getAttribute("data-etf-code"));
@@ -415,6 +472,10 @@
       renderEtfHistory();
       return;
     }
+    if (etfState.activeTab === "watchlist") {
+      renderEtfTable(getFilteredEtfs());
+      return;
+    }
     if (!etfState.report) return;
     renderEtfTable(getFilteredEtfs());
   }
@@ -423,13 +484,24 @@
     const m = c.metrics;
     const p = c.plan;
     const sc = c.score;
+    const starred = etfState.watchlistCodes.has(c.code);
 
     els.drawerTitleRow.innerHTML = `
       <span class="drawer-stock-name">${esc(c.sector_name)} · ${esc(c.name)}</span>
       <span class="num flat">${esc(c.code)}</span>
       <span class="pill ${signalPillClass(p.signal_side)}">${esc(p.signal_label)}</span>
+      <button id="btn-drawer-etf-star" class="btn-ghost accent" type="button" style="padding:2px 8px;font-size:12px;">${starred ? "★ 已在自选" : "☆ 加入自选"}</button>
     `;
-    els.drawerSubtitle.textContent = `${c.category} · 规模第1/${c.peer_count}只 (${Number(c.scale_yi).toFixed(1)}亿) · 现价 ${Number(c.price).toFixed(3)} (${fmtSigned(c.pct_chg)})`;
+    els.drawerSubtitle.textContent = `${c.category} · ${c.is_custom_only ? "个人自选标的" : `规模第1/${c.peer_count}只`} (${Number(c.scale_yi).toFixed(1)}亿) · 现价 ${Number(c.price).toFixed(3)} (${fmtSigned(c.pct_chg)})`;
+
+    const drawerStarBtn = document.getElementById("btn-drawer-etf-star");
+    if (drawerStarBtn) {
+      drawerStarBtn.addEventListener("click", async () => {
+        await toggleWatchlistStar(c.code, c);
+        const nowStar = etfState.watchlistCodes.has(c.code);
+        drawerStarBtn.textContent = nowStar ? "★ 已在自选" : "☆ 加入自选";
+      });
+    }
 
     const factorBar = (label, val, cls = "") => `
       <div class="factor-row">
@@ -481,14 +553,14 @@
       </div>
 
       <div class="drawer-section">
-        <h3>同板块规模第 1 验证（本板块共比对 ${c.peer_count} 只 ETF）</h3>
+        <h3>${c.is_custom_only ? "自选标的概况" : `同板块规模第 1 验证（本板块共比对 ${c.peer_count} 只 ETF）`}</h3>
         ${c.tracking_index ? `<p style="margin:0 0 6px;font-size:12px;color:var(--text-secondary);">跟踪标的指数：<strong>${esc(c.tracking_index)}</strong></p>` : ""}
         <div class="peer-compare-list num">
           ${(c.top_peers || [])
             .map(
               (pr, idx) => `
             <div class="peer-chip ${idx === 0 ? "winner" : ""}">
-              ${idx === 0 ? "★ 第1 " : `第${idx + 1} `}
+              ${idx === 0 ? "★ " : `第${idx + 1} `}
               <strong>${esc(pr.name)}</strong> (${esc(pr.code)}) · 规模 ${Number(pr.scale_yi).toFixed(1)}亿 · 日额 ${Number(pr.amount_yi).toFixed(1)}亿
             </div>
           `
@@ -526,6 +598,11 @@
     els.cntLeft.textContent = (report.left_buy_picks || []).length;
     els.cntProfit.textContent = (report.all_etfs || []).filter((c) => c.plan.signal_side === "逢高止盈").length;
 
+    for (const c of report.watchlist_etfs || []) {
+      etfState.watchlistMap.set(c.code, c);
+    }
+    updateWatchlistCountBadge();
+
     els.btnEtfExportMd.disabled = false;
     els.btnEtfExportHtml.disabled = false;
 
@@ -543,6 +620,115 @@
     renderEtfWorkspace();
   }
 
+  async function toggleWatchlistStar(code, existingCandidate = null) {
+    const isStarred = etfState.watchlistCodes.has(code);
+    try {
+      if (isStarred) {
+        const resp = await fetch(`/api/etf/watchlist/${encodeURIComponent(code)}`, { method: "DELETE" });
+        const data = await resp.json();
+        etfState.watchlistCodes = new Set(data.codes || []);
+        etfState.watchlistMap.delete(code);
+        setStatus(`已将 ${code} 移出自选 ETF 池。`);
+      } else {
+        const src = els.etfSource ? els.etfSource.value : "live";
+        const resp = await fetch("/api/etf/watchlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, custom_label: "", source: src }),
+        });
+        if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        const data = await resp.json();
+        etfState.watchlistCodes = new Set(data.codes || []);
+        if (data.candidate) {
+          etfState.watchlistMap.set(code, data.candidate);
+        } else if (existingCandidate) {
+          etfState.watchlistMap.set(code, existingCandidate);
+        }
+        setStatus(`已将 ${data.item?.name || code}(${code}) 加入自选 ETF 池。`);
+      }
+      updateWatchlistCountBadge();
+      renderEtfWorkspace();
+    } catch (err) {
+      setStatus(`更新自选 ETF 失败：${err.message}`, true);
+    }
+  }
+
+  async function addCustomWatchlistEtf(e) {
+    e.preventDefault();
+    const rawCode = (els.etfWatchCode?.value || "").trim();
+    const label = (els.etfWatchLabel?.value || "").trim();
+    if (!rawCode) {
+      setStatus("请输入 6 位 ETF 证券代码（如 512480、159915、513100）。", true);
+      return;
+    }
+    const src = els.etfSource ? els.etfSource.value : "live";
+    if (els.btnEtfAddWatch) els.btnEtfAddWatch.disabled = true;
+    setStatus(`正在拉取 ${rawCode} 实时行情与 120 日 K 线并计算波段买点...`);
+    try {
+      const resp = await fetch("/api/etf/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: rawCode, custom_label: label, source: src }),
+      });
+      if (!resp.ok) {
+        let msg = await resp.text();
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed.detail) msg = parsed.detail;
+        } catch {}
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      etfState.watchlistCodes = new Set(data.codes || []);
+      if (data.candidate) {
+        etfState.watchlistMap.set(data.candidate.code, data.candidate);
+      }
+      updateWatchlistCountBadge();
+      if (els.etfWatchCode) els.etfWatchCode.value = "";
+      if (els.etfWatchLabel) els.etfWatchLabel.value = "";
+      switchEtfTab("watchlist");
+      const c = data.candidate;
+      setStatus(
+        `已加入自选：${c.name}(${c.code}) · 现价 ${Number(c.price).toFixed(3)} · 信号【${c.plan.signal_label}】· 参考买点 ${Number(c.plan.buy_zone_low).toFixed(3)}~${Number(c.plan.buy_zone_high).toFixed(3)}。`
+      );
+    } catch (err) {
+      setStatus(`添加自选 ETF 失败：${err.message}`, true);
+    } finally {
+      if (els.btnEtfAddWatch) els.btnEtfAddWatch.disabled = false;
+    }
+  }
+
+  async function refreshWatchlistOnly() {
+    if (!etfState.watchlistCodes.size) {
+      setStatus("当前自选 ETF 池为空，请先输入代码添加自选或点击表格行首 ☆ 收藏。");
+      return;
+    }
+    const src = els.etfSource ? els.etfSource.value : "live";
+    if (els.btnEtfRefreshWatch) els.btnEtfRefreshWatch.disabled = true;
+    setStatus(`正在刷新 ${etfState.watchlistCodes.size} 只自选 ETF 的实时波段信号...`);
+    try {
+      const resp = await fetch("/api/etf/watchlist/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: src }),
+      });
+      if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      const data = await resp.json();
+      etfState.watchlistCodes = new Set(data.codes || []);
+      etfState.watchlistMap.clear();
+      for (const c of data.candidates || []) {
+        etfState.watchlistMap.set(c.code, c);
+      }
+      updateWatchlistCountBadge();
+      switchEtfTab("watchlist");
+      setStatus(`自选 ETF 刷新完成，共更新 ${(data.candidates || []).length} 只自选标的的实时波段买点。`);
+    } catch (err) {
+      setStatus(`刷新自选 ETF 失败：${err.message}`, true);
+    } finally {
+      if (els.btnEtfRefreshWatch) els.btnEtfRefreshWatch.disabled = false;
+    }
+  }
+
   async function runEtfScan() {
     if (etfState.loading) return;
     etfState.loading = true;
@@ -551,7 +737,7 @@
     const src = els.etfSource.value;
     setStatus(
       src === "live"
-        ? "正在扫描全市场近 500 只活跃 ETF，按 29 大板块筛选每板块规模第 1 标的并拉取 120 日 K 线与分时数据（约 8–15 秒）..."
+        ? "正在扫描全市场近 500 只活跃 ETF，按 29 大板块筛选每板块规模第 1 标的并同步分析你的自选 ETF（约 8–15 秒）..."
         : "正在运行离线模拟 ETF 波段扫描..."
     );
 
@@ -568,7 +754,7 @@
       applyEtfReport(data.report);
       const st = data.report.stats || {};
       setStatus(
-        `ETF 扫描完成（${data.report.trade_date}）：全市场比对 ${st.universe_etfs_scanned || 0} 只 ETF → 锁定 ${data.report.total_sectors} 个板块规模第 1 龙头 → 右侧买点 ${st.right_buy_count || 0} 个 · 左侧低吸 ${st.left_buy_count || 0} 个。`
+        `ETF 扫描完成（${data.report.trade_date}）：全市场比对 ${st.universe_etfs_scanned || 0} 只 ETF → 锁定 ${data.report.total_sectors} 个板块规模第 1 龙头 · 自选 ${st.watchlist_count || 0} 只 → 右侧买点 ${st.right_buy_count || 0} 个 · 左侧低吸 ${st.left_buy_count || 0} 个。`
       );
     } catch (err) {
       setStatus(`ETF 扫描失败：${err.message}`, true);
@@ -581,10 +767,30 @@
 
   async function loadLatestEtfReport() {
     try {
-      const res = await fetch("/api/etf/reports/latest");
-      const data = await res.json();
-      if (data.report) {
-        applyEtfReport(data.report);
+      const [repRes, wlRes] = await Promise.all([fetch("/api/etf/reports/latest"), fetch("/api/etf/watchlist")]);
+      const wlData = await wlRes.json();
+      etfState.watchlistCodes = new Set(wlData.codes || []);
+      updateWatchlistCountBadge();
+
+      const repData = await repRes.json();
+      if (repData.report) {
+        applyEtfReport(repData.report);
+      }
+      // If user has saved watchlist ETFs that aren't in the latest saved report, fetch their swing plans quickly
+      const missingWatch = Array.from(etfState.watchlistCodes).filter((c) => !etfState.watchlistMap.has(c) && !(repData.report?.all_etfs || []).some((x) => x.code === c));
+      if (missingWatch.length) {
+        const refRes = await fetch("/api/etf/watchlist/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source: els.etfSource ? els.etfSource.value : "live" }),
+        });
+        if (refRes.ok) {
+          const refData = await refRes.json();
+          for (const c of refData.candidates || []) {
+            etfState.watchlistMap.set(c.code, c);
+          }
+          renderEtfWorkspace();
+        }
       }
     } catch {
       // Ignore startup error
@@ -593,6 +799,8 @@
 
   // Bind events
   els.btnRunEtfScan.addEventListener("click", runEtfScan);
+  els.etfWatchForm?.addEventListener("submit", addCustomWatchlistEtf);
+  els.btnEtfRefreshWatch?.addEventListener("click", refreshWatchlistOnly);
 
   document.querySelectorAll(".etf-tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchEtfTab(btn.getAttribute("data-etf-tab")));

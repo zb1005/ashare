@@ -24,15 +24,18 @@
     btnModeStock: document.getElementById("btn-mode-stock"),
     btnModeMonitor: document.getElementById("btn-mode-monitor"),
     btnModeEtf: document.getElementById("btn-mode-etf"),
+    btnModeTeam: document.getElementById("btn-mode-team"),
     navMonBadge: document.getElementById("nav-mon-badge"),
 
     stockControls: document.getElementById("stock-controls"),
     monitorControls: document.getElementById("monitor-controls"),
     etfControls: document.getElementById("etf-controls"),
+    teamControls: document.getElementById("team-controls"),
 
     stockView: document.getElementById("stock-view"),
     monitorView: document.getElementById("monitor-view"),
     etfView: document.getElementById("etf-view"),
+    teamView: document.getElementById("team-view"),
     statusBar: document.getElementById("status-bar"),
 
     btnSendToMonitor: document.getElementById("btn-send-to-monitor"),
@@ -145,25 +148,30 @@
     }
   }
 
-  // Unified 3-mode router
+  // Unified 4-mode router
   function switchMode(mode) {
-    if (!["stock", "monitor", "etf"].includes(mode)) return;
+    if (!["stock", "monitor", "etf", "team"].includes(mode)) return;
     monState.mode = mode;
 
     els.btnModeStock?.classList.toggle("active", mode === "stock");
     els.btnModeMonitor?.classList.toggle("active", mode === "monitor");
     els.btnModeEtf?.classList.toggle("active", mode === "etf");
+    els.btnModeTeam?.classList.toggle("active", mode === "team");
 
     els.stockControls?.classList.toggle("hidden", mode !== "stock");
     els.monitorControls?.classList.toggle("hidden", mode !== "monitor");
     els.etfControls?.classList.toggle("hidden", mode !== "etf");
+    els.teamControls?.classList.toggle("hidden", mode !== "team");
 
     els.stockView?.classList.toggle("hidden", mode !== "stock");
     els.monitorView?.classList.toggle("hidden", mode !== "monitor");
     els.etfView?.classList.toggle("hidden", mode !== "etf");
+    els.teamView?.classList.toggle("hidden", mode !== "team");
 
     if (mode === "etf" && typeof window.__etfOnEnter === "function") {
       window.__etfOnEnter();
+    } else if (mode === "team" && typeof window.__teamOnEnter === "function") {
+      window.__teamOnEnter();
     } else if (mode === "monitor") {
       onEnterMonitorMode();
     }
@@ -697,6 +705,7 @@
   els.btnModeStock?.addEventListener("click", () => switchMode("stock"));
   els.btnModeMonitor?.addEventListener("click", () => switchMode("monitor"));
   els.btnModeEtf?.addEventListener("click", () => switchMode("etf"));
+  els.btnModeTeam?.addEventListener("click", () => switchMode("team"));
 
   // Bind Monitor actions
   els.btnSendToMonitor?.addEventListener("click", () => importLatestToMonitor(true));

@@ -1,0 +1,110 @@
+# ==============================================================================
+# A股「国家队」（中央汇金投资 / 中央汇金资产 / 证金系）核心控盘宽基 ETF 跟踪配置
+# 监测三维：交易所官方每日份额变动(T-1/5日/10日) + 盘中实时巨量/尾盘托盘指纹(T日) + 季报机构控盘度
+# ==============================================================================
+
+settings:
+  history_days: 10              # 拉取上交所官方每日 ETF 份额的近 N 个交易日
+  holder_meta_ttl_days: 7       # 东财持有人结构(cyrjg)与季度规模(gmbd)本地缓存天数
+  kline_days: 60                # 拉取 60 日日K用于计算 20日均额与均线位置
+  vol_spike_ratio: 1.60         # 成交额达到 20日均额的 1.6x 视为盘中异常放量
+  tail_vol_ratio_pct: 26.0      # 尾盘 30 分钟(14:30-15:00)成交占比 >= 26% 视为尾盘异动
+
+etfs:
+  # -------------------- 一、大盘蓝筹权重阵营（护指数 / 压舱石） --------------------
+  - code: "510300"
+    name: "华泰柏瑞沪深300ETF"
+    exchange: "sh"
+    index_group: "沪深300"
+    camp: "large_cap"
+    control_tier: "第一大核心重仓"
+    role_desc: "中央汇金第一大单只 ETF 重仓池，大盘急跌时最先放量托底的超级旗舰"
+
+  - code: "510310"
+    name: "易方达沪深300ETF"
+    exchange: "sh"
+    index_group: "沪深300"
+    camp: "large_cap"
+    control_tier: "核心重仓"
+    role_desc: "中央汇金第二大沪深300核心池，与 510300 同步放量即为强信号"
+
+  - code: "510330"
+    name: "华夏沪深300ETF"
+    exchange: "sh"
+    index_group: "沪深300"
+    camp: "large_cap"
+    control_tier: "核心重仓"
+    role_desc: "中央汇金高度控盘沪深300池，机构占比长期极高，杂音少"
+
+  - code: "159919"
+    name: "嘉实沪深300ETF"
+    exchange: "sz"
+    index_group: "沪深300"
+    camp: "large_cap"
+    control_tier: "核心重仓"
+    role_desc: "深市最大汇金系沪深300核心池，机构占比常年 85%–97%，纯粹度极高"
+
+  - code: "510050"
+    name: "华夏上证50ETF"
+    exchange: "sh"
+    index_group: "上证50"
+    camp: "large_cap"
+    control_tier: "权重压舱石"
+    role_desc: "上证大盘金融/消费蓝筹核心工具，用于精准稳住上证指数关键点位"
+
+  - code: "510180"
+    name: "华安上证180ETF"
+    exchange: "sh"
+    index_group: "上证180"
+    camp: "large_cap"
+    control_tier: "老牌高度控盘"
+    role_desc: "中央汇金传统老牌极高控盘宽基池，日常散户交易极少，异动指向性极强"
+
+  # -------------------- 二、中小盘与成长托底阵营（流动性救援 / 风险偏好） --------------------
+  - code: "510500"
+    name: "南方中证500ETF"
+    exchange: "sh"
+    index_group: "中证500"
+    camp: "small_growth"
+    control_tier: "中盘护盘主力"
+    role_desc: "中央汇金中盘核心重仓池，放量净申购通常意味着护盘从大盘扩散至中盘"
+
+  - code: "512100"
+    name: "南方中证1000ETF"
+    exchange: "sh"
+    index_group: "中证1000"
+    camp: "small_growth"
+    control_tier: "小盘流动性救援"
+    role_desc: "小盘股流动性承压时国家队最常用的托底抓手，直接决定小盘题材止跌节奏"
+
+  - code: "159845"
+    name: "华夏中证1000ETF"
+    exchange: "sz"
+    index_group: "中证1000"
+    camp: "small_growth"
+    control_tier: "小盘协同池"
+    role_desc: "深市汇金系中证1000协同池，与 512100 共振放大时确认小盘流动性拐点"
+
+  - code: "560010"
+    name: "广发中证1000ETF"
+    exchange: "sh"
+    index_group: "中证1000"
+    camp: "small_growth"
+    control_tier: "小盘协同池"
+    role_desc: "上交所中证1000国家队配置标的，辅助交叉验证小盘增减持力度"
+
+  - code: "159915"
+    name: "易方达创业板ETF"
+    exchange: "sz"
+    index_group: "创业板"
+    camp: "small_growth"
+    control_tier: "成长风向标"
+    role_desc: "创业板权重核心池，反映国家队与大机构对科技成长赛道的托底意愿"
+
+  - code: "588000"
+    name: "华夏科创50ETF"
+    exchange: "sh"
+    index_group: "科创50"
+    camp: "small_growth"
+    control_tier: "科技宽基锚"
+    role_desc: "硬科技核心宽基池，观察大资金对国产替代与半导体科技主线的配置动向"

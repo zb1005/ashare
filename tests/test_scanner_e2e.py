@@ -101,7 +101,7 @@ def test_cli_help_formatting_all_subcommands() -> None:
 
     parser = build_parser()
     assert "ashare-hunter" in parser.format_help()
-    for sub in ("scan", "serve", "schedule", "history", "etf", "watch"):
+    for sub in ("scan", "serve", "schedule", "history", "etf", "watch", "team"):
         # Trigger full argparse help expansion for every subcommand (catches unescaped '%' on Python 3.14+)
         sub_action = next(a for a in parser._actions if getattr(a, "choices", None) and sub in a.choices)
         help_text = sub_action.choices[sub].format_help()

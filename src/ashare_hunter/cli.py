@@ -177,6 +177,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_etf.add_argument("--etf-config", default=None, help="自定义 ETF 板块配置文件路径（默认 config/etf_sectors.yaml）")
     p_etf.add_argument("--category", default=None, help="限定大类，逗号分隔（宽基指数,科技主线,制造医药,金融消费红利,黄金跨境）")
     p_etf.add_argument("--mock", action="store_true", help="使用离线模拟 ETF 行情测试完整流程")
+    p_etf.add_argument("--add-watch", default=None, help="添加自选 ETF 代码（如 512480，多只用逗号分隔）")
+    p_etf.add_argument("--remove-watch", default=None, help="移除自选 ETF 代码（如 512480）")
     p_etf.add_argument("--output-dir", default=None, help="自定义 Markdown/HTML 报告输出目录")
     p_etf.add_argument("--no-export", action="store_true", help="不导出 Markdown/HTML 文件")
     p_etf.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
@@ -190,7 +192,63 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--notify", action="store_true", help="触发买点或破位警报时自动推送至已配置 Webhook")
     p_watch.set_defaults(func=cmd_watch)
 
+    p_team = sub.add_parser("team", help="跟踪 A 股国家队核心控盘宽基 ETF 份额变动与盘中护盘指纹")
+    p_team.add_argument("--team-config", default=None, help="自定义国家队 ETF 配置文件路径（默认 config/national_team.yaml）")
+    p_team.add_argument("--mock", action="store_true", help="使用离线模拟数据（无网络环境测试）")
+    p_team.add_argument("--output-dir", default=None, help="自定义 Markdown/HTML 报告输出目录")
+    p_team.add_argument("--no-export", action="store_true", help="不导出 Markdown/HTML 文件")
+    p_team.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
+    p_team.set_defaults(func=cmd_team)
+
     return parser
+
+
+def cmd_team(args: argparse.Namespace) -> int:
+    from ashare_hunter.national_team.analyzer import NationalTeamAnalyzer
+    from ashare_hunter.national_team.models import load_national_team_config
+    from ashare_hunter.national_team.provider import LiveNationalTeamProvider, MockNationalTeamProvider
+    from ashare_hunter.national_team.reporting import save_national_team_html, save_national_team_markdown
+
+    cfg = load_config(args.config)
+    nt_cfg = load_national_team_config(args.team_config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+    provider = (
+        MockNationalTeamProvider()
+        if args.mock
+        else LiveNationalTeamProvider(db=db, max_workers=min(cfg.app.max_workers, 10), timeout=cfg.app.request_timeout_sec)
+    )
+    analyzer = NationalTeamAnalyzer(nt_cfg, provider, db=db)
+    report = analyzer.run_scan(save_to_db=not args.no_save)
+
+    print("=" * 102)
+    print(
+        f"A股国家队宽基ETF动向追踪 | {report.trade_date} (官方份额基准: {report.latest_share_date}) | "
+        f"综合姿态: {report.stance_label} ({report.stance_score:+.0f}) | 风格: {report.style_bias}"
+    )
+    print("=" * 102)
+    for note in report.summary_notes:
+        print(f"  * {note}")
+    print(f"  * 择时建议: {report.timing_advice}")
+    print("-" * 102)
+    print(f"{'代码':<8} {'名称':<16} {'指数':<8} {'机构占比':>7} {'规模':>7} {'1日净流':>8} {'5日净流':>8} {'较季末份额':>9} {'量比':>6} {'尾盘30m':>7} {'盘中指纹':<10} {'趋势'}")
+    print("-" * 102)
+    for e in report.etfs:
+        inst_s = f"{e.inst_hold_pct:>5.1f}%" if e.inst_hold_pct > 0 else "     -"
+        tail_s = f"{e.tail_30m_vol_pct:>5.1f}%" if e.tail_30m_vol_pct > 0 else "     -"
+        print(
+            f"{e.code:<8} {e.name[:12]:<14} {e.index_group:<7} {inst_s:>7} {e.scale_yi:>6.0f}亿 "
+            f"{e.est_flow_1d_yi:>+7.1f}亿 {e.est_flow_5d_yi:>+7.1f}亿 {e.since_quarter_delta_shares_yi:>+7.1f}亿份 "
+            f"{e.vol_ratio_20d:>5.2f}x {tail_s:>7} {e.intraday_signal:<10} {e.position_trend}"
+        )
+    print("=" * 102)
+
+    if not args.no_export:
+        reports_dir = Path(args.output_dir) if args.output_dir else cfg.resolve_path(cfg.app.reports_dir)
+        md_path = save_national_team_markdown(report, reports_dir)
+        html_path = save_national_team_html(report, reports_dir)
+        print(f"国家队动向 Markdown 报告已导出: {md_path}")
+        print(f"国家队动向 HTML 独立报告已导出: {html_path}")
+    return 0
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
@@ -243,7 +301,10 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def cmd_etf(args: argparse.Namespace) -> int:
-    from ashare_hunter.etf.models import load_etf_config
+    from datetime import datetime, timedelta, timezone
+    import re
+
+    from ashare_hunter.etf.models import EtfWatchlistItem, load_etf_config
     from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
     from ashare_hunter.etf.reporting import save_etf_html_report, save_etf_markdown_report
     from ashare_hunter.etf.swing_engine import EtfSwingScanner
@@ -251,6 +312,21 @@ def cmd_etf(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     etf_cfg = load_etf_config(args.etf_config)
     db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+
+    if getattr(args, "add_watch", None):
+        now_s = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+        for raw in str(args.add_watch).split(","):
+            code = re.sub(r"[^0-9]", "", raw)[-6:]
+            if len(code) == 6:
+                db.upsert_etf_watchlist(EtfWatchlistItem(code=code, added_at=now_s))
+                print(f"已添加自选 ETF: {code}")
+    if getattr(args, "remove_watch", None):
+        for raw in str(args.remove_watch).split(","):
+            code = re.sub(r"[^0-9]", "", raw)[-6:]
+            if len(code) == 6:
+                db.remove_etf_watchlist(code)
+                print(f"已移出自选 ETF: {code}")
+
     provider = (
         MockEtfDataProvider()
         if args.mock
@@ -261,7 +337,7 @@ def cmd_etf(args: argparse.Namespace) -> int:
     report = scanner.run_scan(categories=categories, save_to_db=not args.no_save)
 
     print("=" * 98)
-    print(f"全市场规模第一 ETF 波段扫描 | {report.trade_date} | 覆盖 {report.total_sectors} 个主流板块 | 数据源: {report.data_source}")
+    print(f"全市场规模第一 ETF 波段扫描 | {report.trade_date} | 覆盖 {report.total_sectors} 个主流板块 | 自选 {len(report.watchlist_etfs)} 只 | 数据源: {report.data_source}")
     print("=" * 98)
     for note in report.summary_notes:
         print(f"  * {note}")
@@ -271,8 +347,9 @@ def cmd_etf(args: argparse.Namespace) -> int:
     for c in report.all_etfs:
         m, p = c.metrics, c.plan
         bz = f"{p.buy_zone_low:.3f}~{p.buy_zone_high:.3f}"
+        star = "★" if c.is_watchlist else " "
         print(
-            f"{c.sector_name:<10} {c.name[:12]:<14} {c.code:<8} {c.scale_yi:>6.0f}亿 {c.price:>7.3f} "
+            f"{star}{c.sector_name:<9} {c.name[:12]:<14} {c.code:<8} {c.scale_yi:>6.0f}亿 {c.price:>7.3f} "
             f"{c.pct_chg:>+6.2f}% {m.ret_20d_pct:>+6.1f}% {m.pos_60d_pct:>5.0f}% {m.rsi14:>5.0f} "
             f"{p.signal_label:<10} {bz:<15} {c.score.swing_score:>5.1f}"
         )

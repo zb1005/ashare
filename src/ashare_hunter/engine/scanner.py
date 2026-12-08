@@ -11,6 +11,7 @@ from ashare_hunter.engine.leader_scorer import score_candidate
 from ashare_hunter.engine.market_mood import evaluate_market_sentiment
 from ashare_hunter.engine.technicals import compute_technical_metrics, compute_volume_profile
 from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
+from ashare_hunter.engine.tradeability import assess_tradeability
 from ashare_hunter.models import (
     BoardType,
     LadderTier,
@@ -191,7 +192,20 @@ class TechLeaderScanner:
         sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
         scale = sess_cfg.amount_scale_factor
 
-        # 8. Score each tech candidate & generate buyability plan
+        # Optional synergy: read latest National Team stance from SQLite if available
+        nt_stance = ""
+        if self.db is not None:
+            try:
+                latest_nt = self.db.get_latest_national_team_report()
+                if latest_nt is not None:
+                    nt_stance = latest_nt.stance_label
+                    sentiment.national_team_hint = (
+                        f"{latest_nt.stance_label}（5日净流 {latest_nt.total_flow_5d_yi:+.1f}亿 · {latest_nt.style_bias}）"
+                    )
+            except Exception:
+                pass
+
+        # 8. Score each tech candidate & generate buyability + 7-dim win-rate assessment
         all_candidates: list[StockCandidate] = []
         for code in selected_for_tech:
             q = snapshot.quotes[code]
@@ -243,7 +257,26 @@ class TechLeaderScanner:
             )
             vol_profile.volume_guide = build_volume_guide(session, plan.buy_strategy, vol_profile)
 
+            tradeability = assess_tradeability(
+                quote=q,
+                daily_bars=daily_map.get(code, []),
+                sentiment=sentiment,
+                theme_heat=theme_heat_map.get(tm.primary_theme_id),
+                tech=tech,
+                volume_profile=vol_profile,
+                buy_strategy=plan.buy_strategy,
+                buyable=plan.buyable,
+                zt_item=zt_item,
+                zb_item=zb_item,
+                national_team_stance=nt_stance,
+            )
+
             combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
+            if tradeability.regulation_risk == "红线警戒":
+                combined_risks.insert(0, f"交易所监管红线警戒：10日偏离 {tradeability.dev_10d_pct:+.1f}%（距+100%红线余 {tradeability.headroom_to_100_pct:.1f}%）")
+            elif tradeability.regulation_risk == "异动临近":
+                combined_risks.append(f"临近异动敏感区：10日偏离 {tradeability.dev_10d_pct:+.1f}%，谨防控异动压盘")
+
             lbc = zt_item.limit_up_days if zt_item else 0
             zt_stat_label = ""
             stat_src = zt_item or zb_item or qs_item
@@ -289,25 +322,33 @@ class TechLeaderScanner:
                 score=score,
                 tech=tech,
                 volume_profile=vol_profile,
+                tradeability=tradeability,
             )
             all_candidates.append(candidate)
 
-        # 9. Partition into Actionable Buyable Picks, Popularity Leaders, Rally Leaders, and Benchmarks
+        # 9. Partition & rank buyable picks using Win-Rate-weighted feasibility priority
         limits = self.config.scoring.output_limits
 
+        verdict_tier = {"优选可做": 2, "谨慎试错": 1, "建议放弃": 0}
         buyable_all = [c for c in all_candidates if c.buyable]
-        buyable_all.sort(key=lambda c: c.score.composite_score, reverse=True)
+        buyable_all.sort(
+            key=lambda c: (
+                verdict_tier.get(c.tradeability.verdict, 0),
+                c.score.composite_score * 0.60 + c.tradeability.win_rate_score * 0.40,
+            ),
+            reverse=True,
+        )
         buyable_picks = buyable_all[: limits.top_buyable_total]
 
         popularity_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.popularity_score, c.score.composite_score),
+            key=lambda c: (c.score.popularity_score * 0.70 + c.tradeability.win_rate_score * 0.30, c.score.composite_score),
             reverse=True,
         )[: limits.top_popularity]
 
         rally_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.rally_score, c.score.composite_score),
+            key=lambda c: (c.score.rally_score * 0.70 + c.tradeability.win_rate_score * 0.30, c.score.composite_score),
             reverse=True,
         )[: limits.top_rally]
 
@@ -330,6 +371,9 @@ class TechLeaderScanner:
 
         now_cn = datetime.now(CHINA_TZ)
         report_id = f"{snapshot.trade_date.replace('-', '')}_{session.value}_{now_cn.strftime('%H%M%S')}"
+        high_wr_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "优选可做")
+        caution_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "谨慎试错")
+        avoid_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "建议放弃")
         report = ScanReport(
             report_id=report_id,
             generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
@@ -352,6 +396,9 @@ class TechLeaderScanner:
                 "tech_matched_total": len(tech_pool_codes),
                 "deep_analyzed_total": len(selected_for_tech),
                 "buyable_total": len(buyable_all),
+                "high_winrate_count": high_wr_cnt,
+                "caution_count": caution_cnt,
+                "avoid_count": avoid_cnt,
                 "benchmark_total": len(benchmarks),
             },
         )
@@ -371,7 +418,13 @@ class TechLeaderScanner:
         benchmarks: list[StockCandidate],
     ) -> list[str]:
         notes: list[str] = []
-        notes.append(f"情绪定调：{sentiment.stage}（{sentiment.score}分）— {sentiment.position_advice}")
+        notes.append(
+            f"情绪与监管定调：{sentiment.stage}（{sentiment.score}分）· 监管【{sentiment.regulation_env}】· "
+            f"高度【{sentiment.height_regime}】· 晋级率 {sentiment.promotion_rate_pct:.0f}% · 流动性【{sentiment.liquidity_regime}】 — {sentiment.position_advice}"
+        )
+        if sentiment.national_team_hint:
+            notes.append(f"国家队宽基联动：{sentiment.national_team_hint}")
+
         mainlines = [t for t in themes if t.is_mainline]
         if mainlines:
             ml_txt = " / ".join(f"{t.theme_name}(热度{t.heat_score}, 涨停{t.zt_count}家)" for t in mainlines)
@@ -384,11 +437,19 @@ class TechLeaderScanner:
             notes.append(f"板块情绪风向标（买不到但看情绪）：{bm_txt}")
 
         if buyable_picks:
+            good_picks = [p for p in buyable_picks if p.tradeability.verdict == "优选可做"]
+            caution_picks = [p for p in buyable_picks if p.tradeability.verdict == "谨慎试错"]
+            avoid_picks = [p for p in buyable_picks if p.tradeability.verdict == "建议放弃"]
+            focus_pool = good_picks or caution_picks or buyable_picks
             top3 = "、".join(
-                f"{p.name}[{p.leader_role}/{p.buy_strategy}]" for p in buyable_picks[:3]
+                f"{p.name}[{p.tradeability.verdict}/胜率{p.tradeability.win_rate_score:.0f}/{p.buy_strategy}]"
+                for p in focus_pool[:3]
             )
             horizon = "下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中"
-            notes.append(f"{horizon}重点关注前排可买标的：{top3}")
+            notes.append(
+                f"7维胜率筛选（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
+                f" — {horizon}高胜率聚焦：{top3}"
+            )
         else:
             notes.append("当前严格风控与科技主线过滤下无理想买点，建议空仓或轻仓等待情绪回暖。")
         return notes

@@ -4,8 +4,9 @@
     activeTab: "buyable",
     selectedThemeId: null,
     searchQuery: "",
+    verdictFilter: "all",
     strategyFilter: "all",
-    sortBy: "composite",
+    sortBy: "winrate",
     report: null,
     history: [],
     loading: false,
@@ -31,6 +32,7 @@
     workspaceBody: document.getElementById("workspace-body"),
     tableFilters: document.getElementById("table-filters"),
     searchInput: document.getElementById("search-input"),
+    verdictFilter: document.getElementById("verdict-filter"),
     strategyFilter: document.getElementById("strategy-filter"),
     sortSelect: document.getElementById("sort-select"),
     drawerBackdrop: document.getElementById("drawer-backdrop"),
@@ -139,6 +141,21 @@
         : s.stage.includes("冰点") || s.stage.includes("退潮")
         ? "cold"
         : "";
+    const regCls =
+      s.regulation_env === "宽松活跃"
+        ? "good"
+        : s.regulation_env === "高压压制"
+        ? "danger"
+        : s.regulation_env === "严控异动"
+        ? "warn"
+        : "";
+    const htCls = String(s.height_regime || "").includes("空间打开")
+      ? "good"
+      : String(s.height_regime || "").includes("强压制")
+      ? "danger"
+      : "";
+    const liqCls = s.liquidity_regime === "充裕增量" ? "good" : s.liquidity_regime === "缩量轮动" ? "warn" : "";
+
     els.sentimentBody.innerHTML = `
       <div class="mood-headline">
         <div class="mood-score-block">
@@ -150,9 +167,15 @@
       <div class="mood-meter"><div class="mood-meter-fill" style="width:${Math.min(100, Math.max(0, s.score))}%"></div></div>
       <div class="mood-kpis">
         <div class="kpi-cell"><label>涨停 / 跌停</label><strong class="num"><span class="up">${s.zt_count}</span> / <span class="down">${s.dt_count}</span></strong></div>
-        <div class="kpi-cell"><label>炸板数 / 率</label><strong class="num">${s.zb_count} (${Number(s.broken_rate_pct).toFixed(1)}%)</strong></div>
+        <div class="kpi-cell"><label>炸板 / 晋级率</label><strong class="num">${Number(s.broken_rate_pct).toFixed(0)}% / ${Number(s.promotion_rate_pct || 0).toFixed(0)}%</strong></div>
         <div class="kpi-cell"><label>昨板今溢价</label><strong class="num ${pctClass(s.yzt_avg_premium_pct)}">${fmtSigned(s.yzt_avg_premium_pct)}</strong></div>
-        <div class="kpi-cell"><label>昨板胜率</label><strong class="num">${Number(s.yzt_win_rate_pct).toFixed(0)}%</strong></div>
+        <div class="kpi-cell"><label>两市成交额</label><strong class="num">${Number(s.market_amount_yi || 0) > 0 ? Number(s.market_amount_yi).toFixed(0) + "亿" : Number(s.yzt_win_rate_pct).toFixed(0) + "%胜"}</strong></div>
+      </div>
+      <div class="env-badges-strip">
+        <span class="env-badge ${regCls}">监管环境：<b>${esc(s.regulation_env || "中性可控")}</b></span>
+        <span class="env-badge ${htCls}">高度生态：<b>${esc(s.height_regime || `${s.max_lbc}板`)}</b></span>
+        <span class="env-badge ${liqCls}">量能水位：<b>${esc(s.liquidity_regime || "常规均衡")}</b></span>
+        ${s.national_team_hint ? `<span class="env-badge good">国家队：<b>${esc(s.national_team_hint)}</b></span>` : ""}
       </div>
       <p class="position-advice"><strong>仓位建议：</strong>${esc(s.position_advice)}</p>
     `;
@@ -239,6 +262,12 @@
       );
     }
 
+    if (state.verdictFilter === "good") {
+      list = list.filter((c) => c.tradeability?.verdict === "优选可做");
+    } else if (state.verdictFilter === "playable") {
+      list = list.filter((c) => ["优选可做", "谨慎试错"].includes(c.tradeability?.verdict));
+    }
+
     if (state.strategyFilter !== "all") {
       list = list.filter((c) => c.buy_strategy === state.strategyFilter);
     }
@@ -251,8 +280,18 @@
       });
     }
 
+    const verdictRank = { 优选可做: 2, 谨慎试错: 1, 仅作情绪锚: 1, 建议放弃: 0 };
     const sorted = [...list];
-    if (state.sortBy === "popularity") {
+    if (state.sortBy === "winrate") {
+      sorted.sort((a, b) => {
+        const va = verdictRank[a.tradeability?.verdict] ?? 0;
+        const vb = verdictRank[b.tradeability?.verdict] ?? 0;
+        if (vb !== va) return vb - va;
+        const sa = (a.score.composite_score || 0) * 0.6 + (a.tradeability?.win_rate_score ?? 60) * 0.4;
+        const sb = (b.score.composite_score || 0) * 0.6 + (b.tradeability?.win_rate_score ?? 60) * 0.4;
+        return sb - sa;
+      });
+    } else if (state.sortBy === "popularity") {
       sorted.sort((a, b) => b.score.popularity_score - a.score.popularity_score);
     } else if (state.sortBy === "rally") {
       sorted.sort((a, b) => b.score.rally_score - a.score.rally_score);
@@ -266,12 +305,25 @@
     return sorted;
   }
 
+  function verdictPillClass(v) {
+    if (v === "优选可做") return "good";
+    if (v === "谨慎试错") return "caution";
+    if (v === "建议放弃") return "avoid";
+    return "anchor";
+  }
+
+  function regTagClass(r) {
+    if (r === "红线警戒") return "danger";
+    if (r === "异动临近") return "near";
+    return "safe";
+  }
+
   function renderStockTable(rows) {
     if (!rows.length) {
       els.workspaceBody.innerHTML = `
         <div class="empty-state">
           <p class="empty-title">当前筛选条件下暂无标的</p>
-          <p class="empty-desc">可以清除主线/策略筛选，或切换「午盘 11:30 / 收盘 15:00」重新扫描。</p>
+          <p class="empty-desc">可以清除主线/胜率/策略筛选，或切换「午盘 11:30 / 收盘 15:00」重新扫描。</p>
         </div>
       `;
       return;
@@ -282,6 +334,10 @@
       .map((c, idx) => {
         const popStr = c.popularity_rank ? `#${c.popularity_rank}` : "--";
         const boardTag = c.limit_up_days > 0 ? `${c.limit_up_days}连板` : c.is_broken_limit ? "炸板" : c.board_label;
+        const tr = c.tradeability || {};
+        const verdictTxt = tr.verdict || "谨慎试错";
+        const wrScore = tr.win_rate_score ?? 65;
+        const regTxt = tr.regulation_risk || "监管安全";
         return `
         <tr data-code="${esc(c.code)}">
           <td class="num flat">${idx + 1}</td>
@@ -296,8 +352,17 @@
             <div>${esc(c.primary_theme_name)}</div>
             <div class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</div>
           </td>
-          <td><span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span></td>
-          <td><span class="pill pill-strat">${esc(c.buy_strategy)}</span></td>
+          <td>
+            <div>
+              <span class="verdict-pill ${verdictPillClass(verdictTxt)}">${esc(verdictTxt)}</span>
+              <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
+            </div>
+            <div class="stock-cell-sub num">胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%</div>
+          </td>
+          <td>
+            <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
+            <div style="margin-top:3px;"><span class="pill pill-strat">${esc(c.buy_strategy)}</span></div>
+          </td>
           <td class="num">
             <div class="${pctClass(c.pct_chg)}" style="font-weight:700;">${Number(c.price).toFixed(2)}</div>
             <div class="${pctClass(c.pct_chg)}" style="font-size:12px;">${fmtSigned(c.pct_chg)}</div>
@@ -335,8 +400,8 @@
             <th>#</th>
             <th>标的 / 核心概念</th>
             <th>主线归属</th>
-            <th>龙头角色</th>
-            <th>买点策略</th>
+            <th>能否做 / 监管红线</th>
+            <th>龙头角色 / 买点策略</th>
             <th>现价 / 涨幅</th>
             <th>分时均线</th>
             <th>成交额 / 量能评级</th>
@@ -515,7 +580,45 @@
     `
       : "";
 
+    const tr = c.tradeability || null;
+    const tradeabilitySectionHtml =
+      tr && tr.checks && tr.checks.length
+        ? `
+      <div class="drawer-section">
+        <h3>
+          能否做？7维胜率与监管红线体检
+          <span class="verdict-pill ${verdictPillClass(tr.verdict)}" style="margin-left:6px;">${esc(tr.verdict)} · 胜率分 ${Number(tr.win_rate_score).toFixed(0)}</span>
+          <span class="reg-tag ${regTagClass(tr.regulation_risk)}">${esc(tr.regulation_risk)}</span>
+        </h3>
+        <p style="margin:0 0 8px;font-size:12px;color:var(--text);">${esc(tr.summary)}</p>
+        <div class="levels-grid num" style="margin-bottom:8px;">
+          <div class="level-box"><label>10日偏离 (红线+100%)</label><strong class="${Number(tr.dev_10d_pct) >= 85 ? "down" : ""}">${Number(tr.dev_10d_pct) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct).toFixed(1)}% (余${Number(tr.headroom_to_100_pct).toFixed(0)}%)</strong></div>
+          <div class="level-box"><label>30日偏离 (红线+200%)</label><strong>${Number(tr.dev_30d_pct) >= 0 ? "+" : ""}${Number(tr.dev_30d_pct).toFixed(1)}%</strong></div>
+          <div class="level-box"><label>单票仓位上限</label><strong style="color:var(--amber);font-size:12px;">${esc(tr.position_cap)}</strong></div>
+        </div>
+        <div class="checks-grid">
+          ${tr.checks
+            .map(
+              (chk) => `
+            <div class="check-item">
+              <div class="check-head">
+                <span class="lamp ${esc(chk.status)}"></span>
+                <span>${esc(chk.label)}</span>
+                <span class="num" style="margin-left:auto;color:${chk.impact >= 0 ? "var(--up)" : "var(--down)"};">${chk.impact >= 0 ? "+" : ""}${Number(chk.impact).toFixed(0)}</span>
+              </div>
+              <div class="check-detail">${esc(chk.detail)}</div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+        : "";
+
     els.drawerContent.innerHTML = `
+      ${tradeabilitySectionHtml}
+
       <div class="drawer-section">
         <h3>分时价格 vs 均价线 (VWAP)</h3>
         <div class="chart-box">
@@ -721,6 +824,10 @@
 
   els.searchInput.addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
+    renderWorkspace();
+  });
+  els.verdictFilter?.addEventListener("change", (e) => {
+    state.verdictFilter = e.target.value;
     renderWorkspace();
   });
   els.strategyFilter.addEventListener("change", (e) => {

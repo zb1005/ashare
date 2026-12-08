@@ -54,6 +54,10 @@ class EtfDataProvider(ABC):
         """Fetch live quotes & real-time scale (亿元) for active market ETFs + configured seed codes."""
 
     @abstractmethod
+    def fetch_quotes_for_codes(self, codes: list[str]) -> tuple[dict[str, EtfQuote], str]:
+        """Fetch live quotes for a specific list of ETF codes (e.g. custom watchlist)."""
+
+    @abstractmethod
     def fetch_etf_meta(self, codes: list[str], ttl_days: int = 14) -> dict[str, EtfMeta]:
         """Fetch tracking index & quarterly AUM metadata (cached in SQLite)."""
 
@@ -207,6 +211,9 @@ class LiveEtfDataProvider(EtfDataProvider):
         if not detected_date:
             detected_date = datetime.now(CHINA_TZ).strftime("%Y-%m-%d")
         return quotes, detected_date
+
+    def fetch_quotes_for_codes(self, codes: list[str]) -> tuple[dict[str, EtfQuote], str]:
+        return self._fetch_tencent_etf_quotes(codes)
 
     def fetch_universe_quotes(self, config: EtfSectorConfig) -> tuple[dict[str, EtfQuote], str, list[str]]:
         warnings: list[str] = []
@@ -496,6 +503,39 @@ class MockEtfDataProvider(EtfDataProvider):
                 timestamp="20261207150000",
             )
         return quotes, "2026-12-07", []
+
+    def fetch_quotes_for_codes(self, codes: list[str]) -> tuple[dict[str, EtfQuote], str]:
+        all_q, dt, _ = self.fetch_universe_quotes(EtfSectorConfig())
+        out: dict[str, EtfQuote] = {}
+        for raw in codes:
+            c = _normalize_code(raw)
+            if len(c) != 6:
+                continue
+            if c in all_q:
+                out[c] = all_q[c]
+            else:
+                if c not in self._daily_cache:
+                    self._daily_cache[c] = _gen_daily_pattern("right_pullback", 1.250)
+                bars = self._daily_cache[c]
+                last, prev = bars[-1], bars[-2]
+                pct = round(((last.close - prev.close) / prev.close) * 100.0, 2)
+                out[c] = EtfQuote(
+                    code=c,
+                    name=f"自选ETF({c})",
+                    price=last.close,
+                    prev_close=prev.close,
+                    open_price=last.open,
+                    high=last.high,
+                    low=last.low,
+                    pct_chg=pct,
+                    volume_hands=last.volume_hands,
+                    amount_yi=8.5,
+                    turnover_pct=4.2,
+                    volume_ratio=1.18,
+                    scale_yi=95.0,
+                    timestamp="20261207150000",
+                )
+        return out, dt
 
     def fetch_etf_meta(self, codes: list[str], ttl_days: int = 14) -> dict[str, EtfMeta]:
         meta_map = {

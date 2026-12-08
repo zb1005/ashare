@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
@@ -12,7 +14,7 @@ from ashare_hunter.config import StrategyConfig, load_config
 from ashare_hunter.data.live_provider import LiveMarketDataProvider
 from ashare_hunter.data.mock_provider import MockMarketDataProvider
 from ashare_hunter.engine.scanner import TechLeaderScanner
-from ashare_hunter.etf.models import load_etf_config
+from ashare_hunter.etf.models import EtfWatchlistItem, load_etf_config
 from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
 from ashare_hunter.etf.reporting import (
     render_etf_html_report,
@@ -28,6 +30,15 @@ from ashare_hunter.monitor.copilot import (
     watch_item_from_candidate,
 )
 from ashare_hunter.monitor.models import WatchItem
+from ashare_hunter.national_team.analyzer import NationalTeamAnalyzer
+from ashare_hunter.national_team.models import load_national_team_config
+from ashare_hunter.national_team.provider import LiveNationalTeamProvider, MockNationalTeamProvider
+from ashare_hunter.national_team.reporting import (
+    render_national_team_html,
+    render_national_team_markdown,
+    save_national_team_html,
+    save_national_team_markdown,
+)
 from ashare_hunter.reporting import (
     render_html_report,
     render_markdown_report,
@@ -37,6 +48,7 @@ from ashare_hunter.reporting import (
 from ashare_hunter.storage.cache_db import HunterDatabase
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+CHINA_TZ = timezone(timedelta(hours=8))
 
 
 class ScanRequest(BaseModel):
@@ -54,6 +66,21 @@ class ScanRequest(BaseModel):
 class EtfScanRequest(BaseModel):
     source: str = "live"  # "live" | "mock"
     categories: list[str] | None = None
+    export_files: bool = True
+
+
+class EtfWatchlistAddRequest(BaseModel):
+    code: str
+    custom_label: str = ""
+    source: str = "live"  # "live" | "mock"
+
+
+class EtfWatchlistRefreshRequest(BaseModel):
+    source: str = "live"
+
+
+class NationalTeamScanRequest(BaseModel):
+    source: str = "live"  # "live" | "mock"
     export_files: bool = True
 
 
@@ -379,5 +406,149 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
     def clear_monitor_alerts() -> dict[str, Any]:
         db.clear_alerts()
         return {"cleared": True}
+
+    # ------------------------------------------------------------------
+    # ETF Custom Watchlist API
+    # ------------------------------------------------------------------
+    @app.get("/api/etf/watchlist")
+    def get_etf_watchlist() -> dict[str, Any]:
+        items = db.list_etf_watchlist()
+        return {
+            "items": [x.model_dump() for x in items],
+            "codes": [x.code for x in items],
+        }
+
+    @app.post("/api/etf/watchlist")
+    def add_etf_watchlist(req: EtfWatchlistAddRequest) -> dict[str, Any]:
+        code = re.sub(r"[^0-9]", "", req.code or "")
+        if len(code) > 6:
+            code = code[-6:]
+        if len(code) != 6:
+            raise HTTPException(status_code=400, detail="请输入有效的 6 位 ETF 证券代码（如 512480、159915）")
+
+        provider = (
+            MockEtfDataProvider()
+            if req.source == "mock"
+            else LiveEtfDataProvider(db=db, max_workers=cfg.app.max_workers, timeout=cfg.app.request_timeout_sec)
+        )
+        scanner = EtfSwingScanner(etf_cfg, provider, db=db)
+        now_str = datetime.now(CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        temp_item = EtfWatchlistItem(code=code, name="", custom_label=req.custom_label.strip(), added_at=now_str)
+        analyzed = scanner.analyze_watchlist([temp_item])
+        if not analyzed:
+            raise HTTPException(status_code=404, detail=f"未查询到代码 {code} 的有效行情，请确认该 ETF 代码正确")
+
+        cand = analyzed[0]
+        saved_item = EtfWatchlistItem(
+            code=code,
+            name=cand.name,
+            custom_label=req.custom_label.strip(),
+            added_at=now_str,
+        )
+        db.upsert_etf_watchlist(saved_item)
+        all_items = db.list_etf_watchlist()
+        return {
+            "item": saved_item.model_dump(),
+            "candidate": cand.model_dump(),
+            "codes": [x.code for x in all_items],
+        }
+
+    @app.delete("/api/etf/watchlist/{code}")
+    def remove_etf_watchlist(code: str) -> dict[str, Any]:
+        clean_code = re.sub(r"[^0-9]", "", code or "")[-6:]
+        removed = db.remove_etf_watchlist(clean_code)
+        all_items = db.list_etf_watchlist()
+        return {"removed": removed, "codes": [x.code for x in all_items]}
+
+    @app.post("/api/etf/watchlist/refresh")
+    def refresh_etf_watchlist(req: EtfWatchlistRefreshRequest) -> dict[str, Any]:
+        items = db.list_etf_watchlist()
+        if not items:
+            return {"candidates": [], "codes": []}
+        provider = (
+            MockEtfDataProvider()
+            if req.source == "mock"
+            else LiveEtfDataProvider(db=db, max_workers=cfg.app.max_workers, timeout=cfg.app.request_timeout_sec)
+        )
+        scanner = EtfSwingScanner(etf_cfg, provider, db=db)
+        candidates = scanner.analyze_watchlist(items)
+        return {
+            "candidates": [c.model_dump() for c in candidates],
+            "codes": [x.code for x in items],
+        }
+
+    # ------------------------------------------------------------------
+    # National Team (国家队) Broad-Based ETF Flow Tracker API
+    # ------------------------------------------------------------------
+    nt_cfg = load_national_team_config()
+
+    @app.get("/api/national-team/config")
+    def get_national_team_config() -> dict[str, Any]:
+        return {
+            "etfs": [e.model_dump() for e in nt_cfg.etfs],
+            "settings": nt_cfg.settings.model_dump(),
+        }
+
+    @app.post("/api/national-team/scan")
+    def trigger_national_team_scan(req: NationalTeamScanRequest) -> dict[str, Any]:
+        provider = (
+            MockNationalTeamProvider()
+            if req.source == "mock"
+            else LiveNationalTeamProvider(db=db, max_workers=min(cfg.app.max_workers, 10), timeout=cfg.app.request_timeout_sec)
+        )
+        analyzer = NationalTeamAnalyzer(nt_cfg, provider, db=db)
+        report = analyzer.run_scan(save_to_db=True)
+
+        exported: dict[str, str] = {}
+        if req.export_files:
+            reports_dir = cfg.resolve_path(cfg.app.reports_dir)
+            md_path = save_national_team_markdown(report, reports_dir)
+            html_path = save_national_team_html(report, reports_dir)
+            exported = {"markdown": str(md_path), "html": str(html_path)}
+
+        return {"report": report.model_dump(), "exported": exported}
+
+    @app.get("/api/national-team/reports")
+    def list_national_team_reports(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": db.list_national_team_reports(limit=limit)}
+
+    @app.get("/api/national-team/reports/latest")
+    def latest_national_team_report() -> dict[str, Any]:
+        report = db.get_latest_national_team_report()
+        if report is None:
+            return {"report": None}
+        return {"report": report.model_dump()}
+
+    @app.get("/api/national-team/reports/{report_id}")
+    def get_national_team_report(report_id: str) -> dict[str, Any]:
+        report = db.get_national_team_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="National Team report not found")
+        return {"report": report.model_dump()}
+
+    @app.get("/api/national-team/reports/{report_id}/markdown", response_class=PlainTextResponse)
+    def download_national_team_markdown(report_id: str) -> PlainTextResponse:
+        report = db.get_national_team_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="National Team report not found")
+        content = render_national_team_markdown(report)
+        filename = f"national_team_{report.trade_date}.md"
+        return PlainTextResponse(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/api/national-team/reports/{report_id}/html", response_class=HTMLResponse)
+    def download_national_team_html(report_id: str) -> HTMLResponse:
+        report = db.get_national_team_report(report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="National Team report not found")
+        content = render_national_team_html(report)
+        filename = f"national_team_{report.trade_date}.html"
+        return HTMLResponse(
+            content=content,
+            headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        )
 
     return app

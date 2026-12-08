@@ -213,6 +213,12 @@ class MarketSentiment(BaseModel):
     cyb_pct: float = 0.0
     kc50_pct: float = 0.0
     market_amount_yi: float = 0.0
+    promotion_rate_pct: float = 0.0       # 连板晋级率 (%)
+    high_board_count: int = 0             # 3板及以上高位股家数
+    height_regime: str = "温和震荡(4-5板)" # 强压制(≤3板) / 温和震荡(4-5板) / 空间打开(≥6板)
+    regulation_env: str = "中性可控"       # 宽松活跃 / 中性可控 / 严控异动 / 高压压制
+    liquidity_regime: str = "常规均衡"     # 充裕增量 / 常规均衡 / 缩量轮动
+    national_team_hint: str = ""          # 联动国家队最新姿态摘要
 
 
 class ThemeHeat(BaseModel):
@@ -299,6 +305,26 @@ class VolumeProfile(BaseModel):
 
 
 
+class TradeabilityCheck(BaseModel):
+    label: str
+    status: str = "pass"                  # "pass" | "warn" | "fail"
+    detail: str = ""
+    impact: float = 0.0
+
+
+class TradeabilityAssessment(BaseModel):
+    win_rate_score: float = 65.0          # 综合可做性/胜率评分 (0-100)
+    verdict: str = "谨慎试错"              # 优选可做 / 谨慎试错 / 建议放弃
+    position_cap: str = "单票 ≤ 10%"       # 仓位上限建议
+    regulation_risk: str = "监管安全"      # 监管安全 / 异动临近 / 红线警戒
+    dev_10d_pct: float = 0.0              # 近10日涨幅偏离估算 (%)，红线 +100%
+    dev_30d_pct: float = 0.0              # 近30日涨幅偏离估算 (%)，红线 +200%
+    headroom_to_100_pct: float = 100.0    # 距 10日+100% 严重异动红线剩余空间 (%)
+    height_status: str = ""               # 连板高度相对市场天花板状态
+    summary: str = ""                     # 一句话可做性结论
+    checks: list[TradeabilityCheck] = Field(default_factory=list)
+
+
 class StockCandidate(BaseModel):
     code: str
     name: str
@@ -345,6 +371,7 @@ class StockCandidate(BaseModel):
     score: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
     tech: TechnicalMetrics = Field(default_factory=TechnicalMetrics)
     volume_profile: VolumeProfile = Field(default_factory=VolumeProfile)
+    tradeability: TradeabilityAssessment = Field(default_factory=TradeabilityAssessment)
 
 
 class LadderTier(BaseModel):

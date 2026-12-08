@@ -164,6 +164,13 @@ class EtfScoreBreakdown(BaseModel):
     swing_score: float = 0.0          # 波段综合评分 (0-100)
 
 
+class EtfWatchlistItem(BaseModel):
+    code: str
+    name: str = ""
+    custom_label: str = ""
+    added_at: str = ""
+
+
 class EtfCandidate(BaseModel):
     sector_id: str
     sector_name: str
@@ -175,6 +182,8 @@ class EtfCandidate(BaseModel):
     report_scale_yi: float = 0.0      # 季报规模（亿元，若已拉取）
     peer_count: int = 1               # 同板块参与比对的 ETF 数量
     top_peers: list[EtfPeerBrief] = Field(default_factory=list)
+    is_watchlist: bool = False        # 是否在用户自选列表中
+    is_custom_only: bool = False      # 是否为用户手动添加的非板块第1自选标的
 
     price: float = 0.0
     pct_chg: float = 0.0
@@ -197,6 +206,7 @@ class EtfScanReport(BaseModel):
     right_buy_picks: list[EtfCandidate] = Field(default_factory=list)
     left_buy_picks: list[EtfCandidate] = Field(default_factory=list)
     all_etfs: list[EtfCandidate] = Field(default_factory=list)
+    watchlist_etfs: list[EtfCandidate] = Field(default_factory=list)
     momentum_ranking: list[dict[str, Any]] = Field(default_factory=list)
     oversold_ranking: list[dict[str, Any]] = Field(default_factory=list)
     summary_notes: list[str] = Field(default_factory=list)

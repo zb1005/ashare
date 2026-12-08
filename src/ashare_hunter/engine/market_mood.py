@@ -100,13 +100,47 @@ def evaluate_market_sentiment(snapshot: MarketSnapshot) -> MarketSentiment:
         stage = "修复期"
         position_advice = "3-5成仓试错新主线先锋，优先选择率先走强、放量站稳均线的领涨龙"
 
+    # Consecutive-board promotion rate & high-board thickness (3+ boards)
+    lbc2_plus = sum(1 for x in snapshot.zt_pool if x.limit_up_days >= 2)
+    high_board_count = sum(1 for x in snapshot.zt_pool if x.limit_up_days >= 3)
+    if snapshot.yzt_pool:
+        promotion_rate_pct = round(min(100.0, (lbc2_plus / len(snapshot.yzt_pool)) * 100.0), 1)
+    else:
+        promotion_rate_pct = round(min(100.0, (lbc2_plus / max(zt_count, 1)) * 100.0), 1)
+
+    # Height ceiling regime
+    if max_lbc <= 3:
+        height_regime = f"强压制({max_lbc}板天花板)"
+    elif max_lbc <= 5:
+        height_regime = f"温和震荡({max_lbc}板)"
+    else:
+        height_regime = f"空间打开({max_lbc}板)"
+
+    # Regulatory atmosphere inferred from height cap + broken limit rate + relay feedback
+    if max_lbc <= 3 and (broken_rate_pct >= 34.0 or yzt_avg_premium < 0.0 or promotion_rate_pct < 12.0):
+        regulation_env = "高压压制"
+    elif (max_lbc >= 5 and (broken_rate_pct >= 32.0 or dt_count >= 18)) or (dt_count >= 25):
+        regulation_env = "严控异动"
+    elif max_lbc >= 5 and broken_rate_pct < 30.0 and yzt_avg_premium >= 1.5 and promotion_rate_pct >= 18.0:
+        regulation_env = "宽松活跃"
+    else:
+        regulation_env = "中性可控"
+
+    # Two-market liquidity watermark (midday vs full-day thresholds)
+    if market_amount_yi <= 0:
+        liquidity_regime = "常规均衡"
+    elif snapshot.session == SessionType.MIDDAY:
+        liquidity_regime = "充裕增量" if market_amount_yi >= 9500.0 else ("缩量轮动" if market_amount_yi < 6500.0 else "常规均衡")
+    else:
+        liquidity_regime = "充裕增量" if market_amount_yi >= 15000.0 else ("缩量轮动" if market_amount_yi < 10000.0 else "常规均衡")
+
     session_tag = "午盘" if snapshot.session == SessionType.MIDDAY else "全天"
     summary = (
         f"{session_tag}情绪 {mood_score} 分（{stage}）：涨停 {zt_count} 家 / 炸板 {zb_count} 家"
         f"（炸板率 {broken_rate_pct}%）/ 跌停 {dt_count} 家，最高连板 {max_lbc} 板"
-        f"{'（' + '、'.join(max_lbc_stocks) + '）' if max_lbc_stocks else ''}；"
-        f"昨日涨停今日均溢价 {yzt_avg_premium:+.2f}%（胜率 {yzt_win_rate}%）；"
-        f"创业板 {cyb_pct:+.2f}% / 科创50 {kc50_pct:+.2f}%。"
+        f"{'（' + '、'.join(max_lbc_stocks) + '）' if max_lbc_stocks else ''}，"
+        f"晋级率 {promotion_rate_pct}% · 监管环境【{regulation_env}】· 高度【{height_regime}】· 流动性【{liquidity_regime}】；"
+        f"昨日涨停今日均溢价 {yzt_avg_premium:+.2f}%（胜率 {yzt_win_rate}%）。"
     )
 
     return MarketSentiment(
@@ -127,4 +161,9 @@ def evaluate_market_sentiment(snapshot: MarketSnapshot) -> MarketSentiment:
         cyb_pct=round(cyb_pct, 2),
         kc50_pct=round(kc50_pct, 2),
         market_amount_yi=market_amount_yi,
+        promotion_rate_pct=promotion_rate_pct,
+        high_board_count=high_board_count,
+        height_regime=height_regime,
+        regulation_env=regulation_env,
+        liquidity_regime=liquidity_regime,
     )

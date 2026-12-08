@@ -6,13 +6,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ashare_hunter.etf.models import EtfMeta, EtfScanReport
+from ashare_hunter.etf.models import EtfMeta, EtfScanReport, EtfWatchlistItem
 from ashare_hunter.models import ScanReport, StockConcepts
 from ashare_hunter.monitor.models import MonitorAlert, WatchItem
+from ashare_hunter.national_team.models import EtfHolderMeta, NationalTeamReport
 
 
 class HunterDatabase:
-    """SQLite local store for F10/ETF caches, daily scan snapshots, and intraday watchlist/alerts."""
+    """SQLite local store for F10/ETF caches, daily scan snapshots, intraday watchlist, and National Team tracker."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -75,6 +76,14 @@ class HunterDatabase:
                 CREATE INDEX IF NOT EXISTS idx_etf_reports_date
                     ON etf_scan_reports(trade_date DESC, generated_at DESC);
 
+                CREATE TABLE IF NOT EXISTS etf_watchlist (
+                    code TEXT PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    custom_label TEXT NOT NULL DEFAULT '',
+                    added_at TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS intraday_watchlist (
                     code TEXT PRIMARY KEY,
                     is_benchmark INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +102,39 @@ class HunterDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_intraday_alerts_time
                     ON intraday_alerts(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS etf_daily_shares (
+                    code TEXT NOT NULL,
+                    stat_date TEXT NOT NULL,
+                    shares_yi REAL NOT NULL,
+                    exchange TEXT NOT NULL DEFAULT 'sh',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (code, stat_date)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_etf_daily_shares_date
+                    ON etf_daily_shares(stat_date DESC);
+
+                CREATE TABLE IF NOT EXISTS etf_holder_meta (
+                    code TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS national_team_reports (
+                    report_id TEXT PRIMARY KEY,
+                    trade_date TEXT NOT NULL,
+                    latest_share_date TEXT NOT NULL,
+                    data_source TEXT NOT NULL,
+                    generated_at TEXT NOT NULL,
+                    stance_label TEXT NOT NULL,
+                    flow_1d_yi REAL NOT NULL,
+                    flow_5d_yi REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_nt_reports_date
+                    ON national_team_reports(trade_date DESC, generated_at DESC);
                 """
             )
 
@@ -414,5 +456,201 @@ class HunterDatabase:
     def clear_alerts(self) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM intraday_alerts")
+
+    # ------------------------------------------------------------------
+    # ETF Custom Watchlist Persistence
+    # ------------------------------------------------------------------
+    def list_etf_watchlist(self) -> list[EtfWatchlistItem]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT code, name, custom_label, added_at FROM etf_watchlist ORDER BY updated_at DESC"
+            ).fetchall()
+            return [
+                EtfWatchlistItem(
+                    code=r["code"],
+                    name=r["name"],
+                    custom_label=r["custom_label"],
+                    added_at=r["added_at"],
+                )
+                for r in rows
+            ]
+
+    def upsert_etf_watchlist(self, item: EtfWatchlistItem) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO etf_watchlist (code, name, custom_label, added_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    name=CASE WHEN excluded.name != '' THEN excluded.name ELSE etf_watchlist.name END,
+                    custom_label=excluded.custom_label,
+                    updated_at=excluded.updated_at
+                """,
+                (item.code, item.name, item.custom_label, item.added_at, now),
+            )
+
+    def remove_etf_watchlist(self, code: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM etf_watchlist WHERE code = ?", (code,))
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # National Team ETF Daily Shares, Holder Meta & Reports
+    # ------------------------------------------------------------------
+    def upsert_etf_daily_shares(self, rows: list[tuple[str, str, float, str]]) -> None:
+        """Upsert (code, stat_date, shares_yi, exchange) rows."""
+        if not rows:
+            return
+        now = int(time.time())
+        data = [(c, d, float(s), ex, now) for c, d, s, ex in rows if s > 0]
+        if not data:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO etf_daily_shares (code, stat_date, shares_yi, exchange, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(code, stat_date) DO UPDATE SET
+                    shares_yi=excluded.shares_yi,
+                    exchange=excluded.exchange,
+                    updated_at=excluded.updated_at
+                """,
+                data,
+            )
+
+    def get_etf_daily_shares(self, codes: list[str], limit_days: int = 20) -> dict[str, dict[str, float]]:
+        """Return {code: {stat_date: shares_yi}} ordered chronologically."""
+        if not codes:
+            return {}
+        placeholders = ",".join("?" for _ in codes)
+        out: dict[str, dict[str, float]] = {c: {} for c in codes}
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT code, stat_date, shares_yi FROM etf_daily_shares "
+                f"WHERE code IN ({placeholders}) ORDER BY stat_date DESC",
+                (*codes,),
+            ).fetchall()
+            for r in rows:
+                bucket = out.setdefault(r["code"], {})
+                if len(bucket) < limit_days:
+                    bucket[r["stat_date"]] = float(r["shares_yi"])
+        # Re-sort chronologically per code
+        return {c: dict(sorted(d.items())) for c, d in out.items()}
+
+    def get_cached_share_dates(self, exchange: str = "sh", min_codes: int = 4) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT stat_date, COUNT(*) AS cnt
+                FROM etf_daily_shares
+                WHERE exchange = ?
+                GROUP BY stat_date
+                HAVING cnt >= ?
+                """,
+                (exchange, min_codes),
+            ).fetchall()
+            return {r["stat_date"] for r in rows}
+
+    def get_cached_holder_meta(self, codes: list[str], ttl_days: int = 7) -> dict[str, EtfHolderMeta]:
+        if not codes:
+            return {}
+        cutoff = int(time.time()) - max(ttl_days, 1) * 86400
+        placeholders = ",".join("?" for _ in codes)
+        out: dict[str, EtfHolderMeta] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT code, payload_json FROM etf_holder_meta "
+                f"WHERE code IN ({placeholders}) AND updated_at >= ?",
+                (*codes, cutoff),
+            ).fetchall()
+            for r in rows:
+                try:
+                    out[r["code"]] = EtfHolderMeta.model_validate_json(r["payload_json"])
+                except Exception:
+                    continue
+        return out
+
+    def upsert_holder_meta(self, items: list[EtfHolderMeta]) -> None:
+        if not items:
+            return
+        now = int(time.time())
+        rows = [(x.code, x.model_dump_json(), now) for x in items]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO etf_holder_meta (code, payload_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+
+    def save_national_team_report(self, report: NationalTeamReport) -> None:
+        payload = report.model_dump_json()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO national_team_reports (
+                    report_id, trade_date, latest_share_date, data_source, generated_at,
+                    stance_label, flow_1d_yi, flow_5d_yi, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(report_id) DO UPDATE SET
+                    generated_at=excluded.generated_at,
+                    latest_share_date=excluded.latest_share_date,
+                    stance_label=excluded.stance_label,
+                    flow_1d_yi=excluded.flow_1d_yi,
+                    flow_5d_yi=excluded.flow_5d_yi,
+                    payload_json=excluded.payload_json
+                """,
+                (
+                    report.report_id,
+                    report.trade_date,
+                    report.latest_share_date,
+                    report.data_source,
+                    report.generated_at,
+                    report.stance_label,
+                    report.total_flow_1d_yi,
+                    report.total_flow_5d_yi,
+                    payload,
+                ),
+            )
+
+    def list_national_team_reports(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT report_id, trade_date, latest_share_date, data_source, generated_at,
+                       stance_label, flow_1d_yi, flow_5d_yi
+                FROM national_team_reports
+                ORDER BY generated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_national_team_report(self, report_id: str) -> NationalTeamReport | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM national_team_reports WHERE report_id = ?",
+                (report_id,),
+            ).fetchone()
+            if not row:
+                return None
+            return NationalTeamReport.model_validate_json(row["payload_json"])
+
+    def get_latest_national_team_report(self) -> NationalTeamReport | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM national_team_reports ORDER BY generated_at DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            return NationalTeamReport.model_validate_json(row["payload_json"])
+
 
 

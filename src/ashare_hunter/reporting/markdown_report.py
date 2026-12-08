@@ -65,8 +65,12 @@ def render_markdown_report(report: ScanReport) -> str:
         lines.extend(["", "### 重点标的实操剧本与风控拆解", ""])
         for cand in report.buyable_picks[:8]:
             kl = cand.key_levels
+            tr = cand.tradeability
             lines.append(
-                f"#### {cand.name} (`{cand.code}`) — {cand.leader_role} · {cand.buy_strategy}（综合 {cand.score.composite_score:.1f} 分）"
+                f"#### {cand.name} (`{cand.code}`) — [{tr.verdict} · 胜率 {tr.win_rate_score:.0f}] {cand.leader_role} · {cand.buy_strategy}（综合 {cand.score.composite_score:.1f} 分）"
+            )
+            lines.append(
+                f"- **能否做体检**：**{tr.verdict}**（{tr.position_cap}）| 监管红线：`{tr.regulation_risk}`（10日偏离 `{tr.dev_10d_pct:+.1f}%` / 距+100%红线余 `{tr.headroom_to_100_pct:.1f}%`）| 高度：{tr.height_status}"
             )
             lines.append(
                 f"- **题材归属**：{cand.primary_theme_name} | 概念：`{' / '.join(cand.matched_concepts[:6])}`"

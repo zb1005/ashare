@@ -711,6 +711,85 @@ class EtfSwingScanner:
         self.provider = provider
         self.db = db
 
+    def _infer_sector_info(self, q: EtfQuote, custom_label: str = "") -> tuple[str, str, str]:
+        for sec in self.config.sectors:
+            if _matches_sector(q, sec):
+                return sec.id, custom_label or sec.name, sec.category
+        return f"custom_{q.code}", custom_label or "自选ETF", "我的自选"
+
+    def analyze_watchlist(
+        self,
+        watchlist_items: list[Any],
+        *,
+        hs300_ret_20d: float | None = None,
+    ) -> list[EtfCandidate]:
+        """Fast real-time swing analysis for user's custom ETF watchlist."""
+        if not watchlist_items:
+            return []
+        label_map = {x.code: getattr(x, "custom_label", "") for x in watchlist_items}
+        codes = list(dict.fromkeys(x.code for x in watchlist_items if x.code))
+        quotes, _ = self.provider.fetch_quotes_for_codes(codes)
+        valid_codes = [c for c in codes if c in quotes]
+        if not valid_codes:
+            return []
+
+        fetch_daily_codes = list(dict.fromkeys(valid_codes + ([] if hs300_ret_20d is not None else ["510300"])))
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            fut_daily = ex.submit(self.provider.fetch_daily_bars, fetch_daily_codes, self.config.etf.kline_days)
+            fut_min = ex.submit(self.provider.fetch_minute_bars, valid_codes)
+            fut_meta = ex.submit(self.provider.fetch_etf_meta, valid_codes, self.config.etf.meta_cache_ttl_days)
+            daily_map = fut_daily.result()
+            minute_map = fut_min.result()
+            meta_map = fut_meta.result()
+
+        if hs300_ret_20d is None:
+            hs_bars = daily_map.get("510300", [])
+            hs300_ret_20d = (
+                round(((hs_bars[-1].close - hs_bars[-21].close) / hs_bars[-21].close) * 100.0, 2)
+                if len(hs_bars) > 20 and hs_bars[-21].close > 0
+                else 0.0
+            )
+
+        out: list[EtfCandidate] = []
+        for c in valid_codes:
+            q = quotes[c]
+            meta = meta_map.get(c)
+            metrics = compute_etf_swing_metrics(
+                quote=q,
+                daily_bars=daily_map.get(c, []),
+                minute_bars=minute_map.get(c, []),
+                hs300_ret_20d=hs300_ret_20d,
+            )
+            plan, score, reasons, risks = evaluate_etf_swing_plan(q, metrics)
+            sec_id, sec_name, cat = self._infer_sector_info(q, label_map.get(c, ""))
+            out.append(
+                EtfCandidate(
+                    sector_id=sec_id,
+                    sector_name=sec_name,
+                    category=cat,
+                    code=q.code,
+                    name=q.name,
+                    tracking_index=meta.tracking_index if meta else "",
+                    scale_yi=q.scale_yi,
+                    report_scale_yi=meta.report_scale_yi if meta else 0.0,
+                    peer_count=1,
+                    top_peers=[EtfPeerBrief(code=q.code, name=q.name, scale_yi=q.scale_yi, amount_yi=round(q.amount_yi, 2))],
+                    is_watchlist=True,
+                    is_custom_only=True,
+                    price=q.price,
+                    pct_chg=q.pct_chg,
+                    amount_yi=round(q.amount_yi, 2),
+                    turnover_pct=q.turnover_pct,
+                    metrics=metrics,
+                    plan=plan,
+                    score=score,
+                    reasons=reasons,
+                    risk_flags=risks,
+                )
+            )
+        out.sort(key=lambda x: x.score.swing_score, reverse=True)
+        return out
+
     def run_scan(
         self,
         *,
@@ -724,15 +803,29 @@ class EtfSwingScanner:
             cat_set = set(categories)
             resolved = [item for item in resolved if item[0].category in cat_set]
 
+        # Include user's custom ETF watchlist from SQLite
+        saved_watchlist = self.db.list_etf_watchlist() if self.db is not None else []
+        watchlist_code_set = {w.code for w in saved_watchlist}
+        watchlist_label_map = {w.code: w.custom_label for w in saved_watchlist}
+
         target_codes = [q.code for _, q, _, _ in resolved]
+        extra_watch_codes = [w.code for w in saved_watchlist if w.code not in target_codes]
+        if extra_watch_codes:
+            missing_q_codes = [c for c in extra_watch_codes if c not in quotes]
+            if missing_q_codes:
+                extra_quotes, _ = self.provider.fetch_quotes_for_codes(missing_q_codes)
+                quotes.update(extra_quotes)
+            extra_watch_codes = [c for c in extra_watch_codes if c in quotes]
+
+        all_target_codes = list(dict.fromkeys(target_codes + extra_watch_codes))
         # Ensure HS300 benchmark is fetched for 20-day relative strength calculation
         hs300_code = next((q.code for sec, q, _, _ in resolved if sec.id == "hs300"), "510300")
-        fetch_codes = list(dict.fromkeys(target_codes + [hs300_code]))
+        fetch_codes = list(dict.fromkeys(all_target_codes + [hs300_code]))
 
         with ThreadPoolExecutor(max_workers=3) as ex:
             fut_daily = ex.submit(self.provider.fetch_daily_bars, fetch_codes, self.config.etf.kline_days)
-            fut_min = ex.submit(self.provider.fetch_minute_bars, target_codes)
-            fut_meta = ex.submit(self.provider.fetch_etf_meta, target_codes, self.config.etf.meta_cache_ttl_days)
+            fut_min = ex.submit(self.provider.fetch_minute_bars, all_target_codes)
+            fut_meta = ex.submit(self.provider.fetch_etf_meta, all_target_codes, self.config.etf.meta_cache_ttl_days)
             daily_map = fut_daily.result()
             minute_map = fut_min.result()
             meta_map = fut_meta.result()
@@ -766,6 +859,47 @@ class EtfSwingScanner:
                     report_scale_yi=meta.report_scale_yi if meta else 0.0,
                     peer_count=peer_count,
                     top_peers=top_peers,
+                    is_watchlist=(q.code in watchlist_code_set),
+                    is_custom_only=False,
+                    price=q.price,
+                    pct_chg=q.pct_chg,
+                    amount_yi=round(q.amount_yi, 2),
+                    turnover_pct=q.turnover_pct,
+                    metrics=metrics,
+                    plan=plan,
+                    score=score,
+                    reasons=reasons,
+                    risk_flags=risks,
+                )
+            )
+
+        # Build watchlist_etfs: starred sector leaders + extra custom-only ETFs
+        watchlist_candidates: list[EtfCandidate] = [c for c in candidates if c.is_watchlist]
+        for c_code in extra_watch_codes:
+            q = quotes[c_code]
+            meta = meta_map.get(c_code)
+            metrics = compute_etf_swing_metrics(
+                quote=q,
+                daily_bars=daily_map.get(c_code, []),
+                minute_bars=minute_map.get(c_code, []),
+                hs300_ret_20d=hs300_ret_20d,
+            )
+            plan, score, reasons, risks = evaluate_etf_swing_plan(q, metrics)
+            sec_id, sec_name, cat = self._infer_sector_info(q, watchlist_label_map.get(c_code, ""))
+            watchlist_candidates.append(
+                EtfCandidate(
+                    sector_id=sec_id,
+                    sector_name=sec_name,
+                    category=cat,
+                    code=q.code,
+                    name=q.name,
+                    tracking_index=meta.tracking_index if meta else "",
+                    scale_yi=q.scale_yi,
+                    report_scale_yi=meta.report_scale_yi if meta else 0.0,
+                    peer_count=1,
+                    top_peers=[EtfPeerBrief(code=q.code, name=q.name, scale_yi=q.scale_yi, amount_yi=round(q.amount_yi, 2))],
+                    is_watchlist=True,
+                    is_custom_only=True,
                     price=q.price,
                     pct_chg=q.pct_chg,
                     amount_yi=round(q.amount_yi, 2),
@@ -779,6 +913,7 @@ class EtfSwingScanner:
             )
 
         candidates.sort(key=lambda c: c.score.swing_score, reverse=True)
+        watchlist_candidates.sort(key=lambda c: c.score.swing_score, reverse=True)
         right_picks = [c for c in candidates if c.plan.signal_side == "右侧买点"]
         left_picks = [c for c in candidates if c.plan.signal_side == "左侧低吸"]
 
@@ -820,6 +955,9 @@ class EtfSwingScanner:
             f"高位止盈提示 {sum(1 for c in candidates if c.plan.signal_side == '逢高止盈')} 个 · "
             f"弱势回避 {sum(1 for c in candidates if c.plan.signal_side == '弱势回避')} 个。"
         )
+        if watchlist_candidates:
+            wl_act = sum(1 for c in watchlist_candidates if c.plan.actionable)
+            notes.append(f"我的自选 ETF 共 {len(watchlist_candidates)} 只，其中 {wl_act} 只处于可操作买点区间。")
         if momentum_ranking:
             top3 = " / ".join(f"{x['sector_name']}(20日{x['ret_20d_pct']:+.1f}%)" for x in momentum_ranking[:3])
             notes.append(f"近20日最强轮动主线：{top3}")
@@ -841,6 +979,7 @@ class EtfSwingScanner:
             right_buy_picks=right_picks,
             left_buy_picks=left_picks,
             all_etfs=candidates,
+            watchlist_etfs=watchlist_candidates,
             momentum_ranking=momentum_ranking,
             oversold_ranking=oversold_ranking,
             summary_notes=notes,
@@ -848,6 +987,7 @@ class EtfSwingScanner:
             stats={
                 "universe_etfs_scanned": len(quotes),
                 "sectors_resolved": len(candidates),
+                "watchlist_count": len(watchlist_candidates),
                 "right_buy_count": len(right_picks),
                 "left_buy_count": len(left_picks),
                 "profit_take_count": sum(1 for c in candidates if c.plan.signal_side == "逢高止盈"),
