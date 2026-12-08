@@ -301,17 +301,42 @@
       });
     }
 
-    const verdictRank = { 优选可做: 2, 谨慎试错: 1, 仅作情绪锚: 1, 建议放弃: 0 };
     const sorted = [...list];
     if (state.sortBy === "winrate") {
+      const tierSmooth = { S级核心焦点: 4.5, A级优选执行: 2.5, B级轻仓试错: 0.0, 情绪风向标: -1.5, 放弃观望: -6.0 };
+      const verdictSmooth = { 优选可做: 3.5, 谨慎试错: 0.0, 仅作情绪锚: -1.0, 建议放弃: -12.0 };
+      const masterScore = (c) => {
+        const sc = c.score || {};
+        const tr = c.tradeability || {};
+        const pb = c.execution_playbook || {};
+        let bonus = 0;
+        if (tr.verdict !== "建议放弃") {
+          if ((c.multi_day_days || 1) >= 2) bonus += Math.min((c.multi_day_days - 1) * 2.5, 6.0);
+          if ((c.continuity_count || 1) > 1) bonus += Math.min((c.continuity_count - 1) * 2.0, 4.5);
+        }
+        const pos = c.theme_position_label || "";
+        if (pos.startsWith("题材龙一")) bonus += 5.0;
+        else if (pos.includes("后排跟风")) bonus -= 5.5;
+        const ct = c.consensus_tag || "";
+        if (ct.startsWith("🔥")) bonus += 4.5;
+        else if (ct.startsWith("⚡") || ct.startsWith("🔄")) bonus += 2.5;
+        return (
+          (sc.dragon_status_score ?? sc.composite_score ?? 0) * 0.38 +
+          (sc.composite_score || 0) * 0.32 +
+          (tr.win_rate_score ?? 60) * 0.30 +
+          (tierSmooth[pb.priority_tier] ?? 0) +
+          (verdictSmooth[tr.verdict] ?? 0) +
+          bonus
+        );
+      };
       sorted.sort((a, b) => {
-        const va = verdictRank[a.tradeability?.verdict] ?? 0;
-        const vb = verdictRank[b.tradeability?.verdict] ?? 0;
-        if (vb !== va) return vb - va;
-        const sa = (a.score.composite_score || 0) * 0.6 + (a.tradeability?.win_rate_score ?? 60) * 0.4;
-        const sb = (b.score.composite_score || 0) * 0.6 + (b.tradeability?.win_rate_score ?? 60) * 0.4;
-        return sb - sa;
+        const pa = a.tradeability?.verdict === "建议放弃" ? 0 : 1;
+        const pb = b.tradeability?.verdict === "建议放弃" ? 0 : 1;
+        if (pb !== pa) return pb - pa;
+        return masterScore(b) - masterScore(a);
       });
+    } else if (state.sortBy === "dragon") {
+      sorted.sort((a, b) => (b.score?.dragon_status_score || 0) - (a.score?.dragon_status_score || 0));
     } else if (state.sortBy === "popularity") {
       sorted.sort((a, b) => b.score.popularity_score - a.score.popularity_score);
     } else if (state.sortBy === "rally") {
@@ -375,16 +400,24 @@
     const tbody = rows
       .map((c, idx) => {
         const popStr = c.popularity_rank ? `#${c.popularity_rank}` : "--";
-        const boardTag = c.limit_up_days > 0 ? `${c.limit_up_days}连板` : c.is_broken_limit ? "炸板" : c.board_label;
+        const boardTag =
+          c.limit_up_days > 0
+            ? `${c.limit_up_days}连板`
+            : c.is_broken_limit
+            ? "炸板"
+            : (c.max_lbc_5d || 0) >= 2
+            ? `休整(近5日${c.max_lbc_5d}板)`
+            : c.board_label;
         const tr = c.tradeability || {};
         const verdictTxt = tr.verdict || "谨慎试错";
         const wrScore = tr.win_rate_score ?? 65;
         const regTxt = tr.regulation_risk || "监管安全";
         const posPill = renderDragonPositionPill(c);
         const consPill = renderConsensusPill(c);
+        const isPersistent = (c.continuity_count || 1) >= 2 || (c.multi_day_days || 1) >= 2;
         const contPill = c.continuity_tag
           ? `<span class="pill" style="${
-              c.continuity_count >= 2
+              isPersistent
                 ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
                 : "background:rgba(148,163,184,0.12);color:var(--muted);"
             }font-size:10px;padding:1px 5px;">${esc(c.continuity_tag)}</span>`
@@ -440,9 +473,9 @@
             <div class="stock-cell-sub">量比 ${Number(c.volume_ratio).toFixed(2)}</div>
           </td>
           <td class="num">
-            <div class="score-cell">
+            <div class="score-cell" title="综合分 = 慢变量龙头底蕴(35%) + 双轨龙头分(40%) + 主线共振(15%) + 买点(10%)">
               <span class="score-main">${Number(c.score.composite_score).toFixed(1)}</span>
-              <span class="score-sub">人 ${Number(c.score.popularity_score).toFixed(0)} · 领 ${Number(c.score.rally_score).toFixed(0)}</span>
+              <span class="score-sub">底蕴 ${Number(c.score.dragon_status_score || 0).toFixed(0)} · 人 ${Number(c.score.popularity_score).toFixed(0)} · 领 ${Number(c.score.rally_score).toFixed(0)}</span>
             </div>
           </td>
         </tr>
@@ -463,7 +496,7 @@
             <th>分时均线</th>
             <th>成交额 / 量能评级</th>
             <th>东财人气 / 量比</th>
-            <th>双轨综合分</th>
+            <th>综合 / 底蕴分</th>
           </tr>
         </thead>
         <tbody>${tbody}</tbody>
@@ -897,7 +930,14 @@
       </div>
 
       <div class="drawer-section">
-        <h3>双轨龙头评分拆解（综合 ${Number(sc.composite_score).toFixed(1)} · 题材共振 ${Number(sc.theme_resonance_score).toFixed(1)} · 风险扣分 -${Number(sc.risk_penalty).toFixed(1)}）</h3>
+        <h3>双轨与稳态龙头评分拆解（综合 ${Number(sc.composite_score).toFixed(1)} · 底蕴 ${Number(sc.dragon_status_score || 0).toFixed(1)} · 共振 ${Number(sc.theme_resonance_score).toFixed(1)} · 风险 -${Number(sc.risk_penalty).toFixed(1)}）</h3>
+        <div style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(20,184,166,0.08);border:1px solid rgba(20,184,166,0.22);">
+          <div class="score-group-title" style="margin-bottom:4px;">
+            <span>龙头底蕴分（慢变量稳态锚：近5日高度${c.max_lbc_5d ? ` ${c.max_lbc_5d}板` : ""} + 5/20日趋势 + 5日均额容量 + 跨${c.multi_day_days || 1}日主线延续）</span>
+            <span class="num" style="color:#2dd4bf;">${Number(sc.dragon_status_score || 0).toFixed(1)}</span>
+          </div>
+          <div class="factor-track"><div class="factor-fill" style="width:${Math.min(100, Math.max(0, sc.dragon_status_score || 0))}%;background:linear-gradient(90deg,#14b8a6,#2dd4bf);"></div></div>
+        </div>
         <div class="bar-grid">
           <div>
             <div class="score-group-title"><span>人气龙轨道</span><span class="num" style="color:var(--amber);">${Number(sc.popularity_score).toFixed(1)}</span></div>
@@ -1056,9 +1096,10 @@
         const tr = c.tradeability || {};
         const tc = tierCls(pb.priority_tier);
         const lm = tr.landmine_flags || [];
+        const isPersistent = (c.continuity_count || 1) >= 2 || (c.multi_day_days || 1) >= 2;
         const contBadge = c.continuity_tag
           ? `<span class="pill" style="${
-              c.continuity_count >= 2
+              isPersistent
                 ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
                 : "background:rgba(148,163,184,0.12);color:var(--muted);"
             }font-size:10px;padding:1px 6px;">${esc(c.continuity_tag)}</span>`
@@ -1066,6 +1107,7 @@
         const posBadge = renderDragonPositionPill(c);
         const consBadge = renderConsensusPill(c);
         const passedDragon = (c.consensus_tag || "").startsWith("🔥");
+        const peakTxt = (c.max_lbc_5d || 0) >= 2 ? ` · 近5日${c.max_lbc_5d}板` : "";
         return `
           <div class="focus-card ${tc.card}" data-focus-code="${esc(c.code)}">
             <div class="focus-card-head">
@@ -1079,12 +1121,12 @@
                   ${contBadge}
                 </div>
                 <div class="stock-cell-sub" style="margin-top:3px;">
-                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}
+                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}${esc(peakTxt)}
                 </div>
               </div>
               <div class="num" style="text-align:right;">
                 <div class="${pctClass(c.pct_chg)}" style="font-weight:700;font-size:14px;">${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)})</div>
-                <div class="stock-cell-sub" title="8维规则合规度分；实盘统计请看「实盘绩效验证」">合规分 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
+                <div class="stock-cell-sub" title="底蕴分=慢变量跨日龙头地位分；合规分=8维风控分">底蕴 <b style="color:#2dd4bf;">${Number(c.score?.dragon_status_score || 0).toFixed(0)}</b> · 合规 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
               </div>
             </div>
 

@@ -45,12 +45,22 @@ BENCHMARK_INDICES = [
     ("sh000852", "中证1000"),
 ]
 
+SINA_TECH_CAPACITY_NODES = [
+    ("cyb", 40),          # 创业板成交额前40（光模块/AI应用/软件容量核心）
+    ("kcb", 40),          # 科创板成交额前40（国产芯片/算力/AI硬件核心）
+    ("sw2_270100", 25),   # 申万二级·半导体（寒武纪/海光/中芯等芯片中军）
+    ("sw2_270200", 20),   # 申万二级·元件/PCB/光模块
+    ("sw2_270500", 20),   # 申万二级·消费电子/AI终端硬件
+    ("sw2_710100", 20),   # 申万二级·计算机设备/信创算力
+    ("sw2_710200", 20),   # 申万二级·IT服务/华为昇腾鸿蒙
+    ("sw2_710400", 20),   # 申万二级·软件开发/AI智能体
+    ("gn_zjqrgn", 20),    # 机器人/具身智能概念
+]
+
 SINA_TECH_NODES = [
     "gn_hwhs",     # 华为海思
     "gn_hwhm",     # 华为鸿蒙
-    "gn_hmgn",     # 鸿蒙概念
     "gn_hwgn",     # 华为概念
-    "gn_hwqc",     # 华为汽车
     "gn_gcrj",     # 国产软件
     "gn_zjqrgn",   # 机器人概念
 ]
@@ -858,6 +868,137 @@ class LiveMarketDataProvider(DataProvider):
                 continue
         return base_yyyymmdd, []
 
+    def _fetch_recent_5d_zt_history(
+        self,
+        base_yyyymmdd: str,
+        today_zt_pool: list[LimitPoolItem],
+        *,
+        lookback_trade_days: int = 4,
+    ) -> dict[str, dict[str, Any]]:
+        """Build a rolling 5-trading-day official ZT dragon profile (cached permanently in SQLite for past dates).
+
+        Ensures genuine multi-board A-share dragons (e.g. 3–6连板 leaders taking a 1–2 day washout rest)
+        NEVER drop out of the recall universe or lose their dragon height recognition during intraday swings.
+        """
+        try:
+            dt = datetime.strptime(base_yyyymmdd[:8], "%Y%m%d")
+        except Exception:
+            dt = datetime.now(CHINA_TZ).replace(tzinfo=None)
+
+        # Gather up to 7 prior weekdays to locate 4 prior trading days (handles holidays gracefully)
+        candidate_dates: list[str] = []
+        cursor = dt
+        for _ in range(10):
+            cursor -= timedelta(days=1)
+            if cursor.weekday() >= 5:
+                continue
+            candidate_dates.append(cursor.strftime("%Y%m%d"))
+            if len(candidate_dates) >= 6:
+                break
+
+        past_pools: dict[str, list[dict[str, Any]]] = {}
+        missing_dates: list[str] = []
+        for d in candidate_dates:
+            cached = self.db.get_cached_zt_pool(d) if self.db is not None else None
+            if cached is not None:
+                past_pools[d] = cached
+            else:
+                missing_dates.append(d)
+
+        # If the most recent `lookback_trade_days` weekdays are already cached with real trading data, 0 HTTP calls needed!
+        recent_hit_cnt = sum(1 for d in candidate_dates[:lookback_trade_days] if past_pools.get(d))
+        if recent_hit_cnt >= lookback_trade_days:
+            needed_fetch: list[str] = []
+        else:
+            # Always prioritize uncached recent dates first, plus 1-2 holiday fallback dates if needed
+            recent_missing = [d for d in candidate_dates[:lookback_trade_days] if d not in past_pools]
+            fallback_missing = [d for d in candidate_dates[lookback_trade_days:] if d not in past_pools]
+            shortfall = max(0, lookback_trade_days - sum(1 for rows in past_pools.values() if rows))
+            needed_fetch = recent_missing + fallback_missing[: max(0, shortfall - len(recent_missing) + 1)]
+        if needed_fetch:
+            def _fetch_one(d: str) -> tuple[str, list[dict[str, Any]]]:
+                try:
+                    items = self._fetch_em_pool("getTopicZTPool", "ZT", d, "lbc:desc", 250)
+                    compact = [
+                        {
+                            "code": it.code,
+                            "name": it.name,
+                            "lbc": it.limit_up_days,
+                            "amount_yi": it.amount_yi,
+                            "industry": it.industry,
+                        }
+                        for it in items
+                    ]
+                    return d, compact
+                except Exception:
+                    return d, []
+
+            with ThreadPoolExecutor(max_workers=min(len(needed_fetch), 4)) as ex:
+                for d, compact in ex.map(_fetch_one, needed_fetch):
+                    if compact:
+                        past_pools[d] = compact
+                        if self.db is not None:
+                            try:
+                                self.db.save_cached_zt_pool(d, compact)
+                            except Exception:
+                                pass
+
+        # Keep the most recent `lookback_trade_days` non-empty past trading days + today
+        valid_past_dates = sorted((d for d, rows in past_pools.items() if rows), reverse=True)[:lookback_trade_days]
+
+        profile: dict[str, dict[str, Any]] = {}
+        # Aggregate past trading days (oldest -> newest)
+        for d in sorted(valid_past_dates):
+            for row in past_pools[d]:
+                code = _normalize_code(row.get("code", ""))
+                if len(code) != 6:
+                    continue
+                lbc = _to_int(row.get("lbc"), 1)
+                rec = profile.setdefault(
+                    code,
+                    {
+                        "code": code,
+                        "name": str(row.get("name", "")).strip(),
+                        "zt_days_5d": 0,
+                        "max_lbc_5d": 0,
+                        "latest_lbc": 0,
+                        "last_zt_date": "",
+                        "industry": str(row.get("industry", "")).strip(),
+                    },
+                )
+                rec["zt_days_5d"] += 1
+                rec["max_lbc_5d"] = max(rec["max_lbc_5d"], lbc)
+                rec["latest_lbc"] = lbc
+                rec["last_zt_date"] = d
+                if not rec["industry"] and row.get("industry"):
+                    rec["industry"] = str(row.get("industry", "")).strip()
+
+        # Merge today's live ZT pool
+        for it in today_zt_pool:
+            code = it.code
+            lbc = max(it.limit_up_days, 1)
+            rec = profile.setdefault(
+                code,
+                {
+                    "code": code,
+                    "name": it.name,
+                    "zt_days_5d": 0,
+                    "max_lbc_5d": 0,
+                    "latest_lbc": 0,
+                    "last_zt_date": "",
+                    "industry": it.industry,
+                },
+            )
+            if rec["last_zt_date"] != base_yyyymmdd:
+                rec["zt_days_5d"] += 1
+            rec["max_lbc_5d"] = max(rec["max_lbc_5d"], lbc)
+            rec["latest_lbc"] = lbc
+            rec["last_zt_date"] = base_yyyymmdd
+            if not rec["industry"] and it.industry:
+                rec["industry"] = it.industry
+
+        return profile
+
     def fetch_market_snapshot(
         self,
         session: SessionType,
@@ -889,7 +1030,10 @@ class LiveMarketDataProvider(DataProvider):
         concept_boards: list[ConceptBoard] = []
         sina_candidate_codes: list[str] = []
 
-        # Concurrent multi-channel recall
+        # Concurrent multi-channel recall:
+        #   - Official EastMoney sentiment/limit pools + Top-100 popularity
+        #   - Whole-market capacity (hs_a amount Top-100) + ChiNext/STAR/Shenwan Tech capacity cores
+        #   - Intraday breakout discovery (hs_a gainers + tech concept gainers)
         tasks: dict[str, Any] = {}
         with ThreadPoolExecutor(max_workers=self.max_workers) as ex:
             tasks["zt"] = ex.submit(self._fetch_em_pool, "getTopicZTPool", "ZT", resolved_date, "fbt:asc", 250)
@@ -899,10 +1043,12 @@ class LiveMarketDataProvider(DataProvider):
             tasks["yzt"] = ex.submit(self._fetch_em_pool, "getYesterdayZTPool", "YZT", resolved_date, "zs:desc", 200)
             tasks["pop"] = ex.submit(self._fetch_popularity_rank, 100)
             tasks["concepts"] = ex.submit(self._fetch_sina_concepts)
+            tasks["sina_amount"] = ex.submit(self._fetch_sina_node_codes, "hs_a", "amount", 100)
             tasks["sina_gainers"] = ex.submit(self._fetch_sina_node_codes, "hs_a", "changepercent", 80)
-            tasks["sina_amount"] = ex.submit(self._fetch_sina_node_codes, "hs_a", "amount", 80)
+            for node, lim in SINA_TECH_CAPACITY_NODES:
+                tasks[f"sina_cap_{node}"] = ex.submit(self._fetch_sina_node_codes, node, "amount", lim)
             for node in SINA_TECH_NODES:
-                tasks[f"sina_{node}"] = ex.submit(self._fetch_sina_node_codes, node, "changepercent", 25)
+                tasks[f"sina_chg_{node}"] = ex.submit(self._fetch_sina_node_codes, node, "changepercent", 15)
 
             for key, fut in tasks.items():
                 try:
@@ -960,11 +1106,23 @@ class LiveMarketDataProvider(DataProvider):
                     f"【{stage_hint}】已融合上一交易日({prev_date})涨停/炸板连板底池 + 当前实时盘前/竞价报价，绝不漏掉弱转强与竞价抢筹核心。"
                 )
 
-        # Merge all recalled candidate codes (excluding pure DT stocks unless also in pop/other pools)
+        # Rolling 5-trading-day official ZT dragon profile (cached in SQLite for instant subsequent scans!)
+        recent_zt_5d = self._fetch_recent_5d_zt_history(resolved_date, zt_pool, lookback_trade_days=4)
+        rolling_dragon_codes = [
+            rec["code"]
+            for rec in sorted(
+                (r for r in recent_zt_5d.values() if r.get("max_lbc_5d", 0) >= 2 or r.get("zt_days_5d", 0) >= 2),
+                key=lambda r: (r.get("max_lbc_5d", 0), r.get("zt_days_5d", 0), r.get("last_zt_date", "")),
+                reverse=True,
+            )[:120]
+        ]
+
+        # Merge all recalled candidate codes (prioritizing 5d multi-board dragons, pools, capacity cores & pop)
         candidate_codes: list[str] = []
-        for item in popularity_rank:
-            candidate_codes.append(item.code)
+        candidate_codes.extend(rolling_dragon_codes)
         for item in zt_pool + zb_pool + qs_pool + yzt_pool:
+            candidate_codes.append(item.code)
+        for item in popularity_rank:
             candidate_codes.append(item.code)
         candidate_codes.extend(sina_candidate_codes)
         unique_codes = list(dict.fromkeys(candidate_codes))
@@ -996,11 +1154,14 @@ class LiveMarketDataProvider(DataProvider):
             if synth_yzt:
                 yzt_pool = synth_yzt
 
-        # Attach industry hints from ZT/ZB/QS/YZT pools where available
+        # Attach industry hints from ZT/ZB/QS/YZT/5d-ZT pools where available
         industry_map: dict[str, str] = {}
         for item in zt_pool + zb_pool + qs_pool + yzt_pool:
             if item.industry and item.code not in industry_map:
                 industry_map[item.code] = item.industry
+        for code, rec in recent_zt_5d.items():
+            if rec.get("industry") and code not in industry_map:
+                industry_map[code] = rec["industry"]
         for code, quote in quotes.items():
             if not quote.industry and code in industry_map:
                 quote.industry = industry_map[code]
@@ -1025,5 +1186,6 @@ class LiveMarketDataProvider(DataProvider):
             popularity_rank=popularity_rank,
             concept_boards=concept_boards,
             quotes=quotes,
+            recent_zt_5d=recent_zt_5d,
             warnings=warnings,
         )

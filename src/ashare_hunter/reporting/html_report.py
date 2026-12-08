@@ -39,7 +39,11 @@ def _render_candidate_card(c: StockCandidate) -> str:
     esc = html.escape
     pct_cls = "up" if c.pct_chg > 0 else ("down" if c.pct_chg < 0 else "flat")
     pop_badge = f"东财人气 #{c.popularity_rank}" if c.popularity_rank else "大资金关注"
-    board_badge = f"{c.limit_up_days}连板" if c.limit_up_days > 0 else ("盘中炸板" if c.is_broken_limit else c.board_label)
+    board_badge = (
+        f"{c.limit_up_days}连板"
+        if c.limit_up_days > 0
+        else ("盘中炸板" if c.is_broken_limit else (f"休整(近5日{c.max_lbc_5d}板)" if c.max_lbc_5d >= 2 else c.board_label))
+    )
     concepts_html = "".join(f'<span class="chip">{esc(x)}</span>' for x in c.matched_concepts[:6])
     reasons_html = "".join(f"<li>{esc(r)}</li>" for r in c.reasons)
     risks_html = "".join(f'<li class="risk-item">{esc(r)}</li>' for r in c.risk_flags)
@@ -68,12 +72,12 @@ def _render_candidate_card(c: StockCandidate) -> str:
 
       <div class="metrics-strip">
         <div><label>综合分</label><strong>{c.score.composite_score:.1f}</strong></div>
+        <div><label>龙头底蕴</label><strong>{c.score.dragon_status_score:.1f}</strong></div>
         <div><label>人气分</label><strong>{c.score.popularity_score:.1f}</strong></div>
         <div><label>领涨分</label><strong>{c.score.rally_score:.1f}</strong></div>
         <div><label>成交额</label><strong>{c.amount_yi:.1f}亿</strong></div>
         <div><label>换手率</label><strong>{c.turnover_pct:.1f}%</strong></div>
         <div><label>量比</label><strong>{c.volume_ratio:.2f}</strong></div>
-        <div><label>均价偏离</label><strong>{c.tech.vwap_diff_pct:+.2f}%</strong></div>
         <div><label>5日乖离</label><strong>{c.tech.bias_ma5_pct:+.1f}%</strong></div>
       </div>
 

@@ -193,6 +193,7 @@ class MarketSnapshot(BaseModel):
     stock_concepts: dict[str, StockConcepts] = Field(default_factory=dict)
     minute_bars: dict[str, list[MinuteBar]] = Field(default_factory=dict)
     daily_bars: dict[str, list[DailyBar]] = Field(default_factory=dict)
+    recent_zt_5d: dict[str, dict[str, Any]] = Field(default_factory=dict)  # 近5个交易日官方涨停池历史龙头档案
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -276,6 +277,7 @@ class ScoreBreakdown(BaseModel):
     rally_pioneer_part: float = 0.0
     rally_trend_part: float = 0.0
 
+    dragon_status_score: float = 0.0   # 慢变量龙头底蕴分 (0-100)：近5-20日多日身位+超额主升+5日均额容量+趋势结构，盘中极稳
     theme_resonance_score: float = 0.0
     buyability_score: float = 0.0
     risk_penalty: float = 0.0
@@ -434,7 +436,10 @@ class StockCandidate(BaseModel):
     tradeability: TradeabilityAssessment = Field(default_factory=TradeabilityAssessment)
     execution_playbook: ExecutionPlaybook = Field(default_factory=ExecutionPlaybook)
     continuity_count: int = 1       # 同交易日内连续入选核心池次数（防盘中频繁换血）
-    continuity_tag: str = ""        # 如 "当日核心留存(连续2次)" / "今日新晋"
+    continuity_tag: str = ""        # 如 "跨3日主线核心 · 当日留存" / "核心留存(连续2次)" / "盘中新晋"
+    max_lbc_5d: int = 0             # 近5个交易日最高连板高度（休整日仍保留真实空间身位）
+    zt_days_5d: int = 0             # 近5个交易日涨停天数
+    multi_day_days: int = 1         # 近5个交易日跨日留存天数
 
 
 class LadderTier(BaseModel):

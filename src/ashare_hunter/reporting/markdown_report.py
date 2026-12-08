@@ -7,12 +7,16 @@ from ashare_hunter.models import ScanReport, SessionType, StockCandidate
 
 def _fmt_stock_row(idx: int, s: StockCandidate) -> str:
     pop_str = f"#{s.popularity_rank}" if s.popularity_rank else "-"
-    board_tag = f"{s.limit_up_days}板" if s.limit_up_days > 0 else ("炸板" if s.is_broken_limit else "-")
+    board_tag = (
+        f"{s.limit_up_days}板"
+        if s.limit_up_days > 0
+        else ("炸板" if s.is_broken_limit else (f"5日{s.max_lbc_5d}板" if s.max_lbc_5d >= 2 else "-"))
+    )
     return (
         f"| {idx} | **{s.name}** (`{s.code}`) | {s.board_label} | {s.primary_theme_name} | "
         f"**{s.leader_role}** | `{s.buy_strategy}` | {s.price:.2f} | **{s.pct_chg:+.2f}%** | "
         f"{s.amount_yi:.1f}亿 | {s.turnover_pct:.1f}% | {pop_str} | {board_tag} | "
-        f"**{s.score.composite_score:.1f}** (人{s.score.popularity_score:.0f}/领{s.score.rally_score:.0f}) |"
+        f"**{s.score.composite_score:.1f}** (底{s.score.dragon_status_score:.0f}/人{s.score.popularity_score:.0f}/领{s.score.rally_score:.0f}) |"
     )
 
 

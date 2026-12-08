@@ -156,7 +156,47 @@ class HunterDatabase:
                     payload_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS historical_zt_pools (
+                    trade_date TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
+            )
+
+    def get_cached_zt_pool(self, trade_date: str) -> list[dict[str, Any]] | None:
+        key = str(trade_date or "").strip()
+        if not key:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM historical_zt_pools WHERE trade_date = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                data = json.loads(row["payload_json"])
+                return data if isinstance(data, list) else None
+            except Exception:
+                return None
+
+    def save_cached_zt_pool(self, trade_date: str, items: list[dict[str, Any]]) -> None:
+        key = str(trade_date or "").strip()
+        if not key or not items:
+            return
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO historical_zt_pools (trade_date, payload_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(trade_date) DO UPDATE SET
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                (key, json.dumps(items, ensure_ascii=False), now),
             )
 
     def get_cached_concepts(self, codes: list[str], ttl_days: int = 7) -> dict[str, StockConcepts]:
