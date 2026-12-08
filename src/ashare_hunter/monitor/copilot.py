@@ -459,19 +459,19 @@ def _evaluate_benchmark(
     seal_yi = quote.bid1_seal_yi
 
     if quote.is_limit_up and seal_yi >= 0.35:
-        sig_code, sig_label, urgency = "BENCHMARK_OK", "风向标封单稳固", "normal"
+        sig_code, sig_label, action_verb, urgency = "BENCHMARK_OK", "风向标封单稳固", "主线稳固", "normal"
         guidance = f"买一封单 {seal_yi:.2f} 亿坚挺封死，{watch.primary_theme_name} 主线情绪稳固，同主线可买标的胜率提升。"
         checks = [ConditionCheck(label="封板状态", status="pass", detail=f"封死涨停，买一封单 {seal_yi:.2f} 亿")]
     elif quote.is_limit_up:
-        sig_code, sig_label, urgency = "BENCHMARK_OK", "风向标封板偏薄", "medium"
+        sig_code, sig_label, action_verb, urgency = "BENCHMARK_OK", "风向标封板偏薄", "留意封单", "medium"
         guidance = f"虽封涨停但封单偏薄（{seal_yi:.2f} 亿），密切留意是否随时开板分歧。"
         checks = [ConditionCheck(label="封板状态", status="warn", detail=f"封单仅 {seal_yi:.2f} 亿，注意分歧")]
     elif quote.pct_chg >= 4.0 and vwap_diff >= -0.5:
-        sig_code, sig_label, urgency = "BENCHMARK_WARN", "风向标开板换手", "warn"
+        sig_code, sig_label, action_verb, urgency = "BENCHMARK_WARN", "风向标开板换手", "控仓防分歧", "warn"
         guidance = f"风向标开板分歧（现涨 {quote.pct_chg:+.2f}%），同主线标的切忌盲目追高，观察能否回封稳住板块。"
         checks = [ConditionCheck(label="封板状态", status="warn", detail=f"已开板换手，现涨 {quote.pct_chg:+.2f}%")]
     else:
-        sig_code, sig_label, urgency = "BENCHMARK_WARN", "风向标走弱预警", "danger"
+        sig_code, sig_label, action_verb, urgency = "BENCHMARK_WARN", "风向标走弱预警", "防范退潮", "danger"
         guidance = f"风向标大幅回落/核按钮（现 {quote.pct_chg:+.2f}%），{watch.primary_theme_name} 板块有退潮风险，立刻收紧同主线买入仓位！"
         checks = [ConditionCheck(label="封板状态", status="fail", detail=f"走弱至 {quote.pct_chg:+.2f}%，板块承压")]
 
@@ -499,6 +499,7 @@ def _evaluate_benchmark(
         volume_status_label=f"封单{seal_yi:.2f}亿" if quote.is_limit_up else "开板换手",
         signal_code=sig_code,
         signal_label=sig_label,
+        action_verb=action_verb,
         urgency=urgency,
         guidance=guidance,
         checks=checks,
@@ -525,6 +526,13 @@ def _evaluate_watch_stock(
     vwap_diff = round(((quote.price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
     is_20cm = watch.board in (BoardType.CHINEXT, BoardType.STAR)
     is_limit_down = quote.limit_down_price > 0 and quote.price <= quote.limit_down_price + 0.015
+    limit_up_p = (
+        quote.limit_up_price
+        if quote.limit_up_price > 0
+        else (round(quote.prev_close * (1.20 if is_20cm else 1.10), 2) if quote.prev_close > 0 else 0.0)
+    )
+    touched_limit_up = limit_up_p > 0 and quote.high >= limit_up_p * 0.996 and not quote.is_limit_up
+    is_tail_session = phase == "尾盘风控"
 
     vol_pct, vol_label, vol_check = _evaluate_volume_progress(watch, quote, phase, elapsed_frac)
 
@@ -558,52 +566,183 @@ def _evaluate_watch_stock(
 
     sig_code = "WAIT"
     sig_label = "等待确认"
+    action_verb = "观望等待"
     urgency = "normal"
     guidance = ""
+    sell_hint = ""
     suggested_range = f"{min(vwap, quote.price):.2f}~{max(vwap, quote.price):.2f}"
     price_check = ConditionCheck(label="价位条件", status="wait", detail=f"现价 {quote.price:.2f}（{quote.pct_chg:+.2f}%）观察中")
 
     # ==================================================================
-    # BRANCH A: User is already HOLDING this stock -> Take-Profit / Stop-Loss Copilot
+    # BRANCH A: User is HOLDING this stock -> Complete 8-Scenario Sell / Take-Profit Engine
     # ==================================================================
     if watch.holding:
         pnl_txt = f"当前浮盈 {pnl_pct:+.2f}%" if pnl_pct is not None else f"今日 {quote.pct_chg:+.2f}%"
-        if quote.price <= stop_ref or (pnl_pct is not None and pnl_pct <= -6.0) or is_limit_down:
-            sig_code, sig_label, urgency = "ABORT", "持仓破位 · 止损预警", "danger"
-            price_check = ConditionCheck(label="持仓风控", status="fail", detail=f"跌破止损线 {stop_ref:.2f}（{pnl_txt}）")
-            guidance = f"【持仓止损警告】现价 {quote.price:.2f} 已跌破计划止损位 {stop_ref:.2f}（{pnl_txt}），严禁扛单，按纪律果断减仓/止损！"
+        eff_pnl = pnl_pct if pnl_pct is not None else quote.pct_chg
+        stop_pnl_cap = -7.5 if is_20cm else -6.0
+
+        # Sell #1: Hard stop-loss / limit-down / deep drawdown -> SELL_NOW
+        if quote.price <= stop_ref or (pnl_pct is not None and pnl_pct <= stop_pnl_cap) or is_limit_down:
+            sig_code, sig_label, action_verb, urgency = "SELL_NOW", "触及止损 · 立即清仓", "立即清仓", "danger"
+            price_check = ConditionCheck(label="止损红线", status="fail", detail=f"击穿止损位 {stop_ref:.2f}（{pnl_txt}）")
+            guidance = (
+                f"【立即止损清仓】现价 {quote.price:.2f} 已跌破计划止损线 {stop_ref:.2f}（{pnl_txt}），"
+                f"严禁幻想扛单或补仓，按纪律果断清仓保住本金！"
+            )
+
+        # Sell #2: Heavy-volume breakdown / post-broken-board plunge -> SELL_NOW
+        elif (
+            not quote.is_limit_up
+            and vwap_diff <= -1.6
+            and (pb_high >= 4.5 or (touched_limit_up and pb_high >= 3.0))
+            and (vol_pct >= 125.0 or up_ratio <= 46.0)
+        ):
+            sig_code, sig_label, action_verb, urgency = "SELL_NOW", "放量破位 · 立即清仓", "立即清仓", "danger"
+            price_check = ConditionCheck(label="破位风控", status="fail", detail=f"高点回撤 {pb_high:.1f}% 且破均价 {vwap:.2f}（{vwap_diff:+.1f}%）")
+            guidance = (
+                f"【放量破位清仓】自高点 {quote.high:.2f} 剧烈回撤 {pb_high:.1f}% 并有效跌破分时均价 {vwap:.2f}（{pnl_txt}），"
+                f"主力派发信号明确，立即清仓止盈/止损，严防尾盘踩踏！"
+            )
+
+        # Sell #3: Deep weak low-open failing to reclaim VWAP after morning confirmation -> SELL_NOW
+        elif (
+            not quote.is_limit_up
+            and open_pct <= (-4.0 if is_20cm else -3.0)
+            and vwap_diff <= -0.8
+            and phase in ("上午主攻", "午后实操", "尾盘风控")
+            and quote.pct_chg <= -2.0
+        ):
+            sig_code, sig_label, action_verb, urgency = "SELL_NOW", "低开反抽无力 · 清仓", "立即清仓", "danger"
+            price_check = ConditionCheck(label="低开风控", status="fail", detail=f"低开 {open_pct:+.1f}% 且持续压制在均价 {vwap:.2f} 下方")
+            guidance = (
+                f"【低开破位清仓】今日大幅低开 {open_pct:+.1f}% 且至今无力站回分时均价 {vwap:.2f}（现 {quote.pct_chg:+.2f}%，{pnl_txt}），"
+                f"资金离场意愿坚决，反抽均价附近果断清仓离场！"
+            )
+
+        # Sell #4: Tail-session (14:30+) breakdown below both MA5 and VWAP -> SELL_NOW
+        elif not quote.is_limit_up and is_tail_session and quote.price < ma5_ref * 0.992 and vwap_diff <= -0.8:
+            sig_code, sig_label, action_verb, urgency = "SELL_NOW", "尾盘破位 · 清仓避核", "立即清仓", "danger"
+            price_check = ConditionCheck(label="尾盘风控", status="fail", detail=f"14:30后同时失守均价 {vwap:.2f} 与 MA5({ma5_ref:.2f})")
+            guidance = (
+                f"【尾盘破位清仓】尾盘同时失守分时均价 {vwap:.2f} 与 5日线 {ma5_ref:.2f}（{pnl_txt}），"
+                f"次日极易低开核按钮，尾盘果断清仓回避隔夜风险！"
+            )
+
+        # Hold / Thin-seal alert when currently sealed at Limit-Up
         elif quote.is_limit_up:
-            sig_code, sig_label, urgency = "HOLD", "涨停持仓 · 盯封单", "normal"
-            price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"涨停封板（封单 {quote.bid1_seal_yi:.2f}亿，{pnl_txt}）")
-            guidance = f"【持仓享受溢价】已封涨停（买一封单 {quote.bid1_seal_yi:.2f} 亿，{pnl_txt}），继续格局持有；若午后放巨量反复炸板则可锁利减半。"
-        elif (pnl_pct is not None and pnl_pct >= 7.0) and (pb_high >= 3.2 or vwap_diff < -0.6 or theme_bm_warn):
-            sig_code, sig_label, urgency = "TAKE_PROFIT", "冲高回落 · 分批止盈", "warn"
-            price_check = ConditionCheck(label="止盈触发", status="warn", detail=f"高点回撤 {pb_high:.1f}%，{pnl_txt}")
-            guidance = f"【建议分批止盈】{pnl_txt}，盘中自高点 {quote.high:.2f} 回撤 {pb_high:.1f}% 且承接走弱，建议先落袋一半利润，余仓以分时均价 {vwap:.2f} 做移动止盈。"
-        elif vwap_diff >= -0.5 and quote.price >= ma5_ref * 0.99:
-            sig_code, sig_label, urgency = "HOLD", "持仓健康 · 沿均线拿", "normal"
-            price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"站稳均线支撑（{pnl_txt}）")
-            guidance = f"【继续持有】{pnl_txt}，现价稳在分时均价 {vwap:.2f} 与 MA5({ma5_ref:.2f}) 上方，以 {stop_ref:.2f} 作为防守线持有观察。"
+            if quote.bid1_seal_yi > 0 and quote.bid1_seal_yi < 0.25 and vol_pct >= 150.0:
+                sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "封单变薄 · 警惕炸板", "准备减半", "warn"
+                price_check = ConditionCheck(label="封板风控", status="warn", detail=f"封单仅 {quote.bid1_seal_yi:.2f}亿 且量能放大({vol_pct:.0f}%)")
+                guidance = (
+                    f"【涨停封单变薄预警】虽在涨停板（{pnl_txt}），但买一封单已减至 {quote.bid1_seal_yi:.2f} 亿，"
+                    f"请盯紧盘口随时做好炸板先兑现一半利润的准备！"
+                )
+            else:
+                sig_code, sig_label, action_verb, urgency = "HOLD", "涨停持仓 · 继续格局", "继续格局", "normal"
+                price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"涨停封死（封单 {quote.bid1_seal_yi:.2f}亿，{pnl_txt}）")
+                guidance = (
+                    f"【持仓享受溢价】已封死涨停（买一封单 {quote.bid1_seal_yi:.2f} 亿，{pnl_txt}），继续格局锁仓；"
+                    f"仅在反复放巨量炸板回封无力时减半锁利。"
+                )
+
+        # Sell #5: Broken limit-up (盘中触板后炸板开板) -> TAKE_PROFIT
+        elif touched_limit_up:
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "炸板分歧 · 先卖一半", "先卖一半", "warn"
+            price_check = ConditionCheck(label="炸板卖出", status="warn", detail=f"触及涨停 {limit_up_p:.2f} 后炸板，回撤 {pb_high:.1f}%")
+            guidance = (
+                f"【炸板减半锁利】盘中冲板未封住（高点回撤 {pb_high:.1f}%，{pnl_txt}），立刻先卖出一半锁定利润；"
+                f"余仓若 15 分钟内无法放量回封或跌破分时均价 {vwap:.2f} 则全部清仓！"
+            )
+
+        # Sell #6: Active spike-into-profit / target-hit high-sell (主动卖在一致高潮!) -> TAKE_PROFIT
+        elif (
+            eff_pnl >= (11.0 if is_20cm else 6.5)
+            or quote.pct_chg >= (12.0 if is_20cm else 7.2)
+            or (quote.price >= res_ref * 1.005 and eff_pnl >= 4.0)
+        ) and (
+            vwap_diff >= 3.2
+            or pb_high >= 2.2
+            or quote.price >= res_ref * 1.005
+            or vol_pct >= 185.0
+            or theme_bm_warn
+        ):
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "冲高止盈 · 先卖一半", "先卖一半", "warn"
+            price_check = ConditionCheck(label="主动止盈", status="warn", detail=f"{pnl_txt}，偏离均价 {vwap_diff:+.1f}% / 回撤 {pb_high:.1f}%")
+            guidance = (
+                f"【主动高抛止盈】{pnl_txt}（现价 {quote.price:.2f}，高点 {quote.high:.2f}，偏均价 {vwap_diff:+.1f}%），"
+                f"已进入一致冲高/阻力兑现区，建议主动先卖一半落袋为安，余仓以分时均价 {vwap:.2f} 做移动止盈！"
+            )
+
+        # Sell #7a: Profit pullback -> TAKE_PROFIT
+        elif eff_pnl >= 2.0 and pb_high >= 2.8 and (vwap_diff < 0.0 or up_ratio < 48.0):
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "冲高回落 · 分批止盈", "先卖一半", "warn"
+            price_check = ConditionCheck(label="止盈触发", status="warn", detail=f"高点回撤 {pb_high:.1f}%，攻量 {up_ratio:.0f}%（{pnl_txt}）")
+            guidance = (
+                f"【冲高回落止盈】{pnl_txt}，自高点 {quote.high:.2f} 回撤 {pb_high:.1f}% 且承接转弱，"
+                f"建议先卖一半保住利润，余仓跌破均价 {vwap:.2f} 全部止盈。"
+            )
+
+        # Sell #7b: Blow-off volume stall (天量/爆量滞涨) -> TAKE_PROFIT
+        elif vol_pct >= 195.0 and pb_high >= 2.2 and (up_ratio < 52.0 or vwap_diff < 0.5):
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "爆量滞涨 · 逢高减仓", "逢高减仓", "warn"
+            price_check = ConditionCheck(label="量价背离", status="warn", detail=f"量能达基准 {vol_pct:.0f}% 但滞涨回撤 {pb_high:.1f}%")
+            guidance = (
+                f"【爆量滞涨减仓】成交放巨量（计划进度 {vol_pct:.0f}%）却滞涨回撤 {pb_high:.1f}%（{pnl_txt}），"
+                f"警惕主力高位派发，建议逢反抽先减仓一半，跌破 {vwap:.2f} 清仓！"
+            )
+
+        # Sell #7c: Theme benchmark warning (板块风向标退潮连带减仓) -> TAKE_PROFIT
+        elif theme_bm_warn:
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "风向标走弱 · 锁利减半", "先卖一半", "warn"
+            price_check = ConditionCheck(label="板块风控", status="warn", detail=f"{watch.primary_theme_name}风向标走弱，防后排补跌")
+            guidance = (
+                f"【板块退潮防守】{watch.primary_theme_name}情绪风向标已炸板/走弱（{pnl_txt}），"
+                f"避免主线分歧被带崩，建议先减半锁定主动权，余仓严守均价 {vwap:.2f}！"
+            )
+
+        # Sell #7d: Tail-session unsealed profit fade -> TAKE_PROFIT
+        elif is_tail_session and eff_pnl >= 3.0 and pb_high >= 1.8:
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "尾盘不封板 · 兑现一半", "先卖一半", "warn"
+            price_check = ConditionCheck(label="尾盘止盈", status="warn", detail=f"14:30后未封板且回撤 {pb_high:.1f}%（{pnl_txt}）")
+            guidance = (
+                f"【尾盘兑现止盈】14:30 尾盘未能封板且自高点回撤 {pb_high:.1f}%（{pnl_txt}），"
+                f"防尾盘获利盘抢跑，先卖一半落袋，余仓留底看次日溢价！"
+            )
+
+        # Healthy hold above VWAP & MA5
+        elif vwap_diff >= -0.45 and quote.price >= ma5_ref * 0.992:
+            sig_code, sig_label, action_verb, urgency = "HOLD", "持仓健康 · 沿均线格局", "继续格局", "normal"
+            price_check = ConditionCheck(label="持仓状态", status="pass", detail=f"站稳分时均价 {vwap:.2f} 与 MA5({ma5_ref:.2f})（{pnl_txt}）")
+            guidance = (
+                f"【继续持有格局】{pnl_txt}，现价稳居分时均价 {vwap:.2f} 与 MA5({ma5_ref:.2f}) 上方，"
+                f"移动止盈锚 {vwap:.2f}、硬止损防守 {stop_ref:.2f}。"
+            )
+
+        # Sell #8: Below VWAP / MA5 defensive trim -> TAKE_PROFIT
         else:
-            sig_code, sig_label, urgency = "TAKE_PROFIT", "跌破均线 · 减仓防守", "warn"
-            price_check = ConditionCheck(label="持仓风控", status="warn", detail=f"跌破分时均线 {vwap:.2f}（{pnl_txt}）")
-            guidance = f"【注意减仓保护】{pnl_txt}，现价跌破分时均价 {vwap:.2f}，若反抽均价线无力翻上可先减半锁定主动权，跌破 {stop_ref:.2f} 清仓。"
+            sig_code, sig_label, action_verb, urgency = "TAKE_PROFIT", "跌破均线 · 减仓防守", "减仓防守", "warn"
+            price_check = ConditionCheck(label="均线防守", status="warn", detail=f"跌破分时均价 {vwap:.2f}（{vwap_diff:+.2f}%，{pnl_txt}）")
+            guidance = (
+                f"【均线破位减仓】{pnl_txt}，现价已跌破分时均价 {vwap:.2f}，若 10 分钟内反抽均价无力翻上立刻减半防守，"
+                f"有效跌破 {stop_ref:.2f} 无条件清仓！"
+            )
 
     # ==================================================================
-    # BRANCH B: Looking for BUY ENTRY based on auction/midday/close plan
+    # BRANCH B: Looking for BUY ENTRY + Proactive Sell Hint if user holds it
     # ==================================================================
     elif quote.is_limit_up:
-        sig_code, sig_label, urgency = "HOLD", "已封涨停 · 勿硬排", "normal"
+        sig_code, sig_label, action_verb, urgency = "HOLD", "已封涨停 · 勿硬排", "勿硬排板", "normal"
         price_check = ConditionCheck(label="价位条件", status="warn", detail=f"已涨停封死（买一封单 {quote.bid1_seal_yi:.2f}亿）")
         guidance = f"现已封死涨停（买一封单 {quote.bid1_seal_yi:.2f} 亿），普通通道排板难成交；作为同主线强弱锚，若开板回踩均价 {vwap:.2f} 承接强再观察回封。"
 
     elif quote.price <= stop_ref or is_limit_down or quote.pct_chg <= (-7.0 if is_20cm else -5.0):
-        sig_code, sig_label, urgency = "ABORT", "破位/核按钮 · 放弃", "danger"
+        sig_code, sig_label, action_verb, urgency = "ABORT", "破位/核按钮 · 放弃", "坚决放弃", "danger"
         price_check = ConditionCheck(label="价位条件", status="fail", detail=f"跌破计划止损位 {stop_ref:.2f}（现 {quote.pct_chg:+.2f}%）")
         guidance = f"【放弃介入】现价 {quote.price:.2f}（{quote.pct_chg:+.2f}%）已跌破防守位 {stop_ref:.2f}，明显不及预期，坚决回避接飞刀！"
+        sell_hint = f"若已持有该股：已击穿止损位 {stop_ref:.2f}（现 {quote.pct_chg:+.2f}%），触发立即清仓红线，切忌扛单！"
 
     elif (not is_20cm and (open_pct >= 7.5 or quote.pct_chg >= 8.9)) or (is_20cm and (open_pct >= 13.0 or quote.pct_chg >= 17.0)) or vwap_diff >= 4.2:
-        sig_code, sig_label, urgency = "AVOID_CHASE", "高开/急拉 · 严禁追高", "warn"
+        sig_code, sig_label, action_verb, urgency = "AVOID_CHASE", "高开/急拉 · 严禁追高", "严禁追高", "warn"
         suggested_range = f"{vwap:.2f}~{round(vwap * 1.015, 2):.2f}"
         if vwap_diff >= 4.2:
             price_check = ConditionCheck(label="价位条件", status="warn", detail=f"偏离均价 {vwap_diff:+.2f}%（涨幅 {quote.pct_chg:+.2f}%）过远")
@@ -611,6 +750,7 @@ def _evaluate_watch_stock(
         else:
             price_check = ConditionCheck(label="价位条件", status="warn", detail=f"开盘 {open_pct:+.2f}% / 现涨 {quote.pct_chg:+.2f}% 过高")
             guidance = f"【切忌直线追高】当前高开/涨幅已达 {quote.pct_chg:+.2f}%（开盘 {open_pct:+.2f}%），直接追高盈亏比极差；耐心等回踩分时均价 {suggested_range} 缩量承接再看。"
+        sell_hint = f"若已持有该股：当前急拉冲高（现涨 {quote.pct_chg:+.2f}% / 偏均价 {vwap_diff:+.1f}%），正是主动高抛先卖一半落袋的良机！"
 
     else:
         strat = watch.buy_strategy
@@ -618,11 +758,11 @@ def _evaluate_watch_stock(
         if strat in ("次日换手接力", "竞价换手接力"):
             if phase == "集合竞价":
                 if 1.2 <= open_pct <= 5.8 and vol_check.status == "pass":
-                    sig_code, sig_label, urgency = "READY", "竞价达标 · 准备接力", "medium"
+                    sig_code, sig_label, action_verb, urgency = "READY", "竞价达标 · 准备接力", "准备介入", "medium"
                     price_check = ConditionCheck(label="竞价开幅", status="pass", detail=f"竞价高开 {open_pct:+.2f}%（理想 +1.5%~+5.5%）")
                     guidance = f"【竞价达标】高开 {open_pct:+.2f}% 且竞价量能 {quote.amount_yi:.2f} 亿落在理想区间；开盘后盯住分时均价 {vwap:.2f} 承接，不破均线或放量翻红可博弈接力。"
                 elif open_pct < -2.0:
-                    sig_code, sig_label, urgency = "ABORT", "竞价低开 · 不及预期", "danger"
+                    sig_code, sig_label, action_verb, urgency = "ABORT", "竞价低开 · 不及预期", "坚决放弃", "danger"
                     price_check = ConditionCheck(label="竞价开幅", status="fail", detail=f"低开 {open_pct:+.2f}%，接力承接偏弱")
                     guidance = f"【放弃接力】昨日涨停但今日竞价低开 {open_pct:+.2f}%，属不及预期；除非开盘 10 分钟内放量强力翻红，否则直接放弃。"
                 else:
@@ -630,12 +770,12 @@ def _evaluate_watch_stock(
                     guidance = f"竞价变动中（{open_pct:+.2f}%），9:25 确认开幅在 +1.5%~+5.5% 且成交达 {watch.plan_auction_min_yi:.2f} 亿以上再准备操作。"
             else:
                 if quote.pct_chg >= 1.5 and vwap_diff >= -0.4 and vol_check.status == "pass" and not theme_bm_warn:
-                    sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 换手接力", "high"
+                    sig_code, sig_label, action_verb, urgency = "BUY_NOW", "触发买点 · 换手接力", "买入首仓", "high"
                     price_check = ConditionCheck(label="价位条件", status="pass", detail=f"红盘走强 {quote.pct_chg:+.2f}%，站稳均价 {vwap:.2f}")
                     suggested_range = f"{vwap:.2f}~{round(min(quote.price * 1.008, vwap * 1.022), 2):.2f}"
                     guidance = f"【触发换手接力买点】放量站稳均价 {vwap:.2f} 且板块风向标稳定，可在 {suggested_range} 附近分批半路/承接介入，防守止损 {stop_ref:.2f}。"
                 elif quote.pct_chg < -1.5 and vwap_diff < -1.0:
-                    sig_code, sig_label, urgency = "ABORT", "接力走弱 · 放弃", "danger"
+                    sig_code, sig_label, action_verb, urgency = "ABORT", "接力走弱 · 放弃", "坚决放弃", "danger"
                     price_check = ConditionCheck(label="价位条件", status="fail", detail=f"翻绿走弱 {quote.pct_chg:+.2f}% 且破均线")
                     guidance = f"【放弃接力】高开低走或翻绿跌破分时均价 {vwap:.2f}，接力资金兑现明显，放弃操作。"
                 else:
@@ -645,16 +785,16 @@ def _evaluate_watch_stock(
         # --- Strategy 2: 次日弱转强观察 / 竞价弱转强 ---
         elif strat in ("次日弱转强观察", "竞价弱转强"):
             if open_pct <= -2.5 and quote.pct_chg < -0.5:
-                sig_code, sig_label, urgency = "ABORT", "低开核按钮 · 放弃", "danger"
+                sig_code, sig_label, action_verb, urgency = "ABORT", "低开核按钮 · 放弃", "坚决放弃", "danger"
                 price_check = ConditionCheck(label="弱转强确认", status="fail", detail=f"低开 {open_pct:+.2f}% 且未反抽翻红")
                 guidance = "【弱转强失败】今日低开低走核按钮，说明昨日分歧资金全面离场，坚决拉黑不抄底！"
             elif (open_pct >= 0.3 or quote.price >= watch.plan_vwap) and quote.pct_chg >= 1.2 and vwap_diff >= -0.3 and vol_check.status == "pass":
-                sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 弱转强确认", "high"
+                sig_code, sig_label, action_verb, urgency = "BUY_NOW", "触发买点 · 弱转强确认", "买入首仓", "high"
                 price_check = ConditionCheck(label="弱转强确认", status="pass", detail=f"超预期走强 {quote.pct_chg:+.2f}%，突破昨日均价 {watch.plan_vwap:.2f}")
                 suggested_range = f"{vwap:.2f}~{round(quote.price * 1.008, 2):.2f}"
                 guidance = f"【弱转强触发】今日超预期承接并站稳昨日均价 {watch.plan_vwap:.2f} / 今日均价 {vwap:.2f}，量能达标，可在 {suggested_range} 试错介入，破 {stop_ref:.2f} 止损。"
             elif open_pct >= 0.3 and phase == "集合竞价":
-                sig_code, sig_label, urgency = "READY", "竞价超预期 · 准备弱转强", "medium"
+                sig_code, sig_label, action_verb, urgency = "READY", "竞价超预期 · 准备弱转强", "准备介入", "medium"
                 price_check = ConditionCheck(label="竞价状态", status="pass", detail=f"竞价红盘高开 {open_pct:+.2f}%（超预期）")
                 guidance = f"【竞价超预期】昨日炸板分歧但今日竞价红盘高开 {open_pct:+.2f}%；开盘后 5–15 分钟若放量站上昨日均价 {watch.plan_vwap:.2f} 即触发弱转强买点。"
             else:
@@ -667,16 +807,16 @@ def _evaluate_watch_stock(
             near_vwap = abs(vwap_diff) <= 1.2
             if (near_ma5 or near_vwap) and quote.price > stop_ref and -2.8 <= quote.pct_chg <= 2.8 and vol_check.status != "fail":
                 if up_ratio >= 46.0 or quote.pct_chg >= -0.8:
-                    sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 支撑低吸", "high"
+                    sig_code, sig_label, action_verb, urgency = "BUY_NOW", "触发买点 · 支撑低吸", "分批低吸", "high"
                     price_check = ConditionCheck(label="支撑位置", status="pass", detail=f"回踩均线支撑区（MA5={ma5_ref:.2f} / 均价={vwap:.2f}）")
                     suggested_range = f"{min(ma5_ref, vwap):.2f}~{quote.price:.2f}"
                     guidance = f"【触发均线低吸】现价 {quote.price:.2f} 位于 MA5({ma5_ref:.2f}) / 分时均价({vwap:.2f}) 支撑区且量能温和，适合分批低吸潜伏，止损防守 {stop_ref:.2f}。"
                 else:
-                    sig_code, sig_label, urgency = "READY", "逼近支撑 · 等企稳", "medium"
+                    sig_code, sig_label, action_verb, urgency = "READY", "逼近支撑 · 等企稳", "准备低吸", "medium"
                     price_check = ConditionCheck(label="支撑位置", status="warn", detail=f"接近 MA5({ma5_ref:.2f})，但卖盘略多，等分时止跌")
                     guidance = f"已回踩至支撑区 {ma5_ref:.2f} 附近，等分时不再创新低且缩量走平后再下手低吸。"
             elif quote.pct_chg > 4.2:
-                sig_code, sig_label, urgency = "AVOID_CHASE", "冲高偏离 · 勿追高", "warn"
+                sig_code, sig_label, action_verb, urgency = "AVOID_CHASE", "冲高偏离 · 勿追高", "严禁追高", "warn"
                 price_check = ConditionCheck(label="支撑位置", status="warn", detail=f"已拉升 +{quote.pct_chg:.2f}%，偏离低吸位")
                 guidance = f"低吸标的不追脉冲急拉！等回踩分时均价 {vwap:.2f} 或 MA5({ma5_ref:.2f}) 附近再考虑。"
             else:
@@ -686,12 +826,12 @@ def _evaluate_watch_stock(
         # --- Strategy 4: 炸板回封观察 ---
         elif strat == "炸板回封观察":
             if vwap_diff >= 0.0 and quote.price >= res_ref * 0.965 and (vol_check.status == "pass" or mom_5m >= 0.8):
-                sig_code, sig_label, urgency = "BUY_NOW", "触发买点 · 资金回流", "high"
+                sig_code, sig_label, action_verb, urgency = "BUY_NOW", "触发买点 · 资金回流", "买入首仓", "high"
                 price_check = ConditionCheck(label="回流确认", status="pass", detail=f"放量上攻逼近前高 {res_ref:.2f}（5分涨速 {mom_5m:+.2f}%）")
                 suggested_range = f"{vwap:.2f}~{res_ref:.2f}"
                 guidance = f"【资金回流触发】站稳分时均价 {vwap:.2f} 并放量冲击前高 {res_ref:.2f}，可关注半路跟随或封板确认，防守 {stop_ref:.2f}。"
             elif vwap_diff < -1.5 and quote.pct_chg < 0.5:
-                sig_code, sig_label, urgency = "ABORT", "回流失败 · 放弃回封", "danger"
+                sig_code, sig_label, action_verb, urgency = "ABORT", "回流失败 · 放弃回封", "坚决放弃", "danger"
                 price_check = ConditionCheck(label="回流确认", status="fail", detail=f"持续跌破分时均价 {vwap:.2f}")
                 guidance = f"【放弃回封】未能重回分时均价 {vwap:.2f} 上方，分歧转弱明显，直接放弃。"
             else:
@@ -704,38 +844,55 @@ def _evaluate_watch_stock(
             pct_hi = 16.0 if is_20cm else 8.6
             if pct_lo <= quote.pct_chg <= pct_hi and vwap_diff >= -0.35 and vol_check.status == "pass" and up_ratio >= 50.0:
                 if quote.price >= res_ref * 0.985 or vwap_diff <= 1.6:
-                    sig_code, sig_label, urgency = "BUY_NOW", f"触发买点 · {strat[:4]}", "high"
+                    sig_code, sig_label, action_verb, urgency = "BUY_NOW", f"触发买点 · {strat[:4]}", "买入首仓", "high"
                     price_check = ConditionCheck(label="半路/突破", status="pass", detail=f"涨幅 {quote.pct_chg:+.2f}%，站稳均价 {vwap:.2f}，进攻量 {up_ratio:.0f}%")
                     suggested_range = f"{vwap:.2f}~{round(quote.price * 1.008, 2):.2f}"
                     guidance = f"【触发{strat}买点】量价共振且站稳分时均价 {vwap:.2f}，可在 {suggested_range} 附近分批介入（压力 {res_ref:.2f} / 止损 {stop_ref:.2f}）。"
                 else:
-                    sig_code, sig_label, urgency = "READY", "趋势走强 · 等回踩均线", "medium"
+                    sig_code, sig_label, action_verb, urgency = "READY", "趋势走强 · 等回踩均线", "准备介入", "medium"
                     price_check = ConditionCheck(label="半路/突破", status="pass", detail=f"涨幅 {quote.pct_chg:+.2f}% 走强，略高于均价 {vwap:.2f}")
                     guidance = f"主线领涨节奏健康，建议等小幅回踩分时均价 {vwap:.2f} 附近承接不破时介入，或放量突破 {res_ref:.2f} 确认跟随。"
             elif vwap_diff < -1.6 and quote.pct_chg < 0:
-                sig_code, sig_label, urgency = "ABORT", "跌破均线 · 暂缓", "danger"
+                sig_code, sig_label, action_verb, urgency = "ABORT", "跌破均线 · 暂缓", "坚决放弃", "danger"
                 price_check = ConditionCheck(label="半路/突破", status="fail", detail=f"跌破均价 {vwap:.2f} 且翻绿（{quote.pct_chg:+.2f}%）")
                 guidance = f"【放弃半路】分时承接转弱已跌破均价 {vwap:.2f}，暂不介入，防午后/尾盘补跌。"
             else:
                 price_check = ConditionCheck(label="半路/突破", status="wait", detail=f"现涨 {quote.pct_chg:+.2f}%，盯紧均价 {vwap:.2f} 与前高 {res_ref:.2f}")
                 guidance = f"观察分时承接：回踩均价 {vwap:.2f} 不破且放量启动（或突破前高 {res_ref:.2f}）时再出手。"
 
+    # Proactive sell_hint for non-held stocks when clear exit/distribution patterns appear intraday
+    if not watch.holding and not sell_hint and not quote.is_limit_up:
+        if touched_limit_up:
+            sell_hint = f"若已持有该股：盘中触板后炸板（高点回撤 {pb_high:.1f}%），建议先卖一半锁利，不回封或破均价 {vwap:.2f} 清仓！"
+        elif vol_pct >= 195.0 and pb_high >= 2.2:
+            sell_hint = f"若已持有该股：爆量滞涨（量能进度 {vol_pct:.0f}%、回撤 {pb_high:.1f}%），警惕高位派发，建议逢高先减一半！"
+        elif quote.pct_chg >= (12.0 if is_20cm else 7.2) and (pb_high >= 2.2 or vwap_diff >= 3.2):
+            sell_hint = f"若已持有该股：日内大幅冲高（现涨 {quote.pct_chg:+.2f}%），可主动高抛先卖一半落袋，余仓盯均价 {vwap:.2f}！"
+        elif vwap_diff <= -1.6 and pb_high >= 4.0:
+            sell_hint = f"若已持有该股：高点回撤 {pb_high:.1f}% 且跌破分时均价 {vwap:.2f}，走势明显转弱，建议减仓/止损！"
+        elif theme_bm_warn and quote.pct_chg > 0:
+            sell_hint = f"若已持有该股：{watch.primary_theme_name}风向标走弱分歧，可顺势先兑现一半防范补跌。"
+        elif is_tail_session and quote.pct_chg >= 3.0 and pb_high >= 1.8:
+            sell_hint = f"若已持有该股：14:30 尾盘冲高未封板且回撤 {pb_high:.1f}%，建议先兑现一半利润。"
+
     if theme_bm_warn and sig_code == "BUY_NOW":
-        sig_code, sig_label, urgency = "READY", "买点触发 · 但风向标分歧", "warn"
+        sig_code, sig_label, action_verb, urgency = "READY", "买点触发 · 但风向标分歧", "暂缓观望", "warn"
         guidance = f"【注意风向标分歧】该股自身形态达标，但 {watch.primary_theme_name} 风向标已开板/走弱，建议减半仓位或等板块回流确认再进！"
     elif is_early_trap_window and sig_code == "BUY_NOW" and (pb_high >= 2.2 or vwap_diff >= 2.5 or market_breadth_warn):
-        sig_code, sig_label, urgency = "READY", "早盘防诱多 · 等9:42确认", "warn"
+        sig_code, sig_label, action_verb, urgency = "READY", "早盘防诱多 · 等9:42确认", "等9:42确认", "warn"
         guidance = f"【T+1 早盘防诱多】09:30–09:42 量化脉冲易冲高回落（高点回撤 {pb_high:.1f}% / 偏均价 {vwap_diff:+.1f}%），暂不抢跑，等 9:42 后仍稳住均价 {vwap:.2f} 再下手！"
     elif market_breadth_warn and sig_code == "BUY_NOW" and vwap_diff < 0.3:
-        sig_code, sig_label, urgency = "READY", "大盘走弱 · 严控仓位", "warn"
+        sig_code, sig_label, action_verb, urgency = "READY", "大盘走弱 · 严控仓位", "轻仓观察", "warn"
         guidance = f"【大盘实时走弱预警】双创指数盘中跌幅较大，为防 T+1 午后补跌，需放量稳站均价 {vwap:.2f} 上方 +0.3% 再小仓试错。"
 
     if sig_code in ("ABORT", "WAIT"):
         suggested_range = ""
+    elif sig_code == "SELL_NOW":
+        suggested_range = f"现价 {quote.price:.2f} 果断清仓（止损锚 {stop_ref:.2f}）"
     elif sig_code == "HOLD":
         suggested_range = f"均价支撑 {vwap:.2f} / 止损防守 {stop_ref:.2f}"
     elif sig_code == "TAKE_PROFIT":
-        suggested_range = f"移动止盈锚 {vwap:.2f} / 清仓防守 {stop_ref:.2f}"
+        suggested_range = f"逢高先卖一半 · 均价移动止盈 {vwap:.2f} / 清仓线 {stop_ref:.2f}"
     elif sig_code == "AVOID_CHASE":
         suggested_range = f"等回踩 {vwap:.2f}~{round(vwap * 1.015, 2):.2f}"
 
@@ -764,8 +921,10 @@ def _evaluate_watch_stock(
         pnl_pct=pnl_pct,
         signal_code=sig_code,
         signal_label=sig_label,
+        action_verb=action_verb,
         urgency=urgency,
         guidance=guidance,
+        sell_hint=sell_hint,
         suggested_price_range=suggested_range,
         checks=[price_check, vwap_check, vol_check, bm_check],
         intraday_points=points,
@@ -808,6 +967,31 @@ def _simulate_tick_data(
             else:
                 p, op, hi, lo, seal_hands = round(prev_c * 1.055, 2), lp, lp, round(prev_c * 1.04, 2), 0
                 amt = round(base_amt * frac * 1.3, 2)
+        elif w.holding:
+            # Held stock showcase: Step 1-2 healthy HOLD -> Step 3 active TAKE_PROFIT spike -> Step 4 stop-loss SELL_NOW
+            is_20 = w.board in (BoardType.CHINEXT, BoardType.STAR)
+            stop_p = w.plan_stop_loss if w.plan_stop_loss > 0 else round(prev_c * 0.94, 2)
+            if s == 1:
+                p, op = round(prev_c * 1.022, 2), round(prev_c * 1.022, 2)
+                hi, lo = round(p * 1.006, 2), round(prev_c * 1.01, 2)
+                amt = round(base_amt * frac * 1.15, 2)
+            elif s == 2:
+                p, op = round(prev_c * 1.042, 2), round(prev_c * 1.022, 2)
+                hi, lo = round(p * 1.01, 2), round(prev_c * 1.015, 2)
+                amt = round(base_amt * frac * 1.25, 2)
+            elif s == 3:
+                mult = 1.135 if is_20 else 1.078
+                p = round(min(lp - 0.02, prev_c * mult), 2)
+                op = round(prev_c * 1.022, 2)
+                hi = round(min(lp, p * 1.032), 2)
+                lo = round(prev_c * 1.015, 2)
+                amt = round(base_amt * frac * 2.05, 2)
+            else:
+                p = round(max(ld + 0.02, min(stop_p * 0.985, prev_c * 0.93)), 2)
+                op = round(prev_c * 0.98, 2)
+                hi, lo = round(prev_c * 1.01, 2), p
+                amt = round(base_amt * frac * 1.85, 2)
+            seal_hands = 0
         else:
             # Diversify scenarios across watchlist items so user sees BUY_NOW, READY, AVOID_CHASE, ABORT
             bucket = idx % 4
@@ -828,7 +1012,7 @@ def _simulate_tick_data(
                 amt = round(base_amt * frac * 0.85, 2)
                 seal_hands = 0
             elif bucket == 2:
-                # Overheated chase warning
+                # Overheated chase warning (+ proactive sell_hint for holders)
                 mults = {1: 1.078, 2: 1.084, 3: 1.091, 4: 1.062}
                 p = round(min(lp - 0.02, prev_c * mults[s]), 2)
                 op = round(prev_c * 1.078, 2)
@@ -836,7 +1020,7 @@ def _simulate_tick_data(
                 amt = round(base_amt * frac * 2.35, 2)
                 seal_hands = 0
             else:
-                # Weak breakdown / abort warning
+                # Weak breakdown / abort warning (+ proactive stop-loss sell_hint)
                 mults = {1: 0.972, 2: 0.955, 3: 0.938, 4: 0.925}
                 p = round(max(ld + 0.02, prev_c * mults[s]), 2)
                 op = round(prev_c * 0.972, 2)
@@ -894,7 +1078,7 @@ def apply_signal_debounce(
     """Anti-flicker hysteresis state machine for live intraday signals.
 
     Prevents a stock from flapping BUY_NOW <-> WAIT every 10 seconds on +/-0.05% VWAP noise:
-      1. Risk/exit signals (ABORT, AVOID_CHASE, TAKE_PROFIT, HOLD) ALWAYS fire immediately (zero lag!).
+      1. Risk/exit signals (SELL_NOW, TAKE_PROFIT, ABORT, AVOID_CHASE, HOLD) ALWAYS fire immediately (zero lag!).
       2. Entry BUY_NOW from WAIT/READY requires 2 consecutive ticks (unless overwhelmingly strong) to avoid 1-tick spikes.
       3. Once BUY_NOW is confirmed, minor wiggles inside the wider tolerance band (vwap_diff >= -1.0%, pullback < 3.6%)
          keep BUY_NOW stably locked for up to `lock_ttl_sec` seconds instead of flashing back to WAIT.
@@ -904,14 +1088,15 @@ def apply_signal_debounce(
     st = state_store.get(code)
     raw = sig.signal_code
 
-    # Rule 1: Safety-first immediate override for risk/exit/holding/limit/benchmark signals
-    immediate_codes = {"ABORT", "AVOID_CHASE", "TAKE_PROFIT", "HOLD", "BENCHMARK_OK", "BENCHMARK_WARN"}
+    # Rule 1: Safety-first immediate override for sell/exit/risk/holding/limit/benchmark signals
+    immediate_codes = {"SELL_NOW", "ABORT", "AVOID_CHASE", "TAKE_PROFIT", "HOLD", "BENCHMARK_OK", "BENCHMARK_WARN"}
     if raw in immediate_codes:
         prev_code = st["stable_code"] if st else None
         cnt = (st["confirmed_ticks"] + 1) if (st and prev_code == raw) else 1
         state_store[code] = {
             "stable_code": raw,
             "stable_label": sig.signal_label,
+            "stable_verb": sig.action_verb,
             "stable_urgency": sig.urgency,
             "stable_guidance": sig.guidance,
             "stable_range": sig.suggested_price_range,
@@ -921,7 +1106,11 @@ def apply_signal_debounce(
         }
         sig.signal_stability_ticks = cnt
         sig.signal_locked = False
-        sig.stability_note = "风控/持仓信号即时响应" if raw in ("ABORT", "TAKE_PROFIT", "AVOID_CHASE") else ""
+        sig.stability_note = (
+            "卖出/止损信号零延迟即时响应"
+            if raw in ("SELL_NOW", "TAKE_PROFIT")
+            else ("风控/持仓信号即时响应" if raw in ("ABORT", "AVOID_CHASE") else "")
+        )
         return sig
 
     if st is None:
@@ -932,6 +1121,7 @@ def apply_signal_debounce(
                 state_store[code] = {
                     "stable_code": "BUY_NOW",
                     "stable_label": sig.signal_label,
+                    "stable_verb": sig.action_verb,
                     "stable_urgency": sig.urgency,
                     "stable_guidance": sig.guidance,
                     "stable_range": sig.suggested_price_range,
@@ -947,6 +1137,7 @@ def apply_signal_debounce(
             state_store[code] = {
                 "stable_code": "READY",
                 "stable_label": "买点初现 · 确认中(1/2)",
+                "stable_verb": "确认中(1/2)",
                 "stable_urgency": "medium",
                 "stable_guidance": sig.guidance,
                 "stable_range": sig.suggested_price_range,
@@ -956,6 +1147,7 @@ def apply_signal_debounce(
             }
             sig.signal_code = "READY"
             sig.signal_label = "买点初现 · 确认中(1/2)"
+            sig.action_verb = "确认中(1/2)"
             sig.urgency = "medium"
             sig.signal_stability_ticks = 1
             sig.signal_locked = False
@@ -965,6 +1157,7 @@ def apply_signal_debounce(
         state_store[code] = {
             "stable_code": raw,
             "stable_label": sig.signal_label,
+            "stable_verb": sig.action_verb,
             "stable_urgency": sig.urgency,
             "stable_guidance": sig.guidance,
             "stable_range": sig.suggested_price_range,
@@ -983,6 +1176,7 @@ def apply_signal_debounce(
             cnt = st["confirmed_ticks"] + 1
             st.update(
                 stable_label=sig.signal_label,
+                stable_verb=sig.action_verb,
                 stable_urgency=sig.urgency,
                 stable_guidance=sig.guidance,
                 stable_range=sig.suggested_price_range,
@@ -1001,6 +1195,7 @@ def apply_signal_debounce(
             st.update(
                 stable_code="BUY_NOW",
                 stable_label=sig.signal_label,
+                stable_verb=sig.action_verb,
                 stable_urgency=sig.urgency,
                 stable_guidance=sig.guidance,
                 stable_range=sig.suggested_price_range,
@@ -1015,9 +1210,11 @@ def apply_signal_debounce(
 
         st["pending_buy_ticks"] = pending
         st["stable_code"] = "READY"
+        st["stable_verb"] = "确认中(1/2)"
         st["confirmed_ticks"] = 1
         sig.signal_code = "READY"
         sig.signal_label = "买点初现 · 确认中(1/2)"
+        sig.action_verb = "确认中(1/2)"
         sig.urgency = "medium"
         sig.signal_stability_ticks = 1
         sig.signal_locked = False
@@ -1036,6 +1233,7 @@ def apply_signal_debounce(
             st["confirmed_ticks"] = cnt
             sig.signal_code = "BUY_NOW"
             sig.signal_label = st["stable_label"]
+            sig.action_verb = st.get("stable_verb") or "买入首仓"
             sig.urgency = st["stable_urgency"]
             if st.get("stable_range"):
                 sig.suggested_price_range = st["stable_range"]
@@ -1050,6 +1248,7 @@ def apply_signal_debounce(
     st.update(
         stable_code=raw,
         stable_label=sig.signal_label,
+        stable_verb=sig.action_verb,
         stable_urgency=sig.urgency,
         stable_guidance=sig.guidance,
         stable_range=sig.suggested_price_range,
@@ -1147,6 +1346,7 @@ class IntradayMonitorService:
             if sig.signal_code in ("READY", "BUY_NOW") and not sig.watch.holding:
                 sig.signal_code = "WAIT"
                 sig.signal_label = "竞价回落 · 防撤单骗线"
+                sig.action_verb = "观望等待"
                 sig.urgency = "warn"
                 sig.guidance = f"【竞价轨迹预警】9:20后竞价涨幅自高点回落 -{drop_from_peak:.1f}%，疑似试盘撤单/兑现，先放弃竞价抢跑，等 9:35 后看真金白银承接！"
         elif delta >= 0.8 and drop_from_peak <= 0.5:
@@ -1178,7 +1378,7 @@ class IntradayMonitorService:
                 benchmark_health="无风向标",
                 benchmark_summary="盯盘池为空，请先点击「导入最新选股」或在下方手动添加自选股。",
                 recent_alerts=self.db.list_alerts(limit=30),
-                stats={"total": 0, "buy_now": 0, "ready": 0, "warn": 0, "abort": 0},
+                stats={"total": 0, "sell_now": 0, "take_profit": 0, "buy_now": 0, "ready": 0, "warn": 0, "abort": 0},
             )
 
         if simulate:
@@ -1265,16 +1465,16 @@ class IntradayMonitorService:
                 sig = apply_signal_debounce(sig, self._signal_state)
             target_signals.append(sig)
 
-        # Stable card ordering: group by actionable urgency tier, then locked/holding/manual, then fixed code
-        # (avoids cards jumping positions every 10s when pct_chg ticks by +/-0.05%)
+        # Stable card ordering: urgent sells FIRST (protect capital!), then active buys, then hold/watch
         priority_rank = {
-            "BUY_NOW": 0,
-            "READY": 1,
-            "TAKE_PROFIT": 2,
-            "HOLD": 3,
-            "AVOID_CHASE": 4,
-            "WAIT": 5,
-            "ABORT": 6,
+            "SELL_NOW": 0,
+            "TAKE_PROFIT": 1,
+            "BUY_NOW": 2,
+            "READY": 3,
+            "HOLD": 4,
+            "AVOID_CHASE": 5,
+            "WAIT": 6,
+            "ABORT": 7,
         }
         target_signals.sort(
             key=lambda s: (
@@ -1294,10 +1494,12 @@ class IntradayMonitorService:
 
             should_alert = False
             severity = "info"
-            title = f"{sig.watch.name} · {sig.signal_label}"
+            title = f"{sig.watch.name} · [{sig.action_verb}] {sig.signal_label}"
 
             if prev_sig != sig.signal_code:
-                if sig.signal_code in ("BUY_NOW", "READY"):
+                if sig.signal_code == "SELL_NOW":
+                    should_alert, severity = True, "danger"
+                elif sig.signal_code in ("BUY_NOW", "READY"):
                     should_alert, severity = True, "buy"
                 elif sig.signal_code in ("TAKE_PROFIT", "BENCHMARK_WARN", "AVOID_CHASE"):
                     should_alert, severity = True, "warn"
@@ -1347,6 +1549,8 @@ class IntradayMonitorService:
             recent_alerts=recent_alerts,
             stats={
                 "total": len(target_signals),
+                "sell_now": sum(1 for x in target_signals if x.signal_code == "SELL_NOW"),
+                "take_profit": sum(1 for x in target_signals if x.signal_code == "TAKE_PROFIT"),
                 "buy_now": sum(1 for x in target_signals if x.signal_code == "BUY_NOW"),
                 "ready": sum(1 for x in target_signals if x.signal_code == "READY"),
                 "warn": sum(1 for x in target_signals if x.signal_code in ("TAKE_PROFIT", "AVOID_CHASE")),

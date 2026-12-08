@@ -143,14 +143,17 @@
         osc.stop(now + startOffset + duration + 0.02);
       };
 
-      if (hasBuy) {
+      if (hasDanger) {
+        // Urgent 3-beep descending sell/stop-loss alarm
+        playTone(620, 0, 0.14, "sawtooth");
+        playTone(480, 0.16, 0.14, "sawtooth");
+        playTone(340, 0.32, 0.22, "sawtooth");
+      } else if (hasBuy) {
         playTone(880, 0, 0.14, "triangle");
         playTone(1174.66, 0.15, 0.22, "triangle");
-      } else if (hasDanger) {
-        playTone(520, 0, 0.16, "sawtooth");
-        playTone(360, 0.18, 0.24, "sawtooth");
       } else {
-        playTone(659.25, 0, 0.18, "sine");
+        playTone(740, 0, 0.14, "sine");
+        playTone(620, 0.16, 0.18, "sine");
       }
     } catch {
       // Ignore autoplay / headless audio restrictions
@@ -237,8 +240,10 @@
   }
 
   function cardSignalBorderClass(code) {
+    if (code === "SELL_NOW") return "sig-sell";
+    if (code === "TAKE_PROFIT") return "sig-tp";
     if (code === "BUY_NOW") return "sig-buy";
-    if (code === "READY" || code === "TAKE_PROFIT" || code === "AVOID_CHASE") return "sig-ready";
+    if (code === "READY" || code === "AVOID_CHASE") return "sig-ready";
     if (code === "ABORT") return "sig-danger";
     return "";
   }
@@ -293,10 +298,13 @@
     const bmStyle = tick.benchmark_health === "分化" ? 'style="color:var(--amber);"' : "";
 
     if (els.monStatusKpis) {
+      const sellNowCnt = st.sell_now ?? 0;
+      const tpCnt = st.take_profit ?? 0;
       els.monStatusKpis.innerHTML = `
         <div class="kpi-cell"><label>触发买点</label><strong class="num up">${st.buy_now ?? 0}</strong></div>
+        <div class="kpi-cell"><label>止盈减仓</label><strong class="num" style="color:${tpCnt > 0 ? "#fbbf24" : "var(--text-secondary)"};">${tpCnt}</strong></div>
+        <div class="kpi-cell"><label>清仓止损</label><strong class="num" style="color:${sellNowCnt > 0 ? "#ef4444" : "var(--text-secondary)"};">${sellNowCnt}</strong></div>
         <div class="kpi-cell"><label>准备介入</label><strong class="num" style="color:var(--amber);">${st.ready ?? 0}</strong></div>
-        <div class="kpi-cell"><label>止盈 / 勿追</label><strong class="num" style="color:var(--amber);">${st.warn ?? 0}</strong></div>
         <div class="kpi-cell"><label>破位放弃</label><strong class="num down">${st.abort ?? 0}</strong></div>
         <div class="kpi-cell"><label>风向标状态</label><strong class="${bmColor}" ${bmStyle}>${esc(tick.benchmark_health || "无风向标")}</strong></div>
       `;
@@ -348,7 +356,7 @@
     const alerts = tick.recent_alerts || [];
     if (!alerts.length) {
       els.monAlertsFeed.innerHTML =
-        '<div class="empty-inline">暂无触发提醒。开启自动盯盘或点击「演练模拟」后，买点触发、5分钟急拉/急跌、风向标炸板与止损预警将实时推送到此。</div>';
+        '<div class="empty-inline">暂无触发提醒。开启自动盯盘或点击「演练模拟」后，买点触发、冲高止盈、炸板减半、风向标走弱与止损清仓将实时推送到此。</div>';
       return;
     }
     els.monAlertsFeed.innerHTML = alerts
@@ -370,7 +378,11 @@
     if (!els.monCardsGrid) return;
     const allItems = tick.items || [];
     let filtered = allItems;
-    if (monState.filterSignal === "actionable") {
+    if (monState.filterSignal === "sell") {
+      filtered = allItems.filter(
+        (x) => ["SELL_NOW", "TAKE_PROFIT"].includes(x.signal_code) || Boolean(x.sell_hint)
+      );
+    } else if (monState.filterSignal === "actionable") {
       filtered = allItems.filter((x) => ["BUY_NOW", "READY"].includes(x.signal_code));
     } else if (monState.filterSignal === "locked") {
       filtered = allItems.filter((x) => x.watch.locked || x.watch.holding);
@@ -379,13 +391,15 @@
     } else if (monState.filterSignal === "holding") {
       filtered = allItems.filter((x) => x.watch.holding);
     } else if (monState.filterSignal === "risk") {
-      filtered = allItems.filter((x) => ["ABORT", "AVOID_CHASE", "TAKE_PROFIT"].includes(x.signal_code));
+      filtered = allItems.filter((x) => ["SELL_NOW", "ABORT", "AVOID_CHASE", "TAKE_PROFIT"].includes(x.signal_code));
     }
 
     if (els.monWatchCount) {
       const manualCnt = allItems.filter((x) => x.watch.source_session === "manual").length;
       const lockedCnt = allItems.filter((x) => x.watch.locked).length;
+      const holdCnt = allItems.filter((x) => x.watch.holding).length;
       const extras = [];
+      if (holdCnt > 0) extras.push(`${holdCnt} 只持仓盯卖`);
       if (manualCnt > 0) extras.push(`${manualCnt} 只自选`);
       if (lockedCnt > 0) extras.push(`${lockedCnt} 只已锁定`);
       els.monWatchCount.textContent = allItems.length
@@ -407,7 +421,7 @@
       els.monCardsGrid.innerHTML = `
         <div class="empty-state" style="grid-column:1/-1;">
           <p class="empty-title">当前筛选条件下暂无标的</p>
-          <p class="empty-desc">切换右上角「全部跟踪标的」查看所有正在监控的计划标的。</p>
+          <p class="empty-desc">切换右上角「全部跟踪标的」查看所有正在监控的计划标的；如需激活完整 8 大卖点监控，请点击任意卡片的「✓ 已买入·盯卖点」。</p>
         </div>
       `;
       return;
@@ -477,9 +491,19 @@
             </div>`
           : "";
 
+        const sellHintHtml = item.sell_hint
+          ? `<div class="sell-hint-banner"><strong>📤 卖出参考提醒：</strong>${esc(item.sell_hint)}</div>`
+          : "";
+
         const stabilityHtml = item.stability_note
           ? `<div style="margin-top:4px;font-size:11px;color:${item.signal_locked ? "#2dd4bf" : "var(--muted)"};">${item.signal_locked ? "🛡️ " : ""}${esc(item.stability_note)}</div>`
           : "";
+
+        const verbHtml = item.action_verb
+          ? `<span class="action-verb-tag ${esc(item.signal_code)}">${esc(item.action_verb)}</span>`
+          : "";
+
+        const curPrice = Number(item.price || w.plan_price || 0);
 
         return `
           <article class="mon-card ${cardSignalBorderClass(item.signal_code)}" data-code="${esc(code)}">
@@ -499,9 +523,12 @@
               </div>
 
               <div style="text-align:right;flex-shrink:0;">
-                <span class="mon-signal-pill ${esc(item.signal_code)}">${esc(item.signal_label)}</span>
+                <div style="display:flex;align-items:center;justify-content:flex-end;gap:4px;flex-wrap:wrap;">
+                  ${verbHtml}
+                  <span class="mon-signal-pill ${esc(item.signal_code)}">${esc(item.signal_label)}</span>
+                </div>
                 <div class="num ${pctClass(item.pct_chg)}" style="font-size:17px;font-weight:700;margin-top:4px;">
-                  ${Number(item.price || 0).toFixed(2)} <span style="font-size:13px;">(${fmtSigned(item.pct_chg)})</span>
+                  ${curPrice.toFixed(2)} <span style="font-size:13px;">(${fmtSigned(item.pct_chg)})</span>
                 </div>
                 <div class="num" style="font-size:11px;color:var(--muted);">
                   开 ${fmtSigned(item.open_pct)} · 5分速 <span class="${momHighlight ? pctClass(item.momentum_5m_pct) : ""}" style="${momHighlight ? "font-weight:700;" : ""}">${fmtSigned(item.momentum_5m_pct)}</span>
@@ -513,12 +540,13 @@
             ${auctionTraceHtml}
 
             <div class="guidance-banner">
-              <div><strong style="color:var(--amber);">即时操作指导：</strong>${esc(item.guidance)}</div>
+              <div><strong style="color:${item.signal_code === "SELL_NOW" ? "#f87171" : "var(--amber)"};">${w.holding ? "持仓卖点指导：" : "即时操作指导："}</strong>${esc(item.guidance)}</div>
               ${
                 item.suggested_price_range
                   ? `<div style="margin-top:4px;font-size:12px;color:var(--cyan);">执行/参考价位：<strong class="num">${esc(item.suggested_price_range)}</strong></div>`
                   : ""
               }
+              ${sellHintHtml}
               ${stabilityHtml}
             </div>
 
@@ -557,11 +585,14 @@
 
             <div class="mon-card-actions">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn-ghost btn-quick-hold ${w.holding ? "" : "accent"}" data-code="${esc(code)}" data-holding="${w.holding ? "1" : "0"}" data-price="${curPrice.toFixed(2)}" type="button" style="font-size:11px;padding:4px 9px;${w.holding ? "color:#7dd3fc;border-color:rgba(56,189,248,0.45);" : ""}" title="${w.holding ? "切回空仓买点跟踪模式" : "一键按现价标记为已持仓，立即开启 8 大止盈/炸板/止损卖出提醒"}">
+                  ${w.holding ? "📤 已持仓·切空仓" : "✓ 已买入·盯卖点"}
+                </button>
                 <button class="btn-ghost btn-toggle-lock" data-code="${esc(code)}" data-locked="${w.locked ? "1" : "0"}" type="button" style="font-size:11px;padding:4px 9px;${w.locked ? "color:#2dd4bf;border-color:rgba(20,184,166,0.45);" : ""}" title="锁定后，重新导入最新选股时绝不替换此标的">
                   ${w.locked ? "🔓 取消锁定" : "🔒 锁定标的"}
                 </button>
                 <button class="btn-ghost btn-toggle-hold" data-code="${esc(code)}" type="button" style="font-size:11px;padding:4px 9px;">
-                  ${w.holding ? "修改持仓/策略" : "设置持仓/策略"}
+                  ${w.holding ? "改成本/止损" : "改策略/止损"}
                 </button>
                 <button class="btn-ghost btn-toggle-plan" data-code="${esc(code)}" type="button" style="font-size:11px;padding:4px 9px;">
                   ${planOpen ? "收起原计划" : "原复盘思路"}
@@ -589,7 +620,7 @@
                       <input type="checkbox" name="holding" ${w.holding ? "checked" : ""} />
                       <span>已持仓</span>
                     </label>
-                    <label>成本价 <input type="number" step="0.01" min="0" name="cost_price" value="${w.cost_price > 0 ? Number(w.cost_price).toFixed(2) : Number(item.price || w.plan_price || 0).toFixed(2)}" /></label>
+                    <label>成本价 <input type="number" step="0.01" min="0" name="cost_price" value="${w.cost_price > 0 ? Number(w.cost_price).toFixed(2) : curPrice.toFixed(2)}" /></label>
                     <label>止损位 <input type="number" step="0.01" min="0" name="plan_stop_loss" value="${Number(w.plan_stop_loss || 0).toFixed(2)}" /></label>
                     <button class="btn-primary" type="submit" style="padding:4px 10px;font-size:12px;">保存</button>
                   </form>`
@@ -599,6 +630,36 @@
         `;
       })
       .join("");
+
+    // Bind 1-click quick holding toggle ("已买入·盯卖点" <-> "切空仓")
+    els.monCardsGrid.querySelectorAll(".btn-quick-hold").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const c = btn.getAttribute("data-code");
+        const nextHold = btn.getAttribute("data-holding") !== "1";
+        const px = parseFloat(btn.getAttribute("data-price") || "0") || 0;
+        btn.disabled = true;
+        try {
+          const resp = await fetch(`/api/monitor/watchlist/${encodeURIComponent(c)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              holding: nextHold,
+              cost_price: nextHold ? px : 0,
+            }),
+          });
+          if (!resp.ok) throw new Error(await resp.text());
+          setStatus(
+            nextHold
+              ? `已将 ${c} 标记为「已持仓」（参考成本 ${px.toFixed(2)} 元，可点「改成本/止损」微调），已立即启动 8 大卖出/止盈/止损盯盘！`
+              : `已将 ${c} 切回空仓买点跟踪模式。`
+          );
+          await runTick({ simulate: monState.simStep > 0, simStep: monState.simStep || 1 });
+        } catch (err) {
+          btn.disabled = false;
+          setStatus(`切换持仓状态失败：${err.message}`, true);
+        }
+      });
+    });
 
     // Bind dynamic card buttons
     els.monCardsGrid.querySelectorAll(".btn-toggle-lock").forEach((btn) => {
@@ -681,7 +742,7 @@
           });
           if (!resp.ok) throw new Error(await resp.text());
           monState.openEditors.delete(c);
-          setStatus(`已更新 ${c} ${holding ? `持仓（成本 ${costPrice.toFixed(2)}）` : "为空仓跟踪"}${buyStrategy ? ` · 策略：${buyStrategy}` : ""}，正在重新评估操作指导...`);
+          setStatus(`已更新 ${c} ${holding ? `持仓（成本 ${costPrice.toFixed(2)}）` : "为空仓跟踪"}${buyStrategy ? ` · 策略：${buyStrategy}` : ""}，正在重新评估买卖操作指导...`);
           await runTick({ simulate: monState.simStep > 0, simStep: monState.simStep || 1 });
         } catch (err) {
           setStatus(`保存持仓/策略设置失败：${err.message}`, true);
@@ -730,12 +791,12 @@
         setStatus(`盘中刷新提示：${tick.warnings.join("；")}`, true);
       } else if (simulate) {
         setStatus(
-          `已进入【${SIM_STEP_LABELS[simStep] || `演练步骤 ${simStep}`}】：再次点击「演练模拟」可推进到下一盘中阶段，检验实时买卖点与风向标预警。`
+          `已进入【${SIM_STEP_LABELS[simStep] || `演练步骤 ${simStep}`}】：再次点击「演练模拟」可推进到下一盘中阶段（标记任意票「已买入·盯卖点」即可演练止盈/清仓提醒）。`
         );
       } else if (!silentEmpty) {
         const st = tick.stats || {};
         setStatus(
-          `盘中刷新完成（${tick.tick_time.slice(11)} · ${tick.market_phase}）：跟踪 ${st.total ?? 0} 只核心标的 · 触发买点 ${st.buy_now ?? 0} · 准备介入 ${st.ready ?? 0} · 破位放弃 ${st.abort ?? 0}。`
+          `盘中刷新完成（${tick.tick_time.slice(11)} · ${tick.market_phase}）：跟踪 ${st.total ?? 0} 只 · 买点 ${st.buy_now ?? 0} · 止盈减仓 ${st.take_profit ?? 0} · 清仓止损 ${st.sell_now ?? 0} · 破位放弃 ${st.abort ?? 0}。`
         );
       }
     } catch (err) {

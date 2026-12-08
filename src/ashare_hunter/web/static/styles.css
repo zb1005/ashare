@@ -1300,6 +1300,16 @@ html, body {
   border-color: rgba(239, 68, 68, 0.65);
 }
 
+.mon-card.sig-sell {
+  border-color: rgba(239, 68, 68, 0.92);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35), inset 0 0 18px rgba(220, 38, 38, 0.10);
+}
+
+.mon-card.sig-tp {
+  border-color: rgba(245, 158, 11, 0.82);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.22);
+}
+
 .mon-card.sig-ready {
   border-color: rgba(229, 169, 60, 0.6);
 }
@@ -1324,12 +1334,91 @@ html, body {
 }
 
 .mon-signal-pill.BUY_NOW { background: var(--up); color: #ffffff; }
+.mon-signal-pill.SELL_NOW { background: #dc2626; color: #ffffff; box-shadow: 0 0 10px rgba(220, 38, 38, 0.45); }
+.mon-signal-pill.TAKE_PROFIT { background: #d97706; color: #ffffff; }
 .mon-signal-pill.READY { background: var(--amber-soft); color: #fcd34d; }
-.mon-signal-pill.TAKE_PROFIT { background: var(--amber-soft); color: #fcd34d; }
 .mon-signal-pill.AVOID_CHASE { background: var(--amber-soft); color: #fbbf24; }
 .mon-signal-pill.ABORT { background: var(--down-soft); color: #86efac; }
 .mon-signal-pill.HOLD { background: var(--cyan-soft); color: #7dd3fc; }
 .mon-signal-pill.WAIT { background: #232f40; color: var(--text-secondary); }
+
+.action-verb-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 4px;
+  margin-right: 5px;
+  letter-spacing: 0.3px;
+}
+
+.action-verb-tag.BUY_NOW { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.48); }
+.action-verb-tag.SELL_NOW { background: rgba(220, 38, 38, 0.32); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.78); }
+.action-verb-tag.TAKE_PROFIT { background: rgba(245, 158, 11, 0.24); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); }
+.action-verb-tag.READY,
+.action-verb-tag.AVOID_CHASE { background: rgba(229, 169, 60, 0.16); color: #fcd34d; border: 1px solid rgba(229, 169, 60, 0.35); }
+.action-verb-tag.ABORT { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.38); }
+.action-verb-tag.HOLD { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+.action-verb-tag.WAIT { background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); border: 1px solid var(--border); }
+
+.sell-hint-banner {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.etf-kpis.kpis-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .etf-kpis.kpis-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.pill-dragon-king {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(239, 68, 68, 0.22));
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  font-weight: 700;
+}
+
+.pill-dragon-front {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+
+.pill-dragon-laggard {
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+  border: 1px dashed rgba(148, 163, 184, 0.4);
+}
+
+.pill-consensus-fire {
+  background: rgba(239, 68, 68, 0.20);
+  color: #fecaca;
+  border: 1px solid rgba(239, 68, 68, 0.52);
+  font-weight: 700;
+}
+
+.pill-consensus-wait {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.pill-consensus-fail {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+}
 
 .guidance-banner {
   background: var(--bg);

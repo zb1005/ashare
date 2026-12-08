@@ -77,10 +77,12 @@ class LiveSignalItem(BaseModel):
     pnl_pct: float | None = None        # 若用户标记了持仓成本，实时盈亏%
 
     # Real-time Copilot Decision + Anti-Flicker Stability & 9:20-9:25 Auction Trajectory
-    signal_code: str = "WAIT"           # BUY_NOW | READY | HOLD | TAKE_PROFIT | AVOID_CHASE | ABORT | BENCHMARK_OK | BENCHMARK_WARN
+    signal_code: str = "WAIT"           # BUY_NOW | READY | HOLD | TAKE_PROFIT | SELL_NOW | AVOID_CHASE | ABORT | BENCHMARK_OK | BENCHMARK_WARN
     signal_label: str = "等待确认"
+    action_verb: str = "观望等待"       # 明确操作动词：买入首仓 / 分批低吸 / 先卖一半 / 立即清仓 / 继续格局 / 严禁追高 / 坚决放弃
     urgency: str = "normal"             # high | medium | warn | danger | normal
     guidance: str = ""                  # 当下最及时的一句话具体操作指导
+    sell_hint: str = ""                 # 即使未标记持仓，出现派发/炸板/高潮卖点时也同步给出「若已持仓建议」
     suggested_price_range: str = ""     # e.g. "18.30~18.65"
     signal_stability_ticks: int = 1     # 当前信号连续稳态确认次数
     signal_locked: bool = False         # 是否处于买点防抖稳态锁定期（防止10秒内反复闪烁）

@@ -33,6 +33,135 @@ BOARD_LABELS = {
 }
 
 
+def assign_theme_echelon(
+    records: list[dict[str, Any]],
+) -> dict[str, tuple[int, str]]:
+    """Same-theme leadership horse-race: crown 空间身位 / 20cm先锋 / 容量中军 as 题材龙一 and flag 后排跟风."""
+    by_theme: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in records:
+        tid = rec.get("primary_theme_id") or "other"
+        by_theme[tid].append(rec)
+
+    result: dict[str, tuple[int, str]] = {}
+
+    def _seal_num(zt_item: Any) -> int:
+        if zt_item and getattr(zt_item, "first_seal_time", ""):
+            digits = "".join(ch for ch in str(zt_item.first_seal_time) if ch.isdigit())
+            if digits:
+                return int(digits)
+        return 999999
+
+    for _, members in by_theme.items():
+        crowned: dict[str, str] = {}
+
+        # Crown 1: 空间身位龙一 (highest consecutive board / earliest limit-up seal in the theme)
+        zt_members = [
+            m for m in members
+            if (m["quote"].is_limit_up or m["zt_item"] is not None)
+        ]
+        if zt_members:
+            space_king = max(
+                zt_members,
+                key=lambda m: (
+                    m["zt_item"].limit_up_days if m["zt_item"] else 1,
+                    -_seal_num(m["zt_item"]),
+                    m["score"].composite_score,
+                    m["quote"].pct_chg,
+                ),
+            )
+            crowned[space_king["code"]] = "题材龙一 · 空间身位"
+
+        # Crown 2: 20cm弹性先锋龙一 (strongest 20cm leader in the theme)
+        pioneer_20_pool = [
+            m for m in members
+            if m["code"] not in crowned
+            and m["quote"].board in (BoardType.CHINEXT, BoardType.STAR)
+            and (m["quote"].is_limit_up or m["zt_item"] is not None or m["quote"].pct_chg >= 7.0)
+            and m["score"].composite_score >= 64.0
+        ]
+        if pioneer_20_pool:
+            p20_king = max(
+                pioneer_20_pool,
+                key=lambda m: (
+                    1 if (m["quote"].is_limit_up or m["zt_item"] is not None) else 0,
+                    m["quote"].pct_chg,
+                    m["score"].composite_score,
+                ),
+            )
+            crowned[p20_king["code"]] = "题材龙一 · 20cm先锋"
+
+        # Crown 3: 容量中军龙一 (largest institutional capacity leader trending up)
+        cap_min = 20.0 if len(members) >= 3 else 15.0
+        cap_pool = [
+            m for m in members
+            if m["code"] not in crowned
+            and m["est_amount_yi"] >= cap_min
+            and m["quote"].pct_chg >= 2.0
+            and m["score"].composite_score >= 62.0
+        ]
+        if cap_pool:
+            cap_king = max(
+                cap_pool,
+                key=lambda m: (m["est_amount_yi"], m["score"].composite_score, m["quote"].pct_chg),
+            )
+            crowned[cap_king["code"]] = "题材龙一 · 容量中军"
+
+        # Fallback crown if theme has no ZT/20cm/capacity king yet
+        if not crowned and members:
+            top1 = max(
+                members,
+                key=lambda m: (m["score"].composite_score, m["quote"].pct_chg, m["est_amount_yi"]),
+            )
+            if top1["quote"].pct_chg >= 1.5 and top1["score"].composite_score >= 60.0:
+                crowned[top1["code"]] = "题材龙一 · 领涨核心"
+
+        for code, lbl in crowned.items():
+            result[code] = (1, lbl)
+
+        rest = [m for m in members if m["code"] not in crowned]
+        rest.sort(
+            key=lambda m: (
+                1 if (m["quote"].is_limit_up or m["zt_item"] is not None) else 0,
+                m["zt_item"].limit_up_days if m["zt_item"] else 0,
+                m["score"].composite_score,
+                m["quote"].pct_chg,
+                m["est_amount_yi"],
+            ),
+            reverse=True,
+        )
+
+        next_rank = 2 if crowned else 1
+        for m in rest:
+            rank = next_rank
+            next_rank += 1
+            q = m["quote"]
+            comp = m["score"].composite_score
+            is_zt = q.is_limit_up or (m["zt_item"] is not None)
+            pop_rank = m["pop_item"].rank if m["pop_item"] else 999
+            est_amt = m["est_amount_yi"]
+
+            if rank == 1:
+                lbl = "核心前排(领涨)" if (comp >= 58.0 or q.pct_chg >= 2.0) else "后排跟风(慎追)"
+            elif rank == 2:
+                if not is_zt and comp < 58.0 and q.pct_chg < 2.0 and pop_rank > 25:
+                    lbl = "后排跟风(慎追)"
+                else:
+                    lbl = "核心前排(龙二)"
+            elif rank == 3:
+                if len(members) >= 4 and not is_zt and q.pct_chg < 3.0 and pop_rank > 30 and est_amt < 15.0:
+                    lbl = "后排跟风(慎追)"
+                else:
+                    lbl = "核心前排(龙三)"
+            else:
+                if pop_rank <= 15 or (est_amt >= 30.0 and q.pct_chg >= 3.0 and comp >= 68.0):
+                    lbl = "核心前排(人气/容量)"
+                else:
+                    lbl = "后排跟风(慎追)"
+            result[m["code"]] = (rank, lbl)
+
+    return result
+
+
 class TechLeaderScanner:
     """Orchestrates the full midday (11:30) and close (15:00) A-share tech leader discovery pipeline."""
 
@@ -343,8 +472,11 @@ class TechLeaderScanner:
             except Exception:
                 pass
 
-        # 8. Score each tech candidate & generate buyability + 8-dim win-rate assessment + If-Then ExecutionPlaybook
-        all_candidates: list[StockCandidate] = []
+        # 8. Two-pass candidate scoring:
+        #    Pass 1 computes technicals, dual-track score, trade plan & volume profile.
+        #    Horse-race assigns per-theme echelon (题材龙一 vs 核心前排 vs 后排跟风).
+        #    Pass 2 runs 8-dim win-rate assessment (incl. 真龙渡劫分歧转一致) & builds ExecutionPlaybook.
+        prelim_records: list[dict[str, Any]] = []
         for code in selected_for_tech:
             q = snapshot.quotes[code]
             tm = stock_matches[code]
@@ -395,6 +527,45 @@ class TechLeaderScanner:
             )
             vol_profile.volume_guide = build_volume_guide(session, plan.buy_strategy, vol_profile)
 
+            prelim_records.append(
+                {
+                    "code": code,
+                    "quote": q,
+                    "tm": tm,
+                    "primary_theme_id": tm.primary_theme_id,
+                    "pop_item": pop_item,
+                    "zt_item": zt_item,
+                    "zb_item": zb_item,
+                    "qs_item": qs_item,
+                    "tech": tech,
+                    "score": score,
+                    "reasons": reasons,
+                    "risk_flags": risk_flags,
+                    "plan": plan,
+                    "vol_profile": vol_profile,
+                    "est_amount_yi": round(q.amount_yi * scale, 2),
+                }
+            )
+
+        echelon_map = assign_theme_echelon(prelim_records)
+
+        all_candidates: list[StockCandidate] = []
+        for rec in prelim_records:
+            code = rec["code"]
+            q = rec["quote"]
+            tm = rec["tm"]
+            pop_item = rec["pop_item"]
+            zt_item = rec["zt_item"]
+            zb_item = rec["zb_item"]
+            qs_item = rec["qs_item"]
+            tech = rec["tech"]
+            score = rec["score"]
+            reasons = list(rec["reasons"])
+            risk_flags = list(rec["risk_flags"])
+            plan = rec["plan"]
+            vol_profile = rec["vol_profile"]
+            theme_rank, theme_pos_label = echelon_map.get(code, (0, ""))
+
             tradeability = assess_tradeability(
                 quote=q,
                 daily_bars=daily_map.get(code, []),
@@ -410,6 +581,10 @@ class TechLeaderScanner:
                 index_daily_bars=index_daily_map,
                 recent_notices=notice_map.get(code, []),
                 score_breakdown=score,
+                theme_rank=theme_rank,
+                theme_position_label=theme_pos_label,
+                trade_date=snapshot.trade_date,
+                session=session,
             )
 
             playbook = build_execution_playbook(
@@ -424,9 +599,21 @@ class TechLeaderScanner:
                 score=score,
             )
 
+            if tradeability.consensus_status.startswith(("🔥", "⚡", "🔄")):
+                reasons.insert(0, tradeability.consensus_status)
+            if theme_pos_label.startswith("题材龙一"):
+                reasons.insert(0, f"👑 {theme_pos_label}（{tm.primary_theme_name}）")
+
             combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
+            if "后排跟风" in theme_pos_label:
+                combined_risks.insert(0, f"同题材身位靠后({theme_pos_label})，宁做龙一分歧、慎追后排跟风")
+            if tradeability.consensus_status == "⏳ 公告待次日检验渡劫":
+                combined_risks.insert(0, "盘后新发公告待次日 9:25–9:45 检验渡劫，确认分歧转一致再动手")
+            elif tradeability.consensus_status.startswith(("💀", "⚠️")):
+                combined_risks.insert(0, tradeability.consensus_status)
+
             severe_n = [n for n in tradeability.recent_notices if n.level == "severe"]
-            if tradeability.landmine_flags:
+            if tradeability.landmine_flags and not tradeability.consensus_status.startswith("🔥 利空渡劫成功"):
                 combined_risks.insert(0, f"公告正文排雷警示：{'、'.join(tradeability.landmine_flags[:3])}")
             if severe_n:
                 combined_risks.insert(0, f"官方重点监管公告({severe_n[0].date})：{severe_n[0].title[:36]}")
@@ -458,7 +645,7 @@ class TechLeaderScanner:
                 price=round(q.price, 2),
                 pct_chg=round(q.pct_chg, 2),
                 amount_yi=round(q.amount_yi, 2),
-                est_amount_yi=round(q.amount_yi * scale, 2),
+                est_amount_yi=rec["est_amount_yi"],
                 turnover_pct=round(q.turnover_pct, 2),
                 volume_ratio=round(q.volume_ratio, 2),
                 float_mv_yi=round(q.float_mv_yi, 1),
@@ -477,6 +664,9 @@ class TechLeaderScanner:
                 matched_themes=tm.matched_theme_names,
                 matched_concepts=tm.matched_concepts,
                 core_logic=tm.core_logic,
+                theme_rank=theme_rank,
+                theme_position_label=theme_pos_label,
+                consensus_tag=tradeability.consensus_status,
                 leader_role=plan.leader_role,
                 buyable=plan.buyable,
                 unbuyable_reason=plan.unbuyable_reason,
@@ -495,25 +685,32 @@ class TechLeaderScanner:
             )
             all_candidates.append(candidate)
 
-        # 9. Partition & rank buyable picks using Priority Tier + Win-Rate + Intraday Continuity Cushion
+        # 9. Partition & rank buyable picks using Priority Tier + Win-Rate + Dragon Position + Continuity Cushion
         limits = self.config.scoring.output_limits
 
         priority_rank = {"S级核心焦点": 4, "A级优选执行": 3, "B级轻仓试错": 2, "情绪风向标": 1, "放弃观望": 0}
         verdict_tier = {"优选可做": 2, "谨慎试错": 1, "建议放弃": 0}
         buyable_all = [c for c in all_candidates if c.buyable]
 
-        def _stability_cushion(c: StockCandidate) -> float:
-            # Healthy stocks retained from earlier scans today get a gentle +2.2~+5.0 anti-churn buffer
-            # so brief 2-minute noise from another ticker doesn't violently shuffle the Top core list.
-            if c.continuity_count <= 1 or c.tradeability.verdict == "建议放弃":
-                return 0.0
-            return min((c.continuity_count - 1) * 2.5, 5.0)
+        def _stability_and_dragon_bonus(c: StockCandidate) -> float:
+            b = 0.0
+            if c.continuity_count > 1 and c.tradeability.verdict != "建议放弃":
+                b += min((c.continuity_count - 1) * 2.5, 5.0)
+            if c.theme_position_label.startswith("题材龙一"):
+                b += 3.5
+            elif "后排跟风" in c.theme_position_label:
+                b -= 4.0
+            if c.consensus_tag.startswith("🔥"):
+                b += 4.5
+            elif c.consensus_tag.startswith(("⚡", "🔄")):
+                b += 2.5
+            return b
 
         buyable_all.sort(
             key=lambda c: (
                 priority_rank.get(c.execution_playbook.priority_tier, 0),
                 verdict_tier.get(c.tradeability.verdict, 0),
-                c.score.composite_score * 0.55 + c.tradeability.win_rate_score * 0.45 + _stability_cushion(c),
+                c.score.composite_score * 0.55 + c.tradeability.win_rate_score * 0.45 + _stability_and_dragon_bonus(c),
             ),
             reverse=True,
         )
@@ -521,13 +718,13 @@ class TechLeaderScanner:
 
         popularity_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.popularity_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_cushion(c) * 0.6, c.score.composite_score),
+            key=lambda c: (c.score.popularity_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_and_dragon_bonus(c) * 0.5, c.score.composite_score),
             reverse=True,
         )[: limits.top_popularity]
 
         rally_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.rally_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_cushion(c) * 0.6, c.score.composite_score),
+            key=lambda c: (c.score.rally_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_and_dragon_bonus(c) * 0.5, c.score.composite_score),
             reverse=True,
         )[: limits.top_rally]
 
@@ -554,6 +751,8 @@ class TechLeaderScanner:
         caution_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "谨慎试错")
         avoid_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "建议放弃")
         retained_cnt = sum(1 for c in buyable_picks if c.continuity_count >= 2)
+        dragon_cnt = sum(1 for c in buyable_picks if c.theme_position_label.startswith("题材龙一"))
+        consensus_cnt = sum(1 for c in buyable_picks if c.consensus_tag.startswith(("🔥", "⚡", "🔄")))
         report = ScanReport(
             report_id=report_id,
             generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
@@ -580,6 +779,8 @@ class TechLeaderScanner:
                 "caution_count": caution_cnt,
                 "avoid_count": avoid_cnt,
                 "retained_core_count": retained_cnt,
+                "theme_dragon_count": dragon_cnt,
+                "consensus_dragon_count": consensus_cnt,
                 "benchmark_total": len(benchmarks),
             },
         )
@@ -629,7 +830,7 @@ class TechLeaderScanner:
             avoid_picks = [p for p in buyable_picks if p.tradeability.verdict == "建议放弃"]
             focus_pool = good_picks or caution_picks or buyable_picks
             top3 = "、".join(
-                f"{p.name}[{p.execution_playbook.priority_tier}/胜率{p.tradeability.win_rate_score:.0f}/买区{p.execution_playbook.buy_zone_low:.2f}~{p.execution_playbook.buy_zone_high:.2f}]"
+                f"{p.name}[{p.theme_position_label or p.execution_playbook.priority_tier}/胜率{p.tradeability.win_rate_score:.0f}/买区{p.execution_playbook.buy_zone_low:.2f}~{p.execution_playbook.buy_zone_high:.2f}]"
                 for p in focus_pool[:3]
             )
             horizon = (
@@ -638,9 +839,13 @@ class TechLeaderScanner:
                 else ("下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中")
             )
             notes.append(
-                f"8维胜率与公告排雷（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
+                f"8维胜率与真龙身位赛马（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
                 f" — {horizon}核心焦点：{top3}"
             )
+            cons_stars = [p for p in buyable_picks if p.consensus_tag.startswith(("🔥", "⚡", "🔄"))]
+            if cons_stars:
+                c_txt = "、".join(f"{p.name}({p.consensus_tag})" for p in cons_stars[:3])
+                notes.append(f"真龙渡劫 / 分歧转一致亮点：{c_txt}")
         else:
             notes.append("当前严格风控与科技主线过滤下无理想买点，建议空仓或轻仓等待情绪回暖。")
         return notes

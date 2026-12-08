@@ -631,14 +631,21 @@ def build_execution_playbook(
 
     wr = tradeability.win_rate_score
     comp = score.composite_score
-    has_landmines = bool(tradeability.landmine_flags)
+    cons_status = tradeability.consensus_status or ""
+    pos_label = tradeability.theme_position_label or ""
+    is_notice_passed_dragon = cons_status.startswith("🔥 利空渡劫成功")
+    is_untested_notice = cons_status == "⏳ 公告待次日检验渡劫"
+    is_laggard_follower = "后排跟风" in pos_label
+    has_blocking_landmine = bool(tradeability.landmine_flags) and not is_notice_passed_dragon
 
     # 1. Priority tier classification
     if not buyable:
         tier = "情绪风向标" if leader_role == "板块风向标" else "放弃观望"
     elif tradeability.verdict == "建议放弃":
         tier = "放弃观望"
-    elif tradeability.verdict == "优选可做" and wr >= 78.0 and comp >= 70.0 and not has_landmines:
+    elif is_untested_notice or is_laggard_follower:
+        tier = "B级轻仓试错"
+    elif tradeability.verdict == "优选可做" and wr >= 78.0 and comp >= 70.0 and not has_blocking_landmine:
         tier = "S级核心焦点"
     elif tradeability.verdict == "优选可做":
         tier = "A级优选执行"
@@ -759,6 +766,11 @@ def build_execution_playbook(
         open_abort = (
             f"若早盘放巨量（超昨日同时段 1.5x）单边下跌并有效击穿 {stop_p:.2f} 元 → 破位走弱，严禁补仓抄底！"
         )
+
+    if is_untested_notice:
+        open_strong = f"【⏳盘后公告待次日检验】先看次日 9:25 竞价不核按钮 + 9:45 放量翻红转一致再升级真龙：{open_strong}"
+    elif is_notice_passed_dragon:
+        open_strong = f"【🔥利空渡劫真龙】资金已用真金白银消化公告分歧转一致：{open_strong}"
 
     if buy_hi < buy_lo:
         buy_lo, buy_hi = buy_hi, buy_lo

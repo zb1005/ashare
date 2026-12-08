@@ -338,6 +338,9 @@ class TradeabilityAssessment(BaseModel):
     headroom_to_100_pct: float = 100.0    # 距 10日+100% 严重异动红线剩余空间 (%)
     height_status: str = ""               # 连板高度相对市场天花板状态
     summary: str = ""                     # 一句话可做性结论
+    consensus_status: str = ""            # 利空渡劫成功 / 弱转强反包 / 盘中分歧转一致 / 公告待次日检验 / 渡劫失败
+    theme_rank: int = 0                   # 同主线内身位排名 (1=题材龙一, 2=龙二, 4+=后排跟风)
+    theme_position_label: str = ""        # 题材龙一·空间身位 / 题材龙一·20cm先锋 / 题材龙一·容量中军 / 核心前排 / 后排跟风
     landmine_flags: list[str] = Field(default_factory=list)   # 公告正文排雷识别出的实质暗雷
     recent_notices: list[RegulatoryNotice] = Field(default_factory=list)
     checks: list[TradeabilityCheck] = Field(default_factory=list)
@@ -411,6 +414,9 @@ class StockCandidate(BaseModel):
     matched_themes: list[str] = Field(default_factory=list)
     matched_concepts: list[str] = Field(default_factory=list)
     core_logic: str = ""
+    theme_rank: int = 0
+    theme_position_label: str = ""  # 同题材身位：题材龙一 / 核心前排 / 后排跟风
+    consensus_tag: str = ""         # 分歧转一致/渡劫认证标签
 
     # Leader Classification & Action Plan
     leader_role: str = ""           # 双料核心龙 / 人气龙 / 领涨龙 / 趋势中军 / 板块风向标

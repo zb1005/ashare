@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import date
+
 from ashare_hunter.models import (
     BoardType,
     DailyBar,
@@ -7,6 +10,7 @@ from ashare_hunter.models import (
     MarketSentiment,
     RegulatoryNotice,
     ScoreBreakdown,
+    SessionType,
     StockQuote,
     TechnicalMetrics,
     ThemeHeat,
@@ -32,6 +36,287 @@ DIP_STRATEGIES = {
     "趋势中军低吸",
     "竞价分歧低吸",
 }
+
+ADMIN_REDLINE_TITLE_KW = ("立案", "停牌核查", "强制退市", "退市风险", "重大违法")
+TESTABLE_NOTICE_TITLE_KW = ("异动", "异常波动", "风险提示", "澄清", "关注函", "监管函", "问询函")
+
+
+@dataclass
+class ConsensusSignal:
+    """Result of notice-digestion & price-action 'divergence-to-consensus' (分歧转一致) detection."""
+
+    status: str = ""
+    bonus: float = 0.0
+    exempt_mild_notice: bool = False
+    selling_strong_override: bool = False
+    detail: str = ""
+
+
+def _parse_iso_date(text: str) -> date | None:
+    s = (text or "").strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _is_admin_redline_notice(n: RegulatoryNotice) -> bool:
+    if n.level == "severe":
+        return True
+    if "停牌核查/立案警示" in n.body_flags:
+        return True
+    return any(kw in (n.title or "") for kw in ADMIN_REDLINE_TITLE_KW)
+
+
+def _is_selling_or_unlock_notice(n: RegulatoryNotice) -> bool:
+    if n.level == "landmine":
+        return True
+    return any(f in ("实控人/股东减持中", "大额限售股解禁") for f in n.body_flags)
+
+
+def _is_testable_divergence_notice(n: RegulatoryNotice) -> bool:
+    if n.level == "abnormal":
+        return True
+    if any(f in ("官方撇清/业务占比极小", "业绩亏损/下滑警示") for f in n.body_flags):
+        return True
+    return any(kw in (n.title or "") for kw in TESTABLE_NOTICE_TITLE_KW)
+
+
+def detect_divergence_to_consensus(
+    *,
+    quote: StockQuote,
+    daily_bars: list[DailyBar],
+    tech: TechnicalMetrics,
+    volume_profile: VolumeProfile,
+    zt_item: LimitPoolItem | None,
+    zb_item: LimitPoolItem | None,
+    notices: list[RegulatoryNotice],
+    dev_10d: float = 0.0,
+    trade_date: str = "",
+    session: SessionType | None = None,
+) -> ConsensusSignal:
+    """Detect genuine A-share '真龙渡劫 · 分歧转一致' (notice-digested & price-action reversal).
+
+    Philosophy:
+      - Administrative red lines (立案/停牌核查/退市/10日严重异动红线) are physical circuit breakers -> NEVER exempted.
+      - General abnormal / clarification / earnings-warning notices become a *litmus test*:
+        * If issued *before* today's trading (or pre-market) and capital still absorbs selling and turns decisively
+          strong -> '🔥 利空渡劫成功(分歧转一致)' (exempt mild notice penalty & award dragon bonus).
+        * If issued *today after close* (not yet market-tested) -> '⏳ 公告待次日检验渡劫' (wait for tomorrow 9:25–9:45).
+        * If post-notice stock dumps/fades -> '💀 渡劫失败(利空兑现)' (heavy penalty).
+      - Insider selling / unlock notices: still vetoed when weak; if stock *actually* seals limit-up cleanly post-notice
+        -> downgrade from hard-kill to cautious '⚠️ 顶着减持强封(筹码悬顶·仅轻仓)' (never S-grade).
+      - Without notices, also detect classic price-action '⚡ 弱转强反包(分歧转一致)' and '🔄 盘中分歧转一致'.
+    """
+    is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
+    is_real_zt = quote.is_limit_up or (
+        zt_item is not None and quote.pct_chg >= (19.0 if is_20cm else 9.5)
+    )
+    broken_cnt = zt_item.broken_count if zt_item else (zb_item.broken_count if zb_item else 0)
+    is_auction = session == SessionType.AUCTION
+
+    ref_date_str = (trade_date or "").strip()[:10]
+    if not ref_date_str and daily_bars:
+        ref_date_str = (daily_bars[-1].date or "").strip()[:10]
+    ref_dt = _parse_iso_date(ref_date_str)
+
+    # Filter notices to recent window (within 7 calendar days ~ 5 trading days)
+    admin_redlines = [n for n in notices if _is_admin_redline_notice(n)]
+    if admin_redlines:
+        return ConsensusSignal()
+
+    tested_selling: list[RegulatoryNotice] = []
+    untested_selling: list[RegulatoryNotice] = []
+    tested_mild: list[RegulatoryNotice] = []
+    untested_mild: list[RegulatoryNotice] = []
+
+    for n in notices:
+        n_dt = _parse_iso_date(n.date)
+        if ref_dt is not None and n_dt is not None:
+            days_ago = (ref_dt - n_dt).days
+            if days_ago > 7:
+                continue
+            # Notice published today after close (or future date relative to bars) hasn't been traded yet
+            if days_ago <= 0:
+                is_tested = session in (SessionType.AUCTION, SessionType.MIDDAY)
+            else:
+                is_tested = True
+        else:
+            is_tested = session != SessionType.CLOSE
+
+        if _is_selling_or_unlock_notice(n):
+            (tested_selling if is_tested else untested_selling).append(n)
+        elif _is_testable_divergence_notice(n):
+            (tested_mild if is_tested else untested_mild).append(n)
+
+    # 1. Market-tested insider-selling / unlock notice
+    if tested_selling:
+        latest = tested_selling[0]
+        strong_seal_post_sell = (
+            is_real_zt
+            and dev_10d < 85.0
+            and tech.above_vwap_ratio >= 0.70
+            and volume_profile.up_vol_ratio_pct >= 56.0
+            and broken_cnt <= 1
+            and volume_profile.volume_grade != "天量滞涨"
+        )
+        if strong_seal_post_sell:
+            return ConsensusSignal(
+                status="⚠️ 顶着减持强封(筹码悬顶·仅轻仓)",
+                bonus=0.0,
+                exempt_mild_notice=False,
+                selling_strong_override=True,
+                detail=(
+                    f"减持/解禁公告({latest.date})后仍强封涨停（均价站稳 {tech.above_vwap_ratio * 100:.0f}% / 攻量 "
+                    f"{volume_profile.up_vol_ratio_pct:.0f}%），短线承接极强但筹码悬顶，降级为谨慎轻仓试错、严禁格局！"
+                ),
+            )
+        if quote.pct_chg < 1.5 or tech.vwap_diff_pct < -0.5 or tech.pullback_from_high_pct >= 4.0:
+            return ConsensusSignal(
+                status="💀 渡劫失败(利空兑现)",
+                bonus=-8.0,
+                detail=f"减持/解禁公告({latest.date})后走势偏弱（{quote.pct_chg:+.1f}%），利空兑现坚决回避。",
+            )
+        return ConsensusSignal()
+
+    # 2. Untested selling notice issued today after close -> still keep strict Check #1 rules
+    if untested_selling:
+        return ConsensusSignal()
+
+    # 3. Market-tested general abnormal / clarification / earnings-warning notice
+    if tested_mild:
+        latest = tested_mild[0]
+        if is_auction:
+            strong_pass = (
+                is_real_zt
+                or (
+                    quote.pct_chg >= (4.0 if is_20cm else 2.5)
+                    and tech.pullback_from_high_pct <= 1.5
+                    and volume_profile.volume_grade != "天量滞涨"
+                )
+            )
+        else:
+            strong_pass = (
+                (
+                    is_real_zt
+                    and broken_cnt <= 1
+                    and tech.above_vwap_ratio >= 0.50
+                    and volume_profile.up_vol_ratio_pct >= 54.0
+                )
+                or (
+                    quote.pct_chg >= (8.0 if is_20cm else 5.0)
+                    and tech.above_vwap_ratio >= 0.60
+                    and tech.pullback_from_high_pct <= 2.8
+                    and volume_profile.up_vol_ratio_pct >= 54.0
+                )
+            ) and volume_profile.volume_grade != "天量滞涨"
+
+        if strong_pass and dev_10d < 78.0:
+            return ConsensusSignal(
+                status="🔥 利空渡劫成功(分歧转一致)",
+                bonus=8.0,
+                exempt_mild_notice=True,
+                detail=(
+                    f"公告({latest.date}「{latest.title[:16]}」)后市场用真金白银承接转强"
+                    f"（现 {quote.pct_chg:+.1f}% / 均价站稳 {tech.above_vwap_ratio * 100:.0f}% / 攻量 "
+                    f"{volume_profile.up_vol_ratio_pct:.0f}%），完成「分歧转一致」真龙渡劫认证！"
+                ),
+            )
+        if quote.pct_chg < 1.5 or tech.vwap_diff_pct < -0.5 or tech.pullback_from_high_pct >= 4.0:
+            return ConsensusSignal(
+                status="💀 渡劫失败(利空兑现)",
+                bonus=-8.0,
+                detail=(
+                    f"公告({latest.date}「{latest.title[:16]}」)后资金兑现走弱"
+                    f"（现 {quote.pct_chg:+.1f}% / 均价差 {tech.vwap_diff_pct:+.1f}% / 回撤 {tech.pullback_from_high_pct:.1f}%），"
+                    f"渡劫失败切忌左侧抄底。"
+                ),
+            )
+        return ConsensusSignal()
+
+    # 4. Untested mild notice just issued today after close
+    if untested_mild:
+        latest = untested_mild[0]
+        return ConsensusSignal(
+            status="⏳ 公告待次日检验渡劫",
+            bonus=-4.0,
+            detail=(
+                f"今日盘后新披露「{latest.title[:20]}」尚未经市场抛压考验；切忌盲目顶一字，"
+                f"等次日 9:25 竞价不核按钮 + 9:45 放量翻红转一致再确认真龙！"
+            ),
+        )
+
+    # 5. Non-notice price-action 「弱转强反包(分歧转一致)」
+    if len(daily_bars) >= 2 and not is_auction:
+        last_bar = daily_bars[-1]
+        same_day_last = (
+            (ref_date_str and last_bar.date == ref_date_str)
+            or (quote.price > 0 and last_bar.close > 0 and abs(last_bar.close - quote.price) / quote.price < 0.005)
+        )
+        prev_bar = daily_bars[-2] if same_day_last else last_bar
+        prev2_bar = (daily_bars[-3] if len(daily_bars) >= 3 else None) if same_day_last else daily_bars[-2]
+
+        prev_body_top = max(prev_bar.open, prev_bar.close)
+        prev_upper_shadow_pct = (
+            ((prev_bar.high - prev_body_top) / prev_bar.high) * 100.0 if prev_bar.high > 0 else 0.0
+        )
+        prev_day_chg = (
+            ((prev_bar.close - prev2_bar.close) / prev2_bar.close) * 100.0
+            if (prev2_bar is not None and prev2_bar.close > 0)
+            else 0.0
+        )
+        had_prev_divergence = (
+            prev_upper_shadow_pct >= 3.0
+            or prev_day_chg <= -1.5
+            or (prev_bar.open > 0 and prev_bar.close < prev_bar.open * 0.985)
+        )
+        engulfed_strong = (
+            (is_real_zt or quote.pct_chg >= (7.0 if is_20cm else 4.5))
+            and prev_bar.high > 0
+            and quote.price >= prev_bar.high * 0.99
+            and tech.above_vwap_ratio >= 0.62
+            and tech.pullback_from_high_pct <= 2.5
+            and volume_profile.up_vol_ratio_pct >= 55.0
+            and volume_profile.volume_grade != "天量滞涨"
+        )
+        if had_prev_divergence and engulfed_strong:
+            return ConsensusSignal(
+                status="⚡ 弱转强反包(分歧转一致)",
+                bonus=6.0,
+                detail=(
+                    f"昨日分歧洗盘（上影 {prev_upper_shadow_pct:.1f}% / 昨涨跌 {prev_day_chg:+.1f}%），"
+                    f"今日强势反包昨高 {prev_bar.high:.2f}（现 {quote.pct_chg:+.1f}% / 攻量 {volume_profile.up_vol_ratio_pct:.0f}%），"
+                    f"典型弱转强分歧转一致！"
+                ),
+            )
+
+    # 6. Non-notice intraday V-reversal 「盘中分歧转一致」
+    if not is_auction:
+        dipped_deep = (
+            (quote.prev_close > 0 and quote.low > 0 and quote.low <= quote.prev_close * 0.985)
+            or (quote.open_price > 0 and quote.low > 0 and ((quote.open_price - quote.low) / quote.open_price) * 100.0 >= 2.2)
+        )
+        reversed_strong = (
+            (is_real_zt or quote.pct_chg >= (5.5 if is_20cm else 3.5))
+            and tech.vwap_diff_pct >= 0.5
+            and tech.pullback_from_high_pct <= 1.8
+            and volume_profile.up_vol_ratio_pct >= 55.0
+            and volume_profile.volume_grade != "天量滞涨"
+        )
+        if dipped_deep and reversed_strong:
+            return ConsensusSignal(
+                status="🔄 盘中分歧转一致",
+                bonus=5.0,
+                detail=(
+                    f"盘中深洗至 {quote.low:.2f} 后强力深V翻红站稳均价上方（现 {quote.pct_chg:+.1f}% / "
+                    f"回撤仅 {tech.pullback_from_high_pct:.1f}% / 攻量 {volume_profile.up_vol_ratio_pct:.0f}%），"
+                    f"筹码盘中完成换手转一致！"
+                ),
+            )
+
+    return ConsensusSignal()
 
 
 def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -132,18 +417,22 @@ def assess_tradeability(
     index_daily_bars: dict[str, list[DailyBar]] | None = None,
     recent_notices: list[RegulatoryNotice] | None = None,
     score_breakdown: ScoreBreakdown | None = None,
+    theme_rank: int = 0,
+    theme_position_label: str = "",
+    trade_date: str = "",
+    session: SessionType | None = None,
 ) -> TradeabilityAssessment:
     """8-dimension practical win-rate & feasibility gate for A-share theme leaders.
 
     Explicitly evaluates:
-      1. Exchange regulatory severe-deviation red lines + official notice full-body landmine scan
+      1. Exchange regulatory severe-deviation red lines + official notice full-body landmine & notice-digestion check
       2. Market consecutive-board height ceiling & spatial headroom
       3. Market relay money-making effect (yesterday limit-up premium, promotion rate, broken rate)
       4. Theme echelon completeness (mainline depth vs lone wolf)
       5. Chip structure & turnover health (dead turnover / MA5 bias / shrunk-vol trap)
       6. Intraday VWAP support & volume-price confirmation
       7. Market sentiment cycle, two-market liquidity & National Team backdrop
-      8. Leader recognition & capital strength (separates genuine A/S-grade leaders from weak laggards)
+      8. Leader recognition, same-theme echelon (龙一 vs 后排跟风) & divergence-to-consensus dragon proof
     """
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
     is_relay = buy_strategy in RELAY_STRATEGIES
@@ -179,7 +468,7 @@ def assess_tradeability(
     idx_tag = "指数精确偏离" if exact_10d else "估算偏离"
 
     notices = list(recent_notices or [])
-    severe_notices = [n for n in notices if n.level == "severe"]
+    severe_notices = [n for n in notices if _is_admin_redline_notice(n)]
     landmine_notices = [n for n in notices if n.level == "landmine"]
     abnormal_notices = [n for n in notices if n.level == "abnormal"]
 
@@ -192,6 +481,19 @@ def assess_tradeability(
     has_selling_or_unlock = any(f in ("实控人/股东减持中", "大额限售股解禁") for f in body_landmines) or bool(landmine_notices)
     has_clarify_or_loss = any(f in ("官方撇清/业务占比极小", "业绩亏损/下滑警示") for f in body_landmines)
 
+    consensus = detect_divergence_to_consensus(
+        quote=quote,
+        daily_bars=daily_bars,
+        tech=tech,
+        volume_profile=volume_profile,
+        zt_item=zt_item,
+        zb_item=zb_item,
+        notices=notices,
+        dev_10d=dev_10d,
+        trade_date=trade_date,
+        session=session,
+    )
+
     checks: list[TradeabilityCheck] = []
     # Calibrated base score when full 8-dim leader strength is passed so genuine S/A leaders stand out cleanly
     score = 54.0 if score_breakdown is not None else 62.0
@@ -199,24 +501,24 @@ def assess_tradeability(
     veto_reasons: list[str] = []
 
     # ------------------------------------------------------------------
-    # 1. Regulatory Red-Line & Official Announcement Body Landmine Check
+    # 1. Regulatory Red-Line, Official Notice Body Scan & Notice Digestion
     # ------------------------------------------------------------------
     if (
         severe_notices
         or "停牌核查/立案警示" in body_landmines
         or dev_10d >= 85.0
         or dev_30d >= 175.0
-        or (has_selling_or_unlock and (dev_10d >= 65.0 or lbc >= 3))
+        or (has_selling_or_unlock and not consensus.selling_strong_override and (dev_10d >= 65.0 or lbc >= 3))
         or (lbc >= 7 and sentiment.regulation_env in ("高压压制", "严控异动"))
     ):
         reg_risk = "红线警戒"
         hard_veto = True
         if severe_notices:
             top_n = severe_notices[0]
-            veto_reasons.append(f"官方已发重点监管/严重异动公告({top_n.date})")
+            veto_reasons.append(f"官方已发重点监管/立案/停牌核查公告({top_n.date})")
             detail = (
-                f"近21日披露官方重点监管公告「{top_n.date} {top_n.title[:32]}」；"
-                f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），面临停牌核查/重点监控砸盘风险！"
+                f"近21日披露官方硬监管公告「{top_n.date} {top_n.title[:32]}」；"
+                f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），属不可抗力停牌/监管红线，坚决回避！"
             )
         elif has_selling_or_unlock and (dev_10d >= 65.0 or lbc >= 3):
             veto_reasons.append("高位叠加实控人/股东减持或解禁暗雷")
@@ -235,6 +537,61 @@ def assess_tradeability(
                 label="监管红线与公告排雷",
                 status="fail",
                 detail=detail,
+                impact=imp,
+            )
+        )
+    elif consensus.status == "💀 渡劫失败(利空兑现)":
+        reg_risk = "红线警戒" if has_selling_or_unlock else "异动临近"
+        if has_selling_or_unlock:
+            hard_veto = True
+            veto_reasons.append("减持/解禁公告后渡劫失败")
+        imp = -16.0
+        checks.append(
+            TradeabilityCheck(
+                label="监管红线与公告排雷",
+                status="fail",
+                detail=f"{consensus.detail}（{idx_tag} 10日 {dev_10d:+.1f}%）",
+                impact=imp,
+            )
+        )
+    elif consensus.selling_strong_override:
+        reg_risk = "异动临近"
+        imp = -10.0
+        checks.append(
+            TradeabilityCheck(
+                label="监管红线与公告排雷",
+                status="warn",
+                detail=f"{consensus.detail}（{idx_tag} 10日 {dev_10d:+.1f}%，距+100%红线余 {headroom_100:.1f}%）",
+                impact=imp,
+            )
+        )
+    elif consensus.exempt_mild_notice and dev_10d < 72.0 and dev_30d < 150.0 and not has_selling_or_unlock:
+        # Notice-tested dragon! Market digested abnormal/clarify/loss notice and turned strongly unanimous.
+        reg_risk = "监管安全"
+        imp = 9.0
+        checks.append(
+            TradeabilityCheck(
+                label="监管红线与公告排雷",
+                status="pass",
+                detail=(
+                    f"{consensus.detail} 已豁免常规异动/澄清扣分，"
+                    f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%硬红线余 {headroom_100:.1f}%）。"
+                ),
+                impact=imp,
+            )
+        )
+    elif consensus.status == "⏳ 公告待次日检验渡劫":
+        reg_risk = (
+            "异动临近"
+            if (has_selling_or_unlock or len(abnormal_notices) >= 2 or dev_10d >= 62.0 or dev_30d >= 135.0)
+            else "监管安全"
+        )
+        imp = -12.0 if has_selling_or_unlock else -4.0
+        checks.append(
+            TradeabilityCheck(
+                label="监管红线与公告排雷",
+                status="warn",
+                detail=f"{consensus.detail}（{idx_tag} 10日 {dev_10d:+.1f}%，余 {headroom_100:.1f}%）",
                 impact=imp,
             )
         )
@@ -601,19 +958,53 @@ def assess_tradeability(
     score += imp
 
     # ------------------------------------------------------------------
-    # 8. Leader Recognition & Capital Strength (真龙头辨识度 vs 跟风杂毛)
+    # 8. Leader Recognition, Theme Echelon (龙一 vs 后排跟风) & Consensus Proof
     # ------------------------------------------------------------------
+    is_theme_dragon = theme_position_label.startswith("题材龙一")
+    is_laggard_follower = "后排跟风" in theme_position_label
+    pos_prefix = (
+        f"同题材身位【{theme_position_label}" + (f" · 第{theme_rank}位" if theme_rank > 0 else "") + "】；"
+        if theme_position_label
+        else ""
+    )
+    cons_suffix = f"；{consensus.status}" if consensus.status else ""
+
     if score_breakdown is not None:
         comp = score_breakdown.composite_score
         pop_s = score_breakdown.popularity_score
         ral_s = score_breakdown.rally_score
-        if comp >= 74.0 or (ral_s >= 74.0 and pop_s >= 55.0):
-            imp8 = 8.0
+
+        if is_laggard_follower:
+            imp8 = -14.0 if (comp < 63.0 or (ral_s < 58.0 and pop_s < 46.0)) else -10.0
+            checks.append(
+                TradeabilityCheck(
+                    label="龙头辨识度",
+                    status="fail",
+                    detail=(
+                        f"{pos_prefix}双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），"
+                        f"遵循「宁做龙一分歧、不做后排跟风」铁律，禁止列为优选核心{cons_suffix}。"
+                    ),
+                    impact=imp8,
+                )
+            )
+        elif (
+            is_theme_dragon
+            or comp >= 74.0
+            or (ral_s >= 74.0 and pop_s >= 55.0)
+            or consensus.status.startswith(("🔥", "⚡", "🔄"))
+        ):
+            base8 = 8.0 if (comp >= 74.0 or (ral_s >= 74.0 and pop_s >= 55.0)) else 5.0
+            echelon_add = 4.0 if is_theme_dragon else (2.0 if theme_position_label.startswith("核心前排") else 0.0)
+            cons_add = 5.0 if consensus.status.startswith("🔥") else (consensus.bonus if consensus.bonus > 0 else 0.0)
+            imp8 = min(16.0, base8 + echelon_add + cons_add)
             checks.append(
                 TradeabilityCheck(
                     label="龙头辨识度",
                     status="pass",
-                    detail=f"双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），市场资金聚焦的核心前排，次日溢价预期高。",
+                    detail=(
+                        f"{pos_prefix}双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），"
+                        f"市场资金聚焦的核心前排，次日溢价预期高{cons_suffix}。"
+                    ),
                     impact=imp8,
                 )
             )
@@ -623,47 +1014,81 @@ def assess_tradeability(
                 TradeabilityCheck(
                     label="龙头辨识度",
                     status="fail",
-                    detail=f"双轨综合分仅 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），属弱势跟风或慢牛非核心，短线胜率与弹性不足。",
+                    detail=(
+                        f"{pos_prefix}双轨综合分仅 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），"
+                        f"属弱势跟风或慢牛非核心，短线胜率与弹性不足{cons_suffix}。"
+                    ),
                     impact=imp8,
                 )
             )
         else:
-            imp8 = 0.0
+            imp8 = 2.0 if theme_position_label.startswith("核心前排") else 0.0
             checks.append(
                 TradeabilityCheck(
                     label="龙头辨识度",
                     status="warn",
-                    detail=f"双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），具一定活跃度但非绝对焦点，优先排在前排龙头之后。",
+                    detail=(
+                        f"{pos_prefix}双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），"
+                        f"具一定活跃度但非绝对焦点，优先排在题材龙一之后{cons_suffix}。"
+                    ),
                     impact=imp8,
                 )
             )
         score += imp8
+    else:
+        # Direct assessment without score_breakdown: still reflect theme echelon & price-action consensus
+        if is_laggard_follower:
+            score -= 10.0
+        elif is_theme_dragon:
+            score += 6.0
+        if consensus.status.startswith(("⚡", "🔄")):
+            score += consensus.bonus
+        elif consensus.status.startswith("🔥"):
+            score += 5.0
 
     win_rate_score = round(_clamp(score), 1)
     fail_cnt = sum(1 for c in checks if c.status == "fail")
 
-    # Verdict classification with hard risk vetoes
+    # Verdict classification with hard risk vetoes & leader-only discipline
     min_good_score = 82.0 if is_non_tech_headwind else 72.0
+    blocked_from_top = (
+        is_laggard_follower
+        or consensus.status == "⏳ 公告待次日检验渡劫"
+        or consensus.status == "💀 渡劫失败(利空兑现)"
+        or consensus.selling_strong_override
+    )
     if not buyable:
         verdict = "仅作情绪锚"
         pos_cap = "不直接追买（风向标参考）"
     elif hard_veto or fail_cnt >= 3 or win_rate_score < 54.0:
         verdict = "建议放弃"
         pos_cap = "建议 0 仓观望（回避高危吃面）"
-    elif win_rate_score >= min_good_score and fail_cnt == 0 and reg_risk == "监管安全" and not has_selling_or_unlock:
+    elif (
+        win_rate_score >= min_good_score
+        and fail_cnt == 0
+        and reg_risk == "监管安全"
+        and not has_selling_or_unlock
+        and not blocked_from_top
+    ):
         verdict = "优选可做"
         pos_cap = "单票 15%–20%（高合规核心，分批执行）"
     else:
         verdict = "谨慎试错"
         pos_cap = "单票 ≤ 10%（等分歧确认轻仓试错）"
 
+    highlight_tags = [t for t in (theme_position_label if is_theme_dragon else "", consensus.status) if t]
+    hl_txt = f" [{' · '.join(highlight_tags)}]" if highlight_tags else ""
     if veto_reasons:
-        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】触发硬风控：{'；'.join(veto_reasons)}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}触发硬风控：{'；'.join(veto_reasons)}。"
     elif verdict == "优选可做":
-        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】监管安全、辨识度强且梯队共振，{pos_cap}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}监管安全、真龙身位辨识度强且梯队共振，{pos_cap}。"
+    elif consensus.status == "⏳ 公告待次日检验渡劫":
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】盘后新发公告待次日 9:25–9:45 检验渡劫，确认分歧转一致前{pos_cap}。"
+    elif is_laggard_follower:
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】同题材排位靠后属「后排跟风」，优先聚焦题材龙一分歧机会，此股{pos_cap}。"
     else:
         warns = [c.label for c in checks if c.status in ("warn", "fail")][:2]
-        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】存在「{'、'.join(warns)}」制约，建议{pos_cap}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}存在「{'、'.join(warns)}」制约，建议{pos_cap}。"
 
     return TradeabilityAssessment(
         win_rate_score=win_rate_score,
@@ -675,6 +1100,9 @@ def assess_tradeability(
         headroom_to_100_pct=headroom_100,
         height_status=height_status,
         summary=summary,
+        consensus_status=consensus.status,
+        theme_rank=theme_rank,
+        theme_position_label=theme_position_label,
         landmine_flags=body_landmines,
         recent_notices=notices,
         checks=checks,

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v9" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v10" />
 </head>
 <body>
   <div class="app-shell">
@@ -230,7 +230,7 @@
               <h2>盘中状态 &amp; 板块风向标监控</h2>
               <span id="mon-meta-stamp" class="meta-stamp">--</span>
             </div>
-            <div id="mon-status-kpis" class="etf-kpis" style="margin-bottom:10px;"></div>
+            <div id="mon-status-kpis" class="etf-kpis kpis-6" style="margin-bottom:10px;"></div>
             <div id="mon-benchmarks-body">
               <div class="empty-inline">导入选股计划后，将实时盯防同主线一字/高标风向标封单是否稳固。</div>
             </div>
@@ -238,11 +238,11 @@
 
           <div class="panel">
             <div class="panel-header">
-              <h2>盘中即时操作信号流（异动 / 买点 / 止损提醒）</h2>
+              <h2>盘中即时操作信号流（异动 / 买点 / 止盈 / 止损提醒）</h2>
               <button id="btn-mon-clear-alerts" class="link-btn" type="button">清空记录</button>
             </div>
             <div id="mon-alerts-feed" class="alerts-feed">
-              <div class="empty-inline">当标的触发买点、竞价达标、风向标炸板、或跌破止损位时，此处实时记录并响铃提示。</div>
+              <div class="empty-inline">当标的触发买点、冲高止盈、炸板减半、风向标走弱、或触及止损清仓时，此处实时记录并响铃提示。</div>
             </div>
           </div>
         </section>
@@ -250,10 +250,11 @@
         <!-- Row 2: Live Battle Cards -->
         <section class="panel" style="padding:16px 18px;">
           <div class="panel-header" style="margin-bottom:12px;">
-            <h2>重点跟踪标的 · 实时操作指导面板 <span id="mon-watch-count" class="meta-stamp"></span></h2>
+            <h2>重点跟踪标的 · 实时买卖操作指导面板 <span id="mon-watch-count" class="meta-stamp"></span></h2>
             <div style="display:flex;gap:8px;align-items:center;">
               <select id="mon-filter-signal" class="ctrl-select compact" aria-label="按实时指令筛选">
                 <option value="all">全部跟踪标的</option>
+                <option value="sell">仅看卖出 / 止盈 / 止损提醒</option>
                 <option value="actionable">仅看触发买点 / 准备介入</option>
                 <option value="locked">仅看已锁定 / 持仓</option>
                 <option value="manual">仅看手动自选股</option>
@@ -556,9 +557,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261207v9"></script>
-  <script src="/static/etf.js?v=20261207v9"></script>
-  <script src="/static/national_team.js?v=20261207v9"></script>
-  <script src="/static/monitor.js?v=20261207v9"></script>
+  <script src="/static/app.js?v=20261207v10"></script>
+  <script src="/static/etf.js?v=20261207v10"></script>
+  <script src="/static/national_team.js?v=20261207v10"></script>
+  <script src="/static/monitor.js?v=20261207v10"></script>
 </body>
 </html>

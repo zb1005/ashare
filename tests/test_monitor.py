@@ -88,7 +88,7 @@ def test_holding_copilot_take_profit_and_stop_loss() -> None:
         cost_price=20.0,
     )
 
-    # Case 1: Price drops below stop-loss -> ABORT
+    # Case 1: Price drops below stop-loss -> SELL_NOW (立即清仓)
     q_stop = StockQuote(
         code=w.code,
         name=w.name,
@@ -110,10 +110,11 @@ def test_holding_copilot_take_profit_and_stop_loss() -> None:
     sig_stop = _evaluate_watch_stock(
         w, q_stop, bars_stop, phase="上午主攻", elapsed_frac=0.45, theme_bm_warn=False, now_str="2026-12-07 10:15:00"
     )
-    assert sig_stop.signal_code == "ABORT"
+    assert sig_stop.signal_code == "SELL_NOW"
+    assert sig_stop.action_verb == "立即清仓"
     assert sig_stop.pnl_pct is not None and sig_stop.pnl_pct < -5.0
 
-    # Case 2: Price rallies sharply (+11% from cost) with high pullback -> TAKE_PROFIT
+    # Case 2: Price rallies sharply (+12% from cost) with high pullback -> TAKE_PROFIT
     q_tp = StockQuote(
         code=w.code,
         name=w.name,
@@ -136,6 +137,7 @@ def test_holding_copilot_take_profit_and_stop_loss() -> None:
         w, q_tp, bars_tp, phase="上午主攻", elapsed_frac=0.50, theme_bm_warn=False, now_str="2026-12-07 10:30:00"
     )
     assert sig_tp.signal_code == "TAKE_PROFIT"
+    assert sig_tp.action_verb == "先卖一半"
     assert sig_tp.pnl_pct is not None and sig_tp.pnl_pct > 10.0
 
 

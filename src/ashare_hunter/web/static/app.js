@@ -339,6 +339,27 @@
     return "safe";
   }
 
+  function renderDragonPositionPill(c) {
+    const pos = c.theme_position_label || c.tradeability?.theme_position_label || "";
+    if (!pos) return "";
+    if (pos.startsWith("题材龙一")) {
+      return `<span class="pill pill-dragon-king" style="font-size:10px;padding:1px 6px;">👑 ${esc(pos)}</span>`;
+    }
+    if (pos.includes("后排跟风")) {
+      return `<span class="pill pill-dragon-laggard" style="font-size:10px;padding:1px 6px;">${esc(pos)}</span>`;
+    }
+    return `<span class="pill pill-dragon-front" style="font-size:10px;padding:1px 6px;">${esc(pos)}</span>`;
+  }
+
+  function renderConsensusPill(c) {
+    const tag = c.consensus_tag || c.tradeability?.consensus_status || "";
+    if (!tag) return "";
+    let cls = "pill-consensus-fire";
+    if (tag.startsWith("⏳") || tag.startsWith("⚠️")) cls = "pill-consensus-wait";
+    else if (tag.startsWith("💀")) cls = "pill-consensus-fail";
+    return `<span class="pill ${cls}" style="font-size:10px;padding:1px 6px;">${esc(tag)}</span>`;
+  }
+
   function renderStockTable(rows) {
     if (!rows.length) {
       els.workspaceBody.innerHTML = `
@@ -359,6 +380,8 @@
         const verdictTxt = tr.verdict || "谨慎试错";
         const wrScore = tr.win_rate_score ?? 65;
         const regTxt = tr.regulation_risk || "监管安全";
+        const posPill = renderDragonPositionPill(c);
+        const consPill = renderConsensusPill(c);
         const contPill = c.continuity_tag
           ? `<span class="pill" style="${
               c.continuity_count >= 2
@@ -376,16 +399,17 @@
               ${contPill}
             </div>
             <div class="stock-cell-sub">${esc(boardTag)} · ${esc((c.matched_concepts || []).slice(0, 3).join(" / "))}</div>
+            ${consPill ? `<div style="margin-top:3px;">${consPill}</div>` : ""}
           </td>
           <td>
             <div>${esc(c.primary_theme_name)}</div>
-            <div class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</div>
+            ${posPill ? `<div style="margin-top:3px;">${posPill}</div>` : `<div class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</div>`}
           </td>
           <td>
             <div>
               <span class="verdict-pill ${verdictPillClass(verdictTxt)}">${esc(verdictTxt)}</span>
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
-              ${(tr.landmine_flags || []).length ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
+              ${(tr.landmine_flags || []).length && !(c.consensus_tag || "").startsWith("🔥") ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
             <div class="stock-cell-sub num" title="8维规则合规度分，非历史统计胜率；真实T+1/T+3统计请看「实盘绩效验证」">
               合规分 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}
@@ -664,6 +688,8 @@
       <span class="num flat">${esc(c.code)}</span>
       <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
       <span class="pill pill-strat">${esc(c.buy_strategy)}</span>
+      ${renderDragonPositionPill(c)}
+      ${renderConsensusPill(c)}
     `;
     els.drawerSubtitle.textContent = `${c.board_label} · ${c.primary_theme_name} · 现价 ${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)}) · 成交 ${Number(c.amount_yi).toFixed(1)}亿`;
 
@@ -1037,6 +1063,9 @@
                 : "background:rgba(148,163,184,0.12);color:var(--muted);"
             }font-size:10px;padding:1px 6px;">${esc(c.continuity_tag)}</span>`
           : "";
+        const posBadge = renderDragonPositionPill(c);
+        const consBadge = renderConsensusPill(c);
+        const passedDragon = (c.consensus_tag || "").startsWith("🔥");
         return `
           <div class="focus-card ${tc.card}" data-focus-code="${esc(c.code)}">
             <div class="focus-card-head">
@@ -1045,6 +1074,8 @@
                   <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.priority_tier || "核心候选")}</span>
                   <strong style="font-size:15px;">${esc(c.name)}</strong>
                   <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
+                  ${posBadge}
+                  ${consBadge}
                   ${contBadge}
                 </div>
                 <div class="stock-cell-sub" style="margin-top:3px;">
@@ -1071,7 +1102,9 @@
 
             <div class="landmine-chips">
               ${
-                lm.length
+                passedDragon
+                  ? `<span class="landmine-chip clean">🔥 公告分歧已渡劫转一致（强承接认证）</span>`
+                  : lm.length
                   ? lm.map((f) => `<span class="landmine-chip">💣 ${esc(f)}</span>`).join("")
                   : `<span class="landmine-chip clean">✓ 近21日公告正文无减持/辟谣暗雷</span>`
               }
