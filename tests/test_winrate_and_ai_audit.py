@@ -211,3 +211,107 @@ def test_ai_config_and_deep_audit_endpoints_e2e(tmp_path: Path) -> None:
     fb_audit = fb.json()["audit"]
     assert fb_audit["mode"] == "rule_body_audit"
     assert "自动降级" in fb_audit["warning_note"]
+
+
+def test_auction_session_scan_and_execution_playbook(tmp_path: Path) -> None:
+    cfg = load_config(
+        overrides={
+            "app": {
+                "db_path": str(tmp_path / "auction_test.db"),
+                "reports_dir": str(tmp_path / "reports"),
+            }
+        }
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # /api/config exposes auction session label
+    cfg_resp = client.get("/api/config")
+    assert cfg_resp.status_code == 200
+    assert "auction" in cfg_resp.json()["sessions"]
+
+    # Run AUCTION (9:25) scan on mock provider
+    resp = client.post("/api/scan", json={"session": "auction", "source": "mock", "export_files": False})
+    assert resp.status_code == 200
+    rep = resp.json()["report"]
+    assert rep["session"] == "auction"
+    assert len(rep["buyable_picks"]) >= 2
+
+    # Check AUCTION strategies, 9:30-9:45 playbook branches, and non-zero volume anchors
+    strategies = {p["buy_strategy"] for p in rep["buyable_picks"]}
+    assert any(s.startswith("竞价") for s in strategies)
+
+    first = rep["buyable_picks"][0]
+    pb = first["execution_playbook"]
+    assert pb["buy_zone_low"] > 0 and pb["buy_zone_high"] >= pb["buy_zone_low"]
+    assert "9:30" in pb["open_strong_branch"] or "9:30" in pb["open_normal_branch"]
+    vp = first["volume_profile"]
+    assert vp["next_auction_min_yi"] > 0
+    assert vp["next_30m_attack_yi"] > vp["next_auction_min_yi"]
+    assert "竞价" in vp["volume_guide"]
+
+    # Standalone HTML & Markdown exports work cleanly for AUCTION report
+    rid = rep["report_id"]
+    md_resp = client.get(f"/api/reports/{rid}/markdown")
+    assert md_resp.status_code == 200 and "开盘" in md_resp.text
+    html_resp = client.get(f"/api/reports/{rid}/html")
+    assert html_resp.status_code == 200 and "早盘 9:30" in html_resp.text
+
+
+def test_monitor_custom_watchlist_batch_and_preserve_on_import(tmp_path: Path) -> None:
+    cfg = load_config(
+        overrides={
+            "app": {
+                "db_path": str(tmp_path / "monitor_custom.db"),
+                "reports_dir": str(tmp_path / "reports"),
+            }
+        }
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # 1. Batch-add two custom stocks (comma-separated) with holding + cost + stop-loss
+    add_resp = client.post(
+        "/api/monitor/add-custom",
+        json={
+            "code": "600570, 300059",
+            "buy_strategy": "均线分歧低吸",
+            "holding": True,
+            "cost_price": 32.50,
+            "plan_stop_loss": 30.80,
+            "source": "mock",
+        },
+    )
+    assert add_resp.status_code == 200
+    data = add_resp.json()
+    assert len(data["added"]) == 2
+    assert data["total"] == 2
+    assert all(x["source_session"] == "manual" for x in data["added"])
+    assert data["added"][0]["holding"] is True
+    assert data["added"][0]["cost_price"] == 32.50
+    assert data["added"][0]["plan_stop_loss"] == 30.80
+
+    # 2. Invalid code returns 400 with readable message
+    bad_resp = client.post("/api/monitor/add-custom", json={"code": "abc", "source": "mock"})
+    assert bad_resp.status_code == 400
+
+    # 3. Run a scan & import-latest (replace_all=True, keep_manual=True) -> manual stocks MUST survive!
+    scan_resp = client.post("/api/scan", json={"session": "auction", "source": "mock", "export_files": False})
+    assert scan_resp.status_code == 200
+    imp_resp = client.post(
+        "/api/monitor/import-latest",
+        json={"report_id": scan_resp.json()["report"]["report_id"], "replace_all": True, "keep_manual": True},
+    )
+    assert imp_resp.status_code == 200
+    codes_after = {x["code"] for x in imp_resp.json()["items"]}
+    assert "600570" in codes_after
+    assert "300059" in codes_after
+
+    # 4. Simulated tick evaluates both imported AUCTION picks and manual custom stocks cleanly
+    tick_resp = client.post("/api/monitor/tick", json={"simulate": True, "sim_step": 1})
+    assert tick_resp.status_code == 200
+    tick = tick_resp.json()["tick"]
+    tick_codes = {x["watch"]["code"] for x in tick["items"]}
+    assert "600570" in tick_codes
+    assert "300059" in tick_codes
+

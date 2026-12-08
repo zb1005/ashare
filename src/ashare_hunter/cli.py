@@ -27,8 +27,10 @@ CHINA_TZ = timezone(timedelta(hours=8))
 def _auto_detect_session() -> SessionType:
     now = datetime.now(CHINA_TZ)
     hm = now.hour * 100 + now.minute
-    # Before 14:45 China time defaults to midday analysis; 14:45+ defaults to close review
-    return SessionType.MIDDAY if 930 <= hm < 1445 else SessionType.CLOSE
+    if 830 <= hm < 932:
+        return SessionType.AUCTION
+    # 09:32-14:45 China time defaults to midday analysis; 14:45+ defaults to close review
+    return SessionType.MIDDAY if 932 <= hm < 1445 else SessionType.CLOSE
 
 
 def _print_console_summary(report: ScanReport) -> None:
@@ -133,7 +135,7 @@ def cmd_history(args: argparse.Namespace) -> int:
     print(f"{'Report ID':<28} {'交易日':<12} {'时段':<8} {'情绪':<12} {'主线':<10} {'可买数':<6}")
     print("-" * 82)
     for r in rows:
-        sess = "午盘" if r["session"] == "midday" else "收盘"
+        sess = "竞价" if r["session"] == "auction" else ("午盘" if r["session"] == "midday" else "收盘")
         mood = f"{r['mood_score']:.1f}({r['mood_stage']})"
         print(f"{r['report_id']:<28} {r['trade_date']:<12} {sess:<8} {mood:<12} {r['top_theme']:<10} {r['buyable_count']:<6}")
     return 0
@@ -142,13 +144,13 @@ def cmd_history(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ashare-hunter",
-        description="A股科技主线龙头选股与午盘/收盘复盘系统（AI / 国产替代 / 华为生态）",
+        description="A股科技主线龙头选股与竞价/午盘/收盘复盘系统（AI / 国产替代 / 华为生态）",
     )
     parser.add_argument("--config", default=None, help="自定义策略配置文件路径（默认 config/strategy.yaml）")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_scan = sub.add_parser("scan", help="执行一次午盘或全天收盘科技龙头扫描")
-    p_scan.add_argument("--session", choices=["auto", "midday", "close"], default="auto", help="扫描模式：auto/midday(午盘)/close(收盘)")
+    p_scan = sub.add_parser("scan", help="执行一次竞价、午盘或全天收盘科技龙头扫描")
+    p_scan.add_argument("--session", choices=["auto", "auction", "midday", "close"], default="auto", help="扫描模式：auto/auction(竞价9:25)/midday(午盘)/close(收盘)")
     p_scan.add_argument("--date", default=None, help="可选交易日 YYYYMMDD，默认自动探测最新交易日")
     p_scan.add_argument("--themes", default=None, help="限定主线 ID，逗号分隔（ai,domestic_sub,huawei,frontier_tech）")
     p_scan.add_argument("--main-only", action="store_true", help="仅筛选主板 10%% 标的（适合无双创权限账户）")

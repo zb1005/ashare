@@ -79,9 +79,14 @@ def plan_trade_action(
     zb_item: LimitPoolItem | None,
 ) -> TradePlanDecision:
     """Determine buyability, separate unbuyable benchmarks, and generate session-specific trade plans."""
+    is_auction = session == SessionType.AUCTION
     is_midday = session == SessionType.MIDDAY
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
-    scale = config.sessions.midday.amount_scale_factor if is_midday else config.sessions.close.amount_scale_factor
+    scale = (
+        config.sessions.auction.amount_scale_factor
+        if is_auction
+        else (config.sessions.midday.amount_scale_factor if is_midday else config.sessions.close.amount_scale_factor)
+    )
     est_amount_yi = round(quote.amount_yi * scale, 2)
     est_turnover = round(quote.turnover_pct * scale, 2)
     seal_amt = max(zt_item.seal_amount_yi if zt_item else 0.0, quote.bid1_seal_yi)
@@ -91,6 +96,127 @@ def plan_trade_action(
 
     if sentiment.stage in ("冰点期", "退潮期"):
         extra_risks.append(f"当前市场处于{sentiment.stage}，务必严控仓位与止损纪律")
+
+    # ==================================================================
+    # SESSION 0: 盘前 / 集合竞价扫描 (9:15–9:30 -> 面向 9:30 开盘前 15 分钟实操)
+    # ==================================================================
+    if is_auction:
+        acfg = config.sessions.auction
+        open_pct = (
+            round(((quote.open_price - quote.prev_close) / quote.prev_close) * 100.0, 2)
+            if quote.open_price > 0 and quote.prev_close > 0
+            else quote.pct_chg
+        )
+        # If scanned slightly after 09:30, reflect live intraday surge/plunge so already-limit-up or dumping stocks aren't mislabeled
+        eff_pct = quote.pct_chg if (quote.amount_yi > 0.5 and abs(quote.pct_chg - open_pct) >= 1.5) else open_pct
+        limit_pct = 19.6 if is_20cm else 9.7
+
+        if open_pct >= limit_pct or (quote.is_one_word_limit_up and seal_amt >= 0.6):
+            return TradePlanDecision(
+                leader_role="板块风向标",
+                buyable=False,
+                unbuyable_reason=f"竞价已一字顶死涨停（开 {open_pct:+.2f}%，买一封单 {quote.bid1_seal_yi:.2f} 亿），9:30 难以买到，作板块情绪锚定",
+                buy_strategy="竞价一字风向标",
+                action_plan="盯防 9:25–9:35 买一封单是否撤单；若封单稳固且板块发酵，优先切入同主线换手/20cm可买核心。",
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if quote.is_limit_up:
+            return TradePlanDecision(
+                leader_role="板块风向标",
+                buyable=False,
+                unbuyable_reason=f"现已封死涨停（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，买一封单 {quote.bid1_seal_yi:.2f} 亿），难以直接买入，作主线情绪锚定",
+                buy_strategy="竞价一字风向标",
+                action_plan="已封板仅作同主线强弱风向标观察；若开板回踩分时均线承接有力再由盯盘模块评估回封。",
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if open_pct <= acfg.abort_low_open_pct or quote.pct_chg <= acfg.abort_low_open_pct:
+            role = _classify_leader_role(score, quote, max(est_amount_yi, quote.amount_yi), tech, is_benchmark=False)
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=False,
+                unbuyable_reason=f"竞价/早盘大幅低开下杀（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，核按钮/兑现信号），严禁接飞刀",
+                buy_strategy="竞价核按钮避雷",
+                action_plan="直接放弃追买；若已持有该票，反抽分时均线无力或跌破止损位果断离场。",
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks + [f"竞价/早盘核按钮 ({min(open_pct, quote.pct_chg):+.2f}%)"],
+            )
+
+        hi_cap = acfg.strong_open_20cm_max if is_20cm else acfg.strong_open_main_max
+        lo_cap = acfg.strong_open_20cm_min if is_20cm else acfg.strong_open_main_min
+        role = _classify_leader_role(score, quote, max(est_amount_yi, quote.amount_yi), tech, is_benchmark=False)
+
+        if zb_item is not None and lo_cap <= eff_pct <= hi_cap:
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="竞价弱转强",
+                action_plan=(
+                    f"昨日分歧炸板，今日竞价/早盘强势承接（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，成交 {quote.amount_yi:.2f} 亿）呈弱转强抢筹！"
+                    f"9:30 开盘前 15 分钟若回踩不破开盘价/分时均线 {key_levels.support_vwap:.2f} 且放量上攻，果断执行首仓。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if zt_item is not None and lo_cap <= eff_pct <= hi_cap:
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="竞价换手接力",
+                action_plan=(
+                    f"昨日 {zt_item.limit_up_days} 连板核心，今日竞价/早盘走强（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，成交 {quote.amount_yi:.2f} 亿），落在理想换手接力区。"
+                    f"9:30–9:40 确认承接不破均价线且分时放量转强时分批接力，严防缩量直线核按钮。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if lo_cap <= eff_pct <= hi_cap + 2.0:
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="竞价抢筹先锋",
+                action_plan=(
+                    f"科技主线竞价/早盘率先抢筹（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，成交 {quote.amount_yi:.2f} 亿）。"
+                    f"9:30–9:45 若站稳开盘价与分时均线上方且 10:00 前持续放量，可顺势半路跟随，止损锚 {key_levels.stop_loss_ref:.2f}。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if eff_pct > hi_cap + 2.0:
+            extra_risks.append(f"竞价/早盘涨幅偏高 ({eff_pct:+.2f}%)，防获利盘兑现")
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="竞价换手接力" if zt_item else "竞价抢筹先锋",
+                action_plan=(
+                    f"当前涨幅达 {eff_pct:+.2f}%，切忌无脑满仓追高！等释放获利盘分歧、回踩分时均线 {key_levels.support_vwap:.2f} 企稳不破再小仓博弈。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        return TradePlanDecision(
+            leader_role=role,
+            buyable=True,
+            unbuyable_reason="",
+            buy_strategy="竞价分歧低吸",
+            action_plan=(
+                f"竞价/盘前平开偏温和（开 {open_pct:+.2f}% / 现 {quote.pct_chg:+.2f}%，MA5 支撑 {key_levels.support_ma5:.2f}）。"
+                f"9:25 重点核验竞价额是否达标；9:30 开盘后回踩 5 日线/均价线缩量企稳不破再低吸，严禁放量破位接飞刀。"
+            ),
+            key_levels=key_levels,
+            extra_risk_flags=extra_risks,
+        )
 
     # ------------------------------------------------------------------
     # Rule 1: Severe distribution / crash-from-high filter (避雷)
@@ -339,6 +465,34 @@ def plan_trade_action(
 
 def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfile) -> str:
     """Generate concrete per-stock volume thresholds (in 亿元) tailored to the session & strategy."""
+    if session == SessionType.AUCTION:
+        prev_amt = max(vp.prev_day_amount_yi, vp.avg_5d_amount_yi, 1.0)
+        auc_lo = max(vp.next_auction_min_yi, round(prev_amt * 0.05, 2))
+        auc_hi = max(vp.next_auction_max_yi, round(prev_amt * 0.14, 2))
+        att_30 = max(vp.next_30m_attack_yi, round(prev_amt * 0.36, 2))
+        dip_30 = max(vp.next_30m_dip_max_yi, round(prev_amt * 0.25, 2))
+        if vp.today_amount_yi <= 0.005:
+            return (
+                f"当前处于盘前/虚拟撮合阶段（昨日成交 {vp.prev_day_amount_yi:.1f} 亿 / 5日均额 {vp.avg_5d_amount_yi:.1f} 亿）。"
+                f"核心盯盘锚：① 9:25 最终竞价额落入 {auc_lo:.2f}~{auc_hi:.2f} 亿为达标承接；"
+                f"② 9:30–10:00 前 30 分钟放量进攻需达 {att_30:.2f} 亿以上，分歧低吸缩量控制在 {dip_30:.2f} 亿以内。"
+            )
+        auc_pct = (vp.today_amount_yi / prev_amt) * 100.0
+        if buy_strategy in ("竞价弱转强", "竞价换手接力", "竞价抢筹先锋"):
+            return (
+                f"9:25 集合竞价已成交 {vp.today_amount_yi:.2f} 亿（占昨日成交 {auc_pct:.1f}%，评级：{vp.volume_grade}；理想区间 {auc_lo:.2f}~{auc_hi:.2f} 亿）。"
+                f"9:30 开盘观察锚：前 15 分钟快速换手并稳住开盘价/分时均价，10:00 前累计成交达 {att_30:.2f} 亿以上且红盘进攻量占优确认抢筹延续；若开盘放巨量砸绿则果断放弃。"
+            )
+        if buy_strategy == "竞价分歧低吸":
+            return (
+                f"9:25 集合竞价成交 {vp.today_amount_yi:.2f} 亿（占昨日 {auc_pct:.1f}%，昨日 {vp.prev_day_amount_yi:.1f} 亿）。"
+                f"9:30 开盘观察锚：早盘分歧回踩 MA5/均价线时保持缩量（10:00 前成交 ≤ {dip_30:.2f} 亿）且跌幅收窄为健康承接；若开盘直接放巨量核按钮下杀则严禁接飞刀。"
+            )
+        return (
+            f"9:25 集合竞价成交 {vp.today_amount_yi:.2f} 亿（占昨日 {auc_pct:.1f}%，评级：{vp.volume_grade}）。"
+            f"开盘盯住前 15 分钟承接与 10:00 放量锚（进攻 ≥ {att_30:.2f} 亿 / 缩量低吸 ≤ {dip_30:.2f} 亿）。"
+        )
+
     if session == SessionType.MIDDAY:
         aft_lo = round(vp.afternoon_target_yi * 0.75, 2)
         aft_hi = round(vp.afternoon_target_yi * 1.35, 2)
@@ -410,6 +564,7 @@ def build_execution_playbook(
     """Build an unambiguous If-Then execution card with exact RMB zones, 3 opening branches, and stop/target rules."""
     p = max(quote.price, 0.01)
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
+    is_auction = session == SessionType.AUCTION
     is_midday = session == SessionType.MIDDAY
     vwap = key_levels.support_vwap if key_levels.support_vwap > 0 else round(p * 0.985, 2)
     ma5 = key_levels.support_ma5 if key_levels.support_ma5 > 0 else round(p * 0.96, 2)
@@ -441,13 +596,13 @@ def build_execution_playbook(
             buy_zone_low=buy_lo,
             buy_zone_high=buy_hi,
             open_strong_branch="当前不建议直接追买，仅作同主线情绪强弱锚定观察（封单稳固=主线安全）。",
-            open_normal_branch="若次日出现放量分歧开板且回踩均价线承接有力，待重新扫描确认后再评估。",
-            open_abort_branch="直接放弃介入：触发风控红线/一字顶死/派发风险，严禁情绪化追单！",
+            open_normal_branch="若盘中出现放量分歧开板且回踩均价线承接有力，待重新扫描确认后再评估。",
+            open_abort_branch="直接放弃介入：触发风控红线/一字顶死/竞价核按钮派发风险，严禁情绪化追单！",
             position_split="建议 0 仓观望（保留本金等更高确定性机会）",
             take_profit_price=tp_p,
             take_profit_rule="空仓观望标的，无需止盈操作。",
             hard_stop_price=stop_p,
-            hard_stop_rule=f"若已持有该票，跌破 {stop_p:.2f} 元或次日低开破均价线反抽无力即果断止盈/止损。",
+            hard_stop_rule=f"若已持有该票，跌破 {stop_p:.2f} 元或低开破均价线反抽无力即果断止盈/止损。",
         )
 
     auc_lo = max(vp.next_auction_min_yi, 0.1)
@@ -455,7 +610,38 @@ def build_execution_playbook(
     att30 = max(vp.next_30m_attack_yi, 0.5)
     dip30 = max(vp.next_30m_dip_max_yi, 0.3)
 
-    if is_midday:
+    if is_auction:
+        open_p = quote.open_price if quote.open_price > 0 else p
+        if buy_strategy in ("竞价弱转强", "竞价换手接力", "竞价抢筹先锋"):
+            buy_lo = round(min(open_p * 0.992, p * 0.995), 2)
+            buy_hi = round(p * (1.035 if is_20cm else 1.022), 2)
+            tp_p = round(p * (1.14 if is_20cm else 1.095), 2)
+            open_strong = (
+                f"9:30–9:40 开盘 3 分钟不破竞价价 {open_p:.2f} 元且分时快速站稳均价上方、前 30 分钟朝 {att30:.2f} 亿放量"
+                f" → 在 {buy_lo:.2f}~{buy_hi:.2f} 元果断切入首仓。"
+            )
+            open_normal = (
+                f"9:30–9:45 若冲高回踩竞价开盘价 {open_p:.2f} 元或分时均价附近缩量企稳不破，分批承接低吸，不追直线拉升尖峰。"
+            )
+            open_abort = (
+                f"9:30 开盘即放巨量单边下砸击穿开盘价 {open_p:.2f} 元或止损位 {stop_p:.2f} 元（且 5 分钟收不回均价）→ 立刻放弃，绝不接兑现盘！"
+            )
+        else:
+            # 竞价分歧低吸
+            buy_lo = round(max(ma5 * 0.995, p * 0.975), 2)
+            buy_hi = round(min(p * 1.01, max(open_p * 1.005, buy_lo * 1.02)), 2)
+            tp_p = round(p * (1.11 if is_20cm else 1.075), 2)
+            open_strong = (
+                f"9:30–9:45 放量翻红站上分时均价且 10:00 前成交趋近 {att30:.2f} 亿 → 确认分歧转一致，轻仓跟随。"
+            )
+            open_normal = (
+                f"首选剧本：9:30–10:00 缩量回踩 {buy_lo:.2f}~{buy_hi:.2f} 元（MA5 {ma5:.2f} 支撑带），"
+                f"前 30 分钟成交 ≤ {dip30:.2f} 亿且分时止跌双底时低吸。"
+            )
+            open_abort = (
+                f"若 9:30 开盘放巨量核按钮下杀并有效跌破 {stop_p:.2f} 元 → 破位走弱，严禁抄底补仓！"
+            )
+    elif is_midday:
         buy_lo = round(max(vwap * 0.995, p * 0.98), 2)
         buy_hi = round(p * (1.025 if is_20cm else 1.018), 2)
         tp_p = round(p * (1.12 if is_20cm else 1.08), 2)

@@ -17,8 +17,12 @@ def _fmt_stock_row(idx: int, s: StockCandidate) -> str:
 
 
 def render_markdown_report(report: ScanReport) -> str:
-    """Render a structured A-share midday or post-close review briefing in Markdown."""
-    horizon = "下午 13:00–15:00 实操候选" if report.session == SessionType.MIDDAY else "次日竞价 / 盘中交易计划"
+    """Render a structured A-share auction, midday, or post-close review briefing in Markdown."""
+    horizon = (
+        "09:30 开盘前 15 分钟竞价抢筹/弱转强执行"
+        if report.session == SessionType.AUCTION
+        else ("下午 13:00–15:00 实操候选" if report.session == SessionType.MIDDAY else "次日竞价 / 盘中交易计划")
+    )
     lines: list[str] = [
         f"# A股科技主线龙头复盘报告 — {report.trade_date} {report.session_label}",
         "",

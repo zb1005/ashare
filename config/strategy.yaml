@@ -167,8 +167,25 @@ themes:
       - "军工信息化"
       - "消费电子概念"
 
-# 午盘 vs 收盘 差异化扫描参数
+# 盘前竞价 vs 午盘 vs 收盘 差异化扫描参数
 sessions:
+  auction:
+    label: "盘前 / 集合竞价 (9:25)"
+    amount_scale_factor: 12.0      # 9:25 竞价成交额折算全天等效参考系数
+    min_raw_amount_yi: 0.0         # 允许 9:25 前虚拟撮合 0 成交阶段放行
+    min_est_amount_yi: 0.0
+    min_auction_amount_yi: 0.08    # 9:25 竞价定格后理想成交下限（亿元）
+    strong_open_main_min: 1.2      # 主板竞价强势高开下限（%）
+    strong_open_main_max: 6.5      # 主板竞价高开上限（过高易兑现）
+    strong_open_20cm_min: 1.8      # 20cm 竞价强势高开下限（%）
+    strong_open_20cm_max: 10.5     # 20cm 竞价高开上限（%）
+    abort_low_open_pct: -3.0       # 竞价核按钮低开一票否决线（%）
+    trend_dip_pct_min: -2.8        # 竞价分歧低吸容忍下限（%）
+    trend_dip_pct_max: 6.5
+    max_pullback_from_high: 6.5
+    max_bias_ma5: 18.0
+    max_turnover_pct: 45.0
+
   midday:
     label: "午盘扫描 (11:30)"
     amount_scale_factor: 1.70      # 上午2小时成交额折算全天等效系数（A股上午约占全天55%-60%）

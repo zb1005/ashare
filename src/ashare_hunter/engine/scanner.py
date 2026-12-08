@@ -65,10 +65,17 @@ class TechLeaderScanner:
         quote: StockQuote,
         session: SessionType,
         board_overrides: dict[str, bool] | None = None,
+        *,
+        is_pre_open_zero_amt: bool = False,
+        has_pool_gene: bool = False,
     ) -> bool:
         u = self.config.universe
         if u.exclude_st and quote.is_st:
             return False
+        if u.exclude_new_stock_days > 0:
+            nm = (quote.name or "").strip().upper()
+            if len(nm) >= 2 and nm[0] in ("N", "C") and "\u4e00" <= nm[1] <= "\u9fff":
+                return False
         if not self._board_allowed(quote.board, board_overrides):
             return False
         if quote.price < u.min_price:
@@ -76,6 +83,17 @@ class TechLeaderScanner:
         if quote.float_mv_yi > 0:
             if quote.float_mv_yi < u.min_float_mv_yi or quote.float_mv_yi > u.max_float_mv_yi:
                 return False
+        if session == SessionType.AUCTION or is_pre_open_zero_amt:
+            # Before 09:30 or in 9:25 call auction, live amount is naturally 0 or 0.05–3亿;
+            # keep stocks with auction funding, meaningful gap, or yesterday ZT/ZB/QS/Popularity gene.
+            if (
+                quote.amount_yi >= 0.05
+                or quote.bid1_seal_yi >= 0.08
+                or abs(quote.pct_chg) >= 0.8
+                or has_pool_gene
+            ):
+                return True
+            return False
         sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
         est_amount = quote.amount_yi * sess_cfg.amount_scale_factor
         # Keep one-word limit-ups even if morning amount is small so they appear as Benchmarks
@@ -151,6 +169,7 @@ class TechLeaderScanner:
         zt_map = {x.code: x for x in snapshot.zt_pool}
         zb_map = {x.code: x for x in snapshot.zb_pool}
         qs_map = {x.code: x for x in snapshot.qs_pool}
+        is_pre_open_zero_amt = sentiment.market_amount_yi < 50.0
 
         tech_pool_codes: list[str] = []
         allowed_theme_ids = set(theme_filter) if theme_filter else None
@@ -162,7 +181,14 @@ class TechLeaderScanner:
             q = snapshot.quotes.get(code)
             if not q:
                 continue
-            if not self._passes_universe_filter(q, session, board_overrides=board_overrides):
+            has_gene = (code in zt_map) or (code in zb_map) or (code in qs_map) or (code in pop_map)
+            if not self._passes_universe_filter(
+                q,
+                session,
+                board_overrides=board_overrides,
+                is_pre_open_zero_amt=is_pre_open_zero_amt,
+                has_pool_gene=has_gene,
+            ):
                 continue
             tech_pool_codes.append(code)
 
@@ -172,7 +198,8 @@ class TechLeaderScanner:
             p = pop_map.get(code)
             bonus = 40.0 if code in zt_map else (25.0 if code in zb_map else (15.0 if code in qs_map else 0.0))
             pop_b = max(0.0, 50.0 - p.rank * 0.5) if p else 0.0
-            return bonus + pop_b + q.pct_chg * 2.5 + min(q.amount_yi, 60.0) * 0.6
+            amt_part = min(q.amount_yi * 8.0, 40.0) if session == SessionType.AUCTION else min(q.amount_yi, 60.0) * 0.6
+            return bonus + pop_b + q.pct_chg * 2.5 + amt_part
 
         tech_pool_codes.sort(key=_prelim_rank, reverse=True)
         selected_for_tech = tech_pool_codes[:55]
@@ -199,7 +226,11 @@ class TechLeaderScanner:
         snapshot.daily_bars = daily_map
 
         tech_benchmark_pct = round((sentiment.cyb_pct + sentiment.kc50_pct) / 2.0, 2)
-        sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
+        sess_cfg = (
+            self.config.sessions.auction
+            if session == SessionType.AUCTION
+            else (self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close)
+        )
         scale = sess_cfg.amount_scale_factor
 
         # Optional synergy: read latest National Team stance & estimated position ratio from SQLite if available
@@ -487,7 +518,11 @@ class TechLeaderScanner:
                 f"{p.name}[{p.execution_playbook.priority_tier}/胜率{p.tradeability.win_rate_score:.0f}/买区{p.execution_playbook.buy_zone_low:.2f}~{p.execution_playbook.buy_zone_high:.2f}]"
                 for p in focus_pool[:3]
             )
-            horizon = "下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中"
+            horizon = (
+                "09:30 开盘前15分钟"
+                if session == SessionType.AUCTION
+                else ("下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中")
+            )
             notes.append(
                 f"8维胜率与公告排雷（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
                 f" — {horizon}核心焦点：{top3}"

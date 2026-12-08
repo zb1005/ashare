@@ -126,15 +126,28 @@ def evaluate_market_sentiment(snapshot: MarketSnapshot) -> MarketSentiment:
     else:
         regulation_env = "中性可控"
 
-    # Two-market liquidity watermark (midday vs full-day thresholds)
-    if market_amount_yi <= 0:
+    # Two-market liquidity watermark (auction vs midday vs full-day thresholds)
+    if snapshot.session == SessionType.AUCTION:
+        if market_amount_yi <= 0:
+            liquidity_regime = "盘前未撮合"
+        elif market_amount_yi >= 180.0:
+            liquidity_regime = "竞价放量"
+        elif market_amount_yi >= 80.0:
+            liquidity_regime = "竞价温和"
+        else:
+            liquidity_regime = "竞价偏缩"
+    elif market_amount_yi <= 0:
         liquidity_regime = "常规均衡"
     elif snapshot.session == SessionType.MIDDAY:
         liquidity_regime = "充裕增量" if market_amount_yi >= 9500.0 else ("缩量轮动" if market_amount_yi < 6500.0 else "常规均衡")
     else:
         liquidity_regime = "充裕增量" if market_amount_yi >= 15000.0 else ("缩量轮动" if market_amount_yi < 10000.0 else "常规均衡")
 
-    session_tag = "午盘" if snapshot.session == SessionType.MIDDAY else "全天"
+    session_tag = (
+        "竞价"
+        if snapshot.session == SessionType.AUCTION
+        else ("午盘" if snapshot.session == SessionType.MIDDAY else "全天")
+    )
     summary = (
         f"{session_tag}情绪 {mood_score} 分（{stage}）：涨停 {zt_count} 家 / 炸板 {zb_count} 家"
         f"（炸板率 {broken_rate_pct}%）/ 跌停 {dt_count} 家，最高连板 {max_lbc} 板"

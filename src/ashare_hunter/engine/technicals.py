@@ -267,7 +267,28 @@ def compute_volume_profile(
 
     # 3. Classify intraday volume quality grade
     ref_ratio = max(vol_ratio_prev1d, vol_ratio_5d * 0.9)
-    if quote.is_one_word_limit_up:
+    if session == SessionType.AUCTION:
+        auc_share_pct = round((today_amt / max(prev_day_amt, 0.2)) * 100.0, 1) if today_amt > 0 else 0.0
+        seal_yi = quote.bid1_seal_yi
+        if today_amt <= 0 and seal_yi >= 0.8 and quote.pct_chg >= 9.0:
+            grade = "缩量一字"
+            comment = f"竞价一字顶死涨停（买一封单约 {seal_yi:.2f} 亿），难直接买入，作板块强弱风向标。"
+        elif today_amt <= 0:
+            grade = "平量承接"
+            comment = f"当前处于 9:25 前竞价撮合/盘前筹备阶段（昨全天 {prev_day_amt:.1f} 亿），9:25 竞价定格后重点核验成交达 {round(prev_day_amt * 0.05, 2):.2f}~{round(prev_day_amt * 0.12, 2):.2f} 亿区间。"
+        elif auc_share_pct >= 18.0:
+            grade = "爆量分歧"
+            comment = f"9:25 竞价爆量 {today_amt:.2f} 亿（占昨日全天 {auc_share_pct:.1f}%），筹码换手剧烈，高开过多谨防开盘兑现！"
+        elif 4.5 <= auc_share_pct < 18.0:
+            grade = "健康放量"
+            comment = f"9:25 竞价成交 {today_amt:.2f} 亿（占昨日全天 {auc_share_pct:.1f}%），落在黄金抢筹区间，开盘承接动能充足！"
+        elif 2.0 <= auc_share_pct < 4.5:
+            grade = "温和放量"
+            comment = f"9:25 竞价成交 {today_amt:.2f} 亿（占昨日全天 {auc_share_pct:.1f}%），量能温和，9:30 开盘后需看前 15 分钟是否补量。"
+        else:
+            grade = "健康缩量"
+            comment = f"9:25 竞价偏缩量 {today_amt:.2f} 亿（仅占昨日 {auc_share_pct:.1f}%），开盘切忌急追，宜等回踩均价线确认承接。"
+    elif quote.is_one_word_limit_up:
         grade = "缩量一字"
         comment = f"无量一字封死（相对昨日 {vol_ratio_prev1d:.2f}x），筹码高度锁仓但难以直接买入。"
     elif ref_ratio >= 2.6 and (tech.pullback_from_high_pct >= 5.0 or (not quote.is_limit_up and up_vol_ratio < 48.0)):
@@ -290,7 +311,14 @@ def compute_volume_profile(
         comment = f"较昨日明显缩量（昨日 {vol_ratio_prev1d:.2f}x / 5日 {vol_ratio_5d:.2f}x），抛压减轻，适合回踩支撑缩量低吸，突破需等补量。"
 
     # 4. Concrete actionable numeric volume anchors (in 亿元)
-    anchor_base = max(est_full_amt if session == SessionType.MIDDAY else today_amt, 0.5)
+    if session == SessionType.AUCTION:
+        anchor_base = max(prev_day_amt, avg_5d_amt, est_full_amt, 1.0)
+        if est_full_amt <= 0.01:
+            est_full_amt = round(anchor_base, 2)
+    elif session == SessionType.MIDDAY:
+        anchor_base = max(est_full_amt, 0.5)
+    else:
+        anchor_base = max(today_amt, 0.5)
     next_auction_min = round(anchor_base * 0.05, 2)
     next_auction_max = round(anchor_base * 0.12, 2)
     next_30m_attack = round(anchor_base * 0.40, 2)

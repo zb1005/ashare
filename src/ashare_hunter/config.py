@@ -71,7 +71,26 @@ class CloseSessionConfig(BaseModel):
     max_turnover_pct: float = 45.0
 
 
+class AuctionSessionConfig(BaseModel):
+    label: str = "盘前 / 集合竞价 (9:25)"
+    amount_scale_factor: float = 12.0
+    min_raw_amount_yi: float = 0.0
+    min_est_amount_yi: float = 0.0
+    min_auction_amount_yi: float = 0.08
+    strong_open_main_min: float = 1.2
+    strong_open_main_max: float = 6.5
+    strong_open_20cm_min: float = 1.8
+    strong_open_20cm_max: float = 10.5
+    abort_low_open_pct: float = -3.0
+    trend_dip_pct_min: float = -2.8
+    trend_dip_pct_max: float = 6.5
+    max_pullback_from_high: float = 6.5
+    max_bias_ma5: float = 18.0
+    max_turnover_pct: float = 45.0
+
+
 class SessionsConfig(BaseModel):
+    auction: AuctionSessionConfig = Field(default_factory=AuctionSessionConfig)
     midday: MiddaySessionConfig = Field(default_factory=MiddaySessionConfig)
     close: CloseSessionConfig = Field(default_factory=CloseSessionConfig)
 

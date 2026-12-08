@@ -227,10 +227,27 @@ class LiveMarketDataProvider(DataProvider):
             if len(code) != 6:
                 continue
             price = _to_float(parts[3])
-            if price <= 0:
-                continue
+            prev_close = _to_float(parts[4])
+            open_price = _to_float(parts[5])
+            pct_chg = _to_float(parts[32])
+            bid1_price = _to_float(parts[9]) if len(parts) > 9 else 0.0
+            bid1_vol_hands = _to_float(parts[10]) if len(parts) > 10 else 0.0
+            ask1_price = _to_float(parts[19]) if len(parts) > 19 else 0.0
+            ask1_vol_hands = _to_float(parts[20]) if len(parts) > 20 else 0.0
             raw_vol = _to_float(parts[6])
             amount_yi = round(_to_float(parts[37]) / 10000.0, 3)
+
+            # Call-auction (09:15-09:25) & pre-market (08:30-09:15) live price resolution:
+            # Before 09:25 matching locks, parts[3] may be 0 or stale prev_close while bid1_price holds live virtual match price.
+            if amount_yi <= 0 and open_price <= 0 and bid1_price > 0 and prev_close > 0:
+                price = bid1_price
+                open_price = bid1_price
+                pct_chg = round(((bid1_price - prev_close) / prev_close) * 100.0, 2)
+            elif price <= 0 and prev_close > 0:
+                price = prev_close
+            if price <= 0:
+                continue
+
             # Tencent reports STAR Market (688xxx) volume in shares instead of hands (100 shares)
             vol_hands = raw_vol
             if raw_vol > 0 and amount_yi > 0:
@@ -242,11 +259,11 @@ class LiveMarketDataProvider(DataProvider):
                 code=code,
                 name=parts[1].strip(),
                 price=price,
-                prev_close=_to_float(parts[4]),
-                open_price=_to_float(parts[5]),
-                high=_to_float(parts[33]),
-                low=_to_float(parts[34]),
-                pct_chg=_to_float(parts[32]),
+                prev_close=prev_close,
+                open_price=open_price,
+                high=_to_float(parts[33]) or price,
+                low=_to_float(parts[34]) or price,
+                pct_chg=pct_chg,
                 volume_hands=vol_hands,
                 amount_yi=amount_yi,
                 turnover_pct=_to_float(parts[38]),
@@ -255,10 +272,10 @@ class LiveMarketDataProvider(DataProvider):
                 total_mv_yi=_to_float(parts[45]) if len(parts) > 45 else 0.0,
                 limit_up_price=_to_float(parts[47]) if len(parts) > 47 else 0.0,
                 limit_down_price=_to_float(parts[48]) if len(parts) > 48 else 0.0,
-                bid1_price=_to_float(parts[9]) if len(parts) > 9 else 0.0,
-                bid1_vol_hands=_to_float(parts[10]) if len(parts) > 10 else 0.0,
-                ask1_price=_to_float(parts[19]) if len(parts) > 19 else 0.0,
-                ask1_vol_hands=_to_float(parts[20]) if len(parts) > 20 else 0.0,
+                bid1_price=bid1_price,
+                bid1_vol_hands=bid1_vol_hands,
+                ask1_price=ask1_price,
+                ask1_vol_hands=ask1_vol_hands,
                 timestamp=parts[30].strip() if len(parts) > 30 else "",
             )
         return quotes
@@ -822,20 +839,46 @@ class LiveMarketDataProvider(DataProvider):
     # ------------------------------------------------------------------
     # Full Snapshot Assembly
     # ------------------------------------------------------------------
+    def _find_prev_trade_date_with_zt(self, base_yyyymmdd: str) -> tuple[str, list[LimitPoolItem]]:
+        """Walk back up to 5 weekdays before base_yyyymmdd to locate the most recent trading day's ZT pool."""
+        try:
+            dt = datetime.strptime(base_yyyymmdd[:8], "%Y%m%d")
+        except Exception:
+            dt = datetime.now(CHINA_TZ).replace(tzinfo=None)
+        for _ in range(7):
+            dt -= timedelta(days=1)
+            if dt.weekday() >= 5:
+                continue
+            cand = dt.strftime("%Y%m%d")
+            try:
+                pool = self._fetch_em_pool("getTopicZTPool", "ZT", cand, "fbt:asc", 250)
+                if pool:
+                    return cand, pool
+            except Exception:
+                continue
+        return base_yyyymmdd, []
+
     def fetch_market_snapshot(
         self,
         session: SessionType,
         trade_date: str | None = None,
     ) -> MarketSnapshot:
         warnings: list[str] = []
-        now_cn = datetime.now(CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        now_dt = datetime.now(CHINA_TZ)
+        now_cn = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        hm = now_dt.hour * 100 + now_dt.minute
 
         try:
             indices, resolved_date = self._fetch_indices_and_trade_date(trade_date)
         except Exception as exc:
             indices = []
-            resolved_date = re.sub(r"[^0-9]", "", trade_date or "")[:8] or datetime.now(CHINA_TZ).strftime("%Y%m%d")
+            resolved_date = re.sub(r"[^0-9]", "", trade_date or "")[:8] or now_dt.strftime("%Y%m%d")
             warnings.append(f"大盘指数获取失败: {exc}")
+
+        market_amt_live = sum(ix.amount_yi for ix in indices if ix.code in ("sh000001", "sz399001"))
+        is_pre_or_auction_window = (session == SessionType.AUCTION) or (
+            trade_date is None and hm < 930 and market_amt_live < 50.0
+        )
 
         zt_pool: list[LimitPoolItem] = []
         zb_pool: list[LimitPoolItem] = []
@@ -883,6 +926,40 @@ class LiveMarketDataProvider(DataProvider):
                 except Exception as exc:
                     warnings.append(f"数据源 [{key}] 降级跳过: {exc}")
 
+        # Pre-market / Call-Auction Pool Fusion:
+        # Before 09:30 (or in AUCTION mode), today's ZT/ZB/DT/QS pools are empty or still forming.
+        # Automatically load the previous trading day's ZT/ZB/QS pools as the active relay/gene base pool!
+        prev_pool_used = ""
+        if is_pre_or_auction_window and not zt_pool:
+            prev_date, prev_zt = self._find_prev_trade_date_with_zt(resolved_date)
+            if prev_zt:
+                prev_pool_used = prev_date
+                zt_pool = prev_zt
+                with ThreadPoolExecutor(max_workers=3) as ex:
+                    f_zb = ex.submit(self._fetch_em_pool, "getTopicZBPool", "ZB", prev_date, "fbt:asc", 200)
+                    f_dt = ex.submit(self._fetch_em_pool, "getTopicDTPool", "DT", prev_date, "fund:asc", 200)
+                    f_qs = ex.submit(self._fetch_em_pool, "getTopicQSPool", "QS", prev_date, "zdp:desc", 200)
+                    try:
+                        zb_pool = f_zb.result()
+                    except Exception:
+                        pass
+                    try:
+                        dt_pool = f_dt.result()
+                    except Exception:
+                        pass
+                    try:
+                        qs_pool = f_qs.result()
+                    except Exception:
+                        pass
+                stage_hint = (
+                    "盘前筹备(09:15前)"
+                    if hm < 915
+                    else ("集合竞价动态撮合(09:15–09:25)" if hm < 925 else "竞价定格锁定(09:25–09:30)")
+                )
+                warnings.append(
+                    f"【{stage_hint}】已融合上一交易日({prev_date})涨停/炸板连板底池 + 当前实时盘前/竞价报价，绝不漏掉弱转强与竞价抢筹核心。"
+                )
+
         # Merge all recalled candidate codes (excluding pure DT stocks unless also in pop/other pools)
         candidate_codes: list[str] = []
         for item in popularity_rank:
@@ -897,6 +974,27 @@ class LiveMarketDataProvider(DataProvider):
             quotes = self.fetch_batch_quotes(unique_codes)
         except Exception as exc:
             warnings.append(f"腾讯实时批量行情拉取失败: {exc}")
+
+        # In pre-market / call-auction mode, if EastMoney's getYesterdayZTPool hasn't updated live auction pct yet,
+        # synthesize live YZT auction premiums directly from yesterday's ZT pool + live Tencent quotes!
+        if (session == SessionType.AUCTION or prev_pool_used) and zt_pool and (not yzt_pool or prev_pool_used):
+            synth_yzt: list[LimitPoolItem] = []
+            for item in zt_pool:
+                q = quotes.get(item.code)
+                if q is None:
+                    continue
+                synth_yzt.append(
+                    item.model_copy(
+                        update={
+                            "pool_type": "YZT",
+                            "price": q.price,
+                            "pct_chg": q.pct_chg,
+                            "amount_yi": q.amount_yi,
+                        }
+                    )
+                )
+            if synth_yzt:
+                yzt_pool = synth_yzt
 
         # Attach industry hints from ZT/ZB/QS/YZT pools where available
         industry_map: dict[str, str] = {}

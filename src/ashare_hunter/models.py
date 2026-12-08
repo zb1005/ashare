@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 
 class SessionType(str, Enum):
+    AUCTION = "auction"
     MIDDAY = "midday"
     CLOSE = "close"
 

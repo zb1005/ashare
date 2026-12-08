@@ -57,6 +57,14 @@
     monFilterSignal: document.getElementById("mon-filter-signal"),
     btnMonClearList: document.getElementById("btn-mon-clear-list"),
     monCardsGrid: document.getElementById("mon-cards-grid"),
+
+    monCustomForm: document.getElementById("mon-custom-form"),
+    monAddCode: document.getElementById("mon-add-code"),
+    monAddStrategy: document.getElementById("mon-add-strategy"),
+    monAddHolding: document.getElementById("mon-add-holding"),
+    monAddCost: document.getElementById("mon-add-cost"),
+    monAddStop: document.getElementById("mon-add-stop"),
+    btnMonAddCustom: document.getElementById("btn-mon-add-custom"),
   };
 
   function esc(str) {
@@ -357,6 +365,8 @@
     let filtered = allItems;
     if (monState.filterSignal === "actionable") {
       filtered = allItems.filter((x) => ["BUY_NOW", "READY"].includes(x.signal_code));
+    } else if (monState.filterSignal === "manual") {
+      filtered = allItems.filter((x) => x.watch.source_session === "manual");
     } else if (monState.filterSignal === "holding") {
       filtered = allItems.filter((x) => x.watch.holding);
     } else if (monState.filterSignal === "risk") {
@@ -364,8 +374,9 @@
     }
 
     if (els.monWatchCount) {
+      const manualCnt = allItems.filter((x) => x.watch.source_session === "manual").length;
       els.monWatchCount.textContent = allItems.length
-        ? `（显示 ${filtered.length} / 共 ${allItems.length} 只可交易跟踪标的）`
+        ? `（显示 ${filtered.length} / 共 ${allItems.length} 只${manualCnt > 0 ? `，含 ${manualCnt} 只手动自选` : ""}）`
         : "";
     }
 
@@ -373,7 +384,7 @@
       els.monCardsGrid.innerHTML = `
         <div class="empty-state" style="grid-column:1/-1;">
           <p class="empty-title">当前盯盘池为空</p>
-          <p class="empty-desc">先在「个股科技龙头」扫一次午盘/收盘标的，然后点击「一键送入盯盘」或上方「导入最新选股」，盘中即可按既定策略与量能锚实时跟踪并给出即时操作指导。</p>
+          <p class="empty-desc">可在上方输入 6 位 A 股代码直接添加个人自选股盯盘，或先在「个股科技龙头」扫一次竞价/午盘/收盘标的再点击「导入最新选股」。</p>
         </div>
       `;
       return;
@@ -389,6 +400,20 @@
       return;
     }
 
+    const stratChoices = [
+      "均线分歧低吸",
+      "次日换手接力",
+      "次日弱转强观察",
+      "20cm弹性先锋",
+      "趋势加速跟随",
+      "竞价抢筹先锋",
+      "竞价弱转强",
+      "竞价换手接力",
+      "竞价分歧低吸",
+      "午盘半路领涨",
+      "炸板回封观察",
+    ];
+
     els.monCardsGrid.innerHTML = filtered
       .map((item) => {
         const w = item.watch;
@@ -396,6 +421,10 @@
         const editorOpen = monState.openEditors.has(code);
         const planOpen = monState.openPlans.has(code);
         const momHighlight = Math.abs(item.momentum_5m_pct || 0) >= 1.5;
+        const isManual = w.source_session === "manual";
+        const manualBadge = isManual
+          ? `<span class="pill" style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.35);">★ 自选</span>`
+          : "";
         const holdingBadge = w.holding
           ? `<span class="pill" style="background:rgba(56,189,248,0.18);color:#7dd3fc;">已持仓 成本 ${Number(w.cost_price || 0).toFixed(2)}${
               item.pnl_pct !== null && item.pnl_pct !== undefined
@@ -403,7 +432,19 @@
                 : ""
             }</span>`
           : "";
-        const sessionTag = w.source_session === "midday" ? "午盘计划" : w.source_session === "close" ? "收盘计划" : "手动加入";
+        const sessionTag =
+          w.source_session === "auction"
+            ? "竞价计划"
+            : w.source_session === "midday"
+            ? "午盘计划"
+            : w.source_session === "close"
+            ? "收盘计划"
+            : "手动自选";
+
+        const stratOpts = (stratChoices.includes(w.buy_strategy) ? stratChoices : [w.buy_strategy, ...stratChoices])
+          .filter(Boolean)
+          .map((s) => `<option value="${esc(s)}" ${s === w.buy_strategy ? "selected" : ""}>${esc(s)}</option>`)
+          .join("");
 
         return `
           <article class="mon-card ${cardSignalBorderClass(item.signal_code)}" data-code="${esc(code)}">
@@ -412,6 +453,7 @@
                 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                   <span style="font-size:16px;font-weight:700;">${esc(w.name)}</span>
                   <span class="num" style="font-size:12px;color:var(--muted);">${esc(code)}</span>
+                  ${manualBadge}
                   <span class="pill pill-strat">${esc(w.buy_strategy || "核心跟踪")}</span>
                   ${holdingBadge}
                 </div>
@@ -478,7 +520,7 @@
             <div class="mon-card-actions">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn-ghost btn-toggle-hold" data-code="${esc(code)}" type="button" style="font-size:11px;padding:4px 9px;">
-                  ${w.holding ? "修改持仓/止损" : "标记已持仓"}
+                  ${w.holding ? "修改持仓/策略" : "设置持仓/策略"}
                 </button>
                 <button class="btn-ghost btn-toggle-plan" data-code="${esc(code)}" type="button" style="font-size:11px;padding:4px 9px;">
                   ${planOpen ? "收起原计划" : "原复盘思路"}
@@ -501,6 +543,7 @@
             ${
               editorOpen
                 ? `<form class="hold-editor" data-code="${esc(code)}">
+                    <label>策略 <select name="buy_strategy" class="ctrl-select compact" style="height:26px;font-size:11px;">${stratOpts}</select></label>
                     <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
                       <input type="checkbox" name="holding" ${w.holding ? "checked" : ""} />
                       <span>已持仓</span>
@@ -558,6 +601,7 @@
         const holding = form.querySelector('input[name="holding"]').checked;
         const costPrice = parseFloat(form.querySelector('input[name="cost_price"]').value) || 0;
         const stopLoss = parseFloat(form.querySelector('input[name="plan_stop_loss"]').value) || 0;
+        const buyStrategy = form.querySelector('select[name="buy_strategy"]')?.value || null;
         try {
           const resp = await fetch(`/api/monitor/watchlist/${encodeURIComponent(c)}`, {
             method: "PATCH",
@@ -566,14 +610,15 @@
               holding,
               cost_price: holding ? costPrice : 0,
               plan_stop_loss: stopLoss > 0 ? stopLoss : null,
+              buy_strategy: buyStrategy,
             }),
           });
           if (!resp.ok) throw new Error(await resp.text());
           monState.openEditors.delete(c);
-          setStatus(`已更新 ${c} ${holding ? `持仓状态（成本 ${costPrice.toFixed(2)}）` : "为空仓跟踪"}，正在重新评估操作指导...`);
+          setStatus(`已更新 ${c} ${holding ? `持仓（成本 ${costPrice.toFixed(2)}）` : "为空仓跟踪"}${buyStrategy ? ` · 策略：${buyStrategy}` : ""}，正在重新评估操作指导...`);
           await runTick({ simulate: monState.simStep > 0, simStep: monState.simStep || 1 });
         } catch (err) {
-          setStatus(`保存持仓设置失败：${err.message}`, true);
+          setStatus(`保存持仓/策略设置失败：${err.message}`, true);
         }
       });
     });
@@ -668,7 +713,7 @@
 
   async function importLatestToMonitor(autoSwitch = false) {
     try {
-      setStatus("正在导入最新午盘/收盘选股计划与量能锚点到盘中盯盘池...");
+      setStatus("正在导入最新竞价/午盘/收盘选股计划与量能锚点到盘中盯盘池（自动保留手动自选股）...");
       const resp = await fetch("/api/monitor/import-latest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -677,6 +722,7 @@
           max_picks: 8,
           max_benchmarks: 3,
           replace_all: true,
+          keep_manual: true,
         }),
       });
       if (!resp.ok) {
@@ -688,18 +734,107 @@
         throw new Error(msg || `HTTP ${resp.status}`);
       }
       const data = await resp.json();
-      updateWatchBadge((data.items || []).length);
+      const totalItems = (data.items || []).length;
+      const manualKept = (data.items || []).filter((x) => x.source_session === "manual").length;
+      updateWatchBadge(totalItems);
       monState.simStep = 0;
       if (els.btnMonSim) els.btnMonSim.textContent = "演练模拟";
       if (autoSwitch) {
         switchMode("monitor");
       }
       await runTick({ simulate: false });
-      setStatus(`已导入【${data.source_label}】共 ${data.imported_count} 只标的（含板块风向标与次日量能锚点）。`);
+      setStatus(
+        `已导入【${data.source_label}】共 ${data.imported_count} 只标的（含板块风向标与量能锚点${
+          manualKept > 0 ? `，已自动保留 ${manualKept} 只手动自选股` : ""
+        }）。`
+      );
     } catch (err) {
       setStatus(`导入盯盘池失败：${err.message}`, true);
     }
   }
+
+  // Bind custom watchlist quick-add bar
+  els.monAddHolding?.addEventListener("change", () => {
+    if (!els.monAddCost) return;
+    const on = Boolean(els.monAddHolding.checked);
+    els.monAddCost.disabled = !on;
+    if (on) {
+      els.monAddCost.focus();
+    } else {
+      els.monAddCost.value = "";
+    }
+  });
+
+  els.monCustomForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawCode = (els.monAddCode?.value || "").trim();
+    if (!rawCode) {
+      setStatus("请输入 6 位 A 股代码（支持逗号分隔批量添加，例如 600570, 300059）。", true);
+      els.monAddCode?.focus();
+      return;
+    }
+
+    const strategy = els.monAddStrategy?.value || "自动智能匹配";
+    const holding = Boolean(els.monAddHolding?.checked);
+    const costPrice = holding ? parseFloat(els.monAddCost?.value || "0") || 0 : 0;
+    const stopLoss = parseFloat(els.monAddStop?.value || "0") || 0;
+
+    if (els.btnMonAddCustom) {
+      els.btnMonAddCustom.disabled = true;
+      els.btnMonAddCustom.textContent = "拉取行情并加入...";
+    }
+    setStatus(`正在拉取 ${rawCode} 实时行情、近30日MA5/压力位与量能锚点...`);
+
+    try {
+      const resp = await fetch("/api/monitor/add-custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: rawCode,
+          buy_strategy: strategy,
+          holding,
+          cost_price: costPrice,
+          plan_stop_loss: stopLoss,
+          source: "live",
+        }),
+      });
+      if (!resp.ok) {
+        let msg = await resp.text();
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed.detail) msg = parsed.detail;
+        } catch {}
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      const added = data.added || [];
+      const errors = data.errors || [];
+      updateWatchBadge(data.total ?? added.length);
+
+      if (els.monAddCode) els.monAddCode.value = "";
+      if (els.monAddStop) els.monAddStop.value = "";
+      if (els.monAddHolding) els.monAddHolding.checked = false;
+      if (els.monAddCost) {
+        els.monAddCost.value = "";
+        els.monAddCost.disabled = true;
+      }
+
+      monState.simStep = 0;
+      if (els.btnMonSim) els.btnMonSim.textContent = "演练模拟";
+      await runTick({ simulate: false });
+
+      const namesStr = added.map((x) => `${x.name}(${x.code} · ${x.buy_strategy})`).join("、");
+      const errSuffix = errors.length ? `；跳过无效代码：${errors.join("；")}` : "";
+      setStatus(`已加入自选实时盯盘：${namesStr}${errSuffix}。`, errors.length > 0 && added.length === 0);
+    } catch (err) {
+      setStatus(`添加自选盯盘失败：${err.message}`, true);
+    } finally {
+      if (els.btnMonAddCustom) {
+        els.btnMonAddCustom.disabled = false;
+        els.btnMonAddCustom.textContent = "+ 加入实时盯盘";
+      }
+    }
+  });
 
   // Bind navigation buttons
   els.btnModeStock?.addEventListener("click", () => switchMode("stock"));

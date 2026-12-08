@@ -102,7 +102,11 @@ def _render_candidate_card(c: StockCandidate) -> str:
 def render_html_report(report: ScanReport) -> str:
     """Render a standalone, self-contained HTML review report shareable offline."""
     esc = html.escape
-    horizon = "下午 13:00–15:00 实操候选" if report.session == SessionType.MIDDAY else "次日竞价 / 盘中交易计划"
+    horizon = (
+        "早盘 9:30–10:00 开盘竞价承接计划"
+        if report.session == SessionType.AUCTION
+        else ("下午 13:00–15:00 实操候选" if report.session == SessionType.MIDDAY else "次日竞价 / 盘中交易计划")
+    )
 
     indices_html = "".join(
         f'<div class="idx-pill"><span class="idx-name">{esc(ix.name)}</span>'

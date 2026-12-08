@@ -99,6 +99,7 @@ def build_watch_items_from_report(
     max_picks: int = 8,
     max_benchmarks: int = 3,
     preserve_holdings: dict[str, WatchItem] | None = None,
+    keep_manual: bool = True,
 ) -> list[WatchItem]:
     items: list[WatchItem] = []
     seen: set[str] = set()
@@ -134,7 +135,182 @@ def build_watch_items_from_report(
         )
         items.append(w)
 
+    # Preserve user's manually added custom watchlist stocks so importing latest scan never wipes them!
+    if keep_manual:
+        for code, existing in preserve.items():
+            if existing.source_session == "manual" and code not in seen:
+                seen.add(code)
+                items.append(existing)
+
     return items
+
+
+def build_custom_watch_item(
+    code: str,
+    *,
+    config: StrategyConfig,
+    db: HunterDatabase | None = None,
+    buy_strategy: str = "自动智能匹配",
+    holding: bool = False,
+    cost_price: float = 0.0,
+    custom_stop_loss: float = 0.0,
+    is_benchmark: bool = False,
+    notes: str = "",
+    use_mock: bool = False,
+) -> WatchItem:
+    """Create a fully-anchored WatchItem for any arbitrary 6-digit A-share stock using live quotes, daily K-lines & F10."""
+    import re
+    from ashare_hunter.engine.theme_radar import match_stock_themes
+    from ashare_hunter.models import infer_board_type
+
+    norm = re.sub(r"[^0-9]", "", code)[-6:]
+    if len(norm) != 6:
+        raise ValueError("请输入合法的 6 位 A 股代码（如 600570 / 300059 / 000062）")
+
+    board = infer_board_type(norm)
+    board_labels = {
+        BoardType.MAIN: "主板 10%",
+        BoardType.CHINEXT: "创业板 20%",
+        BoardType.STAR: "科创板 20%",
+        BoardType.BSE: "北交所 30%",
+    }
+    now_cn = datetime.now(CHINA_TZ)
+    now_str = now_cn.strftime("%Y-%m-%d %H:%M:%S")
+    today_str = now_cn.strftime("%Y-%m-%d")
+
+    name = f"自选{norm}"
+    price = 0.0
+    prev_close = 0.0
+    ma5 = 0.0
+    ma10 = 0.0
+    res_high = 0.0
+    base_amt = 10.0
+    theme_name = "个人自选"
+    is_20cm = board in (BoardType.CHINEXT, BoardType.STAR)
+    prev_pct = 0.0
+
+    if use_mock:
+        price = round(18.5 + (int(norm[-2:]) % 30) * 0.8, 2)
+        prev_close = round(price * 0.985, 2)
+        ma5 = round(price * 0.97, 2)
+        ma10 = round(price * 0.94, 2)
+        res_high = round(price * 1.05, 2)
+        base_amt = 16.0
+        name = f"自选标的{norm[-3:]}"
+    else:
+        prov = LiveMarketDataProvider(config, db=db)
+        quotes = prov.fetch_batch_quotes([norm])
+        q = quotes.get(norm)
+        if q is None:
+            raise ValueError(f"未查到股票代码 {norm} 的实时行情，请核对 6 位 A 股代码是否正确")
+        name = q.name or name
+        price = q.price if q.price > 0 else q.prev_close
+        prev_close = q.prev_close if q.prev_close > 0 else price
+
+        daily_bars = prov.fetch_daily_bars([norm], count=30).get(norm, [])
+        closes = [b.close for b in daily_bars if b.close > 0]
+        if len(closes) >= 5:
+            ma5 = round(sum(closes[-5:]) / 5.0, 2)
+        if len(closes) >= 10:
+            ma10 = round(sum(closes[-10:]) / 10.0, 2)
+        if daily_bars:
+            res_high = round(max(b.high for b in daily_bars[-15:] if b.high > 0), 2)
+            # Compute recent 5-day average daily amount (亿元) as reliable volume anchor
+            recent_amts = [
+                (b.volume_hands * 100.0 * ((b.open + b.close + b.high + b.low) / 4.0)) / 1e8
+                for b in daily_bars[-6:-1] or daily_bars[-5:]
+                if b.volume_hands > 0 and b.close > 0
+            ]
+            if recent_amts:
+                base_amt = round(max(sum(recent_amts) / len(recent_amts), 1.0), 2)
+            if len(daily_bars) >= 2 and daily_bars[-2].close > 0:
+                prev_pct = ((daily_bars[-1].close - daily_bars[-2].close) / daily_bars[-2].close) * 100.0
+        elif q.amount_yi > 0:
+            base_amt = round(max(q.amount_yi, 1.0), 2)
+
+        # Auto-match tech theme or industry from F10 cache/live
+        try:
+            concepts = prov.fetch_stock_concepts([norm]).get(norm)
+            tm = match_stock_themes(q, concepts, config.themes)
+            if tm.is_tech and tm.primary_theme_name:
+                theme_name = tm.primary_theme_name
+            elif concepts and concepts.boards:
+                theme_name = concepts.boards[0][:10]
+            elif q.industry:
+                theme_name = q.industry[:10]
+        except Exception:
+            pass
+
+    if price <= 0:
+        price = 10.0
+    if ma5 <= 0:
+        ma5 = round(price * 0.965, 2)
+    if ma10 <= 0:
+        ma10 = round(price * 0.93, 2)
+    if res_high <= 0:
+        res_high = round(price * 1.06, 2)
+
+    # Smart auto strategy selection if user chose 自动智能匹配
+    chosen_strat = (buy_strategy or "").strip()
+    if not chosen_strat or chosen_strat in ("自动智能匹配", "auto"):
+        if prev_pct >= (19.0 if is_20cm else 9.5):
+            chosen_strat = "次日换手接力"
+        elif is_20cm and prev_pct >= 5.0:
+            chosen_strat = "20cm弹性先锋"
+        else:
+            chosen_strat = "均线分歧低吸"
+
+    stop_loss = (
+        round(custom_stop_loss, 2)
+        if custom_stop_loss > 0
+        else round(max(min(ma5 * 0.985, price * 0.955), price * 0.92), 2)
+    )
+    auc_min = round(max(base_amt * 0.05, 0.10), 2)
+    auc_max = round(max(base_amt * 0.12, auc_min * 2.0), 2)
+    att_30 = round(max(base_amt * 0.38, 0.40), 2)
+    dip_30 = round(max(base_amt * 0.26, 0.25), 2)
+    aft_tgt = round(max(base_amt * 0.45, 0.50), 2)
+
+    action_txt = (
+        f"手动自选股（策略：{chosen_strat}），已自动锚定近5日均额 {base_amt:.1f} 亿、MA5 {ma5:.2f} 元与止损位 {stop_loss:.2f} 元；"
+        f"盘中实时比对分时均价承接与量能进度给出即时买卖指令。"
+    )
+    vol_guide = (
+        f"参考近5日均额 {base_amt:.1f} 亿：9:25 竞价理想 {auc_min:.2f}~{auc_max:.2f} 亿；"
+        f"10:00 前放量进攻锚 ≥ {att_30:.2f} 亿，缩量低吸上限 ≤ {dip_30:.2f} 亿。"
+    )
+
+    return WatchItem(
+        code=norm,
+        name=name,
+        board=board,
+        board_label=board_labels.get(board, "主板 10%"),
+        source_report_id="manual",
+        source_session="manual",
+        source_date=today_str,
+        primary_theme_name=theme_name,
+        leader_role="板块风向标" if is_benchmark else "★ 个人自选",
+        is_benchmark=is_benchmark,
+        buy_strategy=chosen_strat,
+        plan_price=round(price, 2),
+        plan_vwap=round(price, 2),
+        plan_ma5=ma5,
+        plan_ma10=ma10,
+        plan_resistance=res_high,
+        plan_stop_loss=stop_loss,
+        plan_amount_yi=base_amt,
+        plan_auction_min_yi=auc_min,
+        plan_auction_max_yi=auc_max,
+        plan_30m_attack_yi=att_30,
+        plan_30m_dip_max_yi=dip_30,
+        plan_afternoon_target_yi=aft_tgt,
+        plan_action_text=action_txt,
+        plan_volume_guide=vol_guide,
+        holding=bool(holding),
+        cost_price=round(cost_price, 2) if holding and cost_price > 0 else (round(price, 2) if holding else 0.0),
+        notes=notes.strip(),
+        added_at=now_str,
+    )
 
 
 def _compute_live_intraday(
@@ -209,11 +385,13 @@ def _evaluate_volume_progress(
 ) -> tuple[float, str, ConditionCheck]:
     """Compare live amount against the strategy's frozen volume anchors for the current phase."""
     amt = round(quote.amount_yi, 2)
-    is_dip_strat = watch.buy_strategy in ("均线分歧低吸", "趋势中军低吸")
+    is_dip_strat = watch.buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸")
 
     if phase == "集合竞价":
         lo = max(watch.plan_auction_min_yi, 0.05)
         hi = max(watch.plan_auction_max_yi, lo * 2.0)
+        if amt <= 0.005:
+            return 0.0, "竞价撮合中", ConditionCheck(label="量能进度", status="wait", detail=f"09:15–09:24 虚拟撮合中，09:25 竞价成交额目标 {lo:.2f}~{hi:.2f}亿")
         pct = round((amt / lo) * 100.0, 1)
         if lo <= amt <= hi:
             return pct, "竞价达标", ConditionCheck(label="量能进度", status="pass", detail=f"竞价 {amt:.2f}亿，落在理想区间 {lo:.2f}~{hi:.2f}亿")
@@ -326,7 +504,8 @@ def _evaluate_watch_stock(
     now_str: str,
 ) -> LiveSignalItem:
     vwap, mom_5m, up_ratio, pb_high, points = _compute_live_intraday(quote, minute_bars)
-    open_pct = round(((quote.open_price - quote.prev_close) / quote.prev_close) * 100.0, 2) if quote.prev_close > 0 else 0.0
+    eff_open = quote.open_price if quote.open_price > 0 else quote.price
+    open_pct = round(((eff_open - quote.prev_close) / quote.prev_close) * 100.0, 2) if quote.prev_close > 0 else 0.0
     vwap_diff = round(((quote.price - vwap) / vwap) * 100.0, 2) if vwap > 0 else 0.0
     is_20cm = watch.board in (BoardType.CHINEXT, BoardType.STAR)
     is_limit_down = quote.limit_down_price > 0 and quote.price <= quote.limit_down_price + 0.015
@@ -391,7 +570,7 @@ def _evaluate_watch_stock(
             guidance = f"【注意减仓保护】{pnl_txt}，现价跌破分时均价 {vwap:.2f}，若反抽均价线无力翻上可先减半锁定主动权，跌破 {stop_ref:.2f} 清仓。"
 
     # ==================================================================
-    # BRANCH B: Looking for BUY ENTRY based on midday/close plan
+    # BRANCH B: Looking for BUY ENTRY based on auction/midday/close plan
     # ==================================================================
     elif quote.is_limit_up:
         sig_code, sig_label, urgency = "HOLD", "已封涨停 · 勿硬排", "normal"
@@ -415,8 +594,8 @@ def _evaluate_watch_stock(
 
     else:
         strat = watch.buy_strategy
-        # --- Strategy 1: 次日换手接力 ---
-        if strat == "次日换手接力":
+        # --- Strategy 1: 次日换手接力 / 竞价换手接力 ---
+        if strat in ("次日换手接力", "竞价换手接力"):
             if phase == "集合竞价":
                 if 1.2 <= open_pct <= 5.8 and vol_check.status == "pass":
                     sig_code, sig_label, urgency = "READY", "竞价达标 · 准备接力", "medium"
@@ -443,8 +622,8 @@ def _evaluate_watch_stock(
                     price_check = ConditionCheck(label="价位条件", status="wait", detail=f"现涨 {quote.pct_chg:+.2f}%，等待站稳均线与量能配合")
                     guidance = f"换手分歧中，耐心等股价重新放量站稳均价 {vwap:.2f} 上方（且量能达标）再动手，不提前左侧猜底。"
 
-        # --- Strategy 2: 次日弱转强观察 ---
-        elif strat == "次日弱转强观察":
+        # --- Strategy 2: 次日弱转强观察 / 竞价弱转强 ---
+        elif strat in ("次日弱转强观察", "竞价弱转强"):
             if open_pct <= -2.5 and quote.pct_chg < -0.5:
                 sig_code, sig_label, urgency = "ABORT", "低开核按钮 · 放弃", "danger"
                 price_check = ConditionCheck(label="弱转强确认", status="fail", detail=f"低开 {open_pct:+.2f}% 且未反抽翻红")
@@ -462,8 +641,8 @@ def _evaluate_watch_stock(
                 price_check = ConditionCheck(label="弱转强确认", status="wait", detail=f"现价 {quote.price:.2f}（昨日均价 {watch.plan_vwap:.2f}）")
                 guidance = f"弱转强尚未确认：需放量突破昨日均价 {watch.plan_vwap:.2f} 并稳在实时均价 {vwap:.2f} 上方，否则观望。"
 
-        # --- Strategy 3: 均线分歧低吸 / 趋势中军低吸 ---
-        elif strat in ("均线分歧低吸", "趋势中军低吸"):
+        # --- Strategy 3: 均线分歧低吸 / 趋势中军低吸 / 竞价分歧低吸 ---
+        elif strat in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸"):
             near_ma5 = abs(quote.price - ma5_ref) / max(ma5_ref, 0.01) <= 0.022
             near_vwap = abs(vwap_diff) <= 1.2
             if (near_ma5 or near_vwap) and quote.price > stop_ref and -2.8 <= quote.pct_chg <= 2.8 and vol_check.status != "fail":

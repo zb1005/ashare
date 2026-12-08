@@ -27,6 +27,7 @@ from ashare_hunter.etf.swing_engine import EtfSwingScanner
 from ashare_hunter.models import SessionType, StockDeepAudit
 from ashare_hunter.monitor.copilot import (
     IntradayMonitorService,
+    build_custom_watch_item,
     build_watch_items_from_report,
     watch_item_from_candidate,
 )
@@ -91,11 +92,23 @@ class MonitorImportRequest(BaseModel):
     max_picks: int = 8
     max_benchmarks: int = 3
     replace_all: bool = True
+    keep_manual: bool = True
 
 
 class MonitorAddFromReportRequest(BaseModel):
     report_id: str
     code: str
+
+
+class MonitorAddCustomRequest(BaseModel):
+    code: str                          # 支持单个6位代码或逗号/空格分隔批量添加
+    buy_strategy: str = "自动智能匹配"
+    holding: bool = False
+    cost_price: float = 0.0
+    plan_stop_loss: float = 0.0
+    is_benchmark: bool = False
+    notes: str = ""
+    source: str = "live"               # "live" | "mock"
 
 
 class MonitorUpdateWatchRequest(BaseModel):
@@ -165,6 +178,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             "universe": cfg.universe.model_dump(),
             "themes": [t.model_dump() for t in cfg.themes],
             "sessions": {
+                "auction": cfg.sessions.auction.label,
                 "midday": cfg.sessions.midday.label,
                 "close": cfg.sessions.close.label,
             },
@@ -335,13 +349,14 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
     def import_latest_to_watchlist(req: MonitorImportRequest) -> dict[str, Any]:
         report = db.get_report(req.report_id) if req.report_id else db.get_latest_report(session=req.session)
         if report is None:
-            raise HTTPException(status_code=404, detail="尚未找到可导入的午盘/收盘扫描报告，请先执行一次个股扫描")
+            raise HTTPException(status_code=404, detail="尚未找到可导入的竞价/午盘/收盘扫描报告，请先执行一次个股扫描")
         existing = {x.code: x for x in db.list_watchlist()}
         new_items = build_watch_items_from_report(
             report,
             max_picks=req.max_picks,
             max_benchmarks=req.max_benchmarks,
             preserve_holdings=existing,
+            keep_manual=req.keep_manual,
         )
         db.upsert_watch_items(new_items, replace_all=req.replace_all)
         monitor_service._last_signal_code.clear()
@@ -375,6 +390,42 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             item.notes = existing.notes
         db.upsert_watch_items([item], replace_all=False)
         return {"item": item.model_dump(), "total": len(db.list_watchlist())}
+
+    @app.post("/api/monitor/add-custom")
+    def add_custom_stock_to_monitor(req: MonitorAddCustomRequest) -> dict[str, Any]:
+        raw_tokens = [t.strip() for t in re.split(r"[,，;；\s]+", req.code or "") if t.strip()]
+        if not raw_tokens:
+            raise HTTPException(status_code=400, detail="请输入至少一个 6 位 A 股代码（支持逗号分隔批量添加）")
+
+        added: list[WatchItem] = []
+        errors: list[str] = []
+        for tok in raw_tokens[:10]:
+            try:
+                item = build_custom_watch_item(
+                    tok,
+                    config=cfg,
+                    db=db,
+                    buy_strategy=req.buy_strategy,
+                    holding=req.holding,
+                    cost_price=req.cost_price,
+                    custom_stop_loss=req.plan_stop_loss,
+                    is_benchmark=req.is_benchmark,
+                    notes=req.notes,
+                    use_mock=(req.source == "mock"),
+                )
+                added.append(item)
+            except Exception as exc:
+                errors.append(f"{tok}: {exc}")
+
+        if not added:
+            raise HTTPException(status_code=400, detail="；".join(errors) or "未能识别有效的 A 股代码")
+
+        db.upsert_watch_items(added, replace_all=False)
+        return {
+            "added": [x.model_dump() for x in added],
+            "errors": errors,
+            "total": len(db.list_watchlist()),
+        }
 
     @app.patch("/api/monitor/watchlist/{code}")
     def update_watch_item(code: str, req: MonitorUpdateWatchRequest) -> dict[str, Any]:

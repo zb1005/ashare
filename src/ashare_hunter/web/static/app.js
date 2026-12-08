@@ -1,6 +1,14 @@
 (() => {
+  function defaultSessionByChinaTime() {
+    const cn = new Date(Date.now() + (new Date().getTimezoneOffset() + 480) * 60000);
+    const hm = cn.getHours() * 100 + cn.getMinutes();
+    if (hm >= 830 && hm <= 932) return "auction";
+    if (hm >= 1100 && hm <= 1315) return "midday";
+    return "close";
+  }
+
   const state = {
-    session: "close",
+    session: defaultSessionByChinaTime(),
     activeTab: "buyable",
     selectedThemeId: null,
     searchQuery: "",
@@ -13,6 +21,7 @@
   };
 
   const els = {
+    btnAuction: document.getElementById("btn-session-auction"),
     btnMidday: document.getElementById("btn-session-midday"),
     btnClose: document.getElementById("btn-session-close"),
     selectSource: document.getElementById("select-source"),
@@ -478,7 +487,7 @@
               (h) => `
             <tr>
               <td class="num">${esc(h.trade_date)}</td>
-              <td>${h.session === "midday" ? "午盘 11:30" : "收盘 15:00"}</td>
+              <td>${h.session === "auction" ? "竞价 9:25" : h.session === "midday" ? "午盘 11:30" : "收盘 15:00"}</td>
               <td>${esc(h.data_source)}</td>
               <td class="num">${Number(h.mood_score).toFixed(1)} · ${esc(h.mood_stage)}</td>
               <td>${esc(h.top_theme)}</td>
@@ -527,6 +536,7 @@
     const tech = c.tech || {};
     const vp = c.volume_profile || null;
     const isMidday = state.report?.session === "midday";
+    const isAuction = state.report?.session === "auction";
 
     els.drawerTitleRow.innerHTML = `
       <span class="drawer-stock-name">${esc(c.name)}</span>
@@ -544,9 +554,9 @@
     `;
 
     const volCls = vp
-      ? ["健康放量", "温和放量"].includes(vp.volume_grade)
+      ? ["健康放量", "温和放量", "竞价达标"].includes(vp.volume_grade)
         ? "ok"
-        : ["爆量分歧", "天量滞涨"].includes(vp.volume_grade)
+        : ["爆量分歧", "天量滞涨", "竞价爆量"].includes(vp.volume_grade)
         ? "warn"
         : "mid"
       : "mid";
@@ -563,19 +573,19 @@
           <div class="level-box"><label>相对昨日量比</label><strong>${Number(vp.vol_ratio_prev1d || 0).toFixed(2)}x</strong></div>
           <div class="level-box"><label>相对5日均量</label><strong>${Number(vp.vol_ratio_5d || 0).toFixed(2)}x</strong></div>
           <div class="level-box"><label>进攻量占比</label><strong class="${Number(vp.up_vol_ratio_pct || 0) >= 52 ? "up" : ""}">${Number(vp.up_vol_ratio_pct || 0).toFixed(0)}%</strong></div>
-          <div class="level-box"><label>早盘30分成交</label><strong>${Number(vp.first_30m_amount_yi || 0).toFixed(2)}亿 (${Number(vp.first_30m_share_pct || 0).toFixed(0)}%)</strong></div>
+          <div class="level-box"><label>${isAuction ? "9:25 竞价成交" : "早盘30分成交"}</label><strong>${Number(isAuction ? (vp.today_amount_yi || 0) : (vp.first_30m_amount_yi || 0)).toFixed(2)}亿${isAuction ? "" : ` (${Number(vp.first_30m_share_pct || 0).toFixed(0)}%)`}</strong></div>
           <div class="level-box"><label>昨日 / 5日均额</label><strong>${Number(vp.prev_day_amount_yi || 0).toFixed(1)} / ${Number(vp.avg_5d_amount_yi || 0).toFixed(1)}亿</strong></div>
           ${
             isMidday
               ? `<div class="level-box"><label>下午补量参考</label><strong>${Number(vp.afternoon_target_yi || 0).toFixed(2)}亿</strong></div>`
-              : `<div class="level-box"><label>次日9:25竞价参考</label><strong>${Number(vp.next_auction_min_yi || 0).toFixed(2)}~${Number(vp.next_auction_max_yi || 0).toFixed(2)}亿</strong></div>`
+              : `<div class="level-box"><label>${isAuction ? "9:25竞价达标区间" : "次日9:25竞价参考"}</label><strong>${Number(vp.next_auction_min_yi || 0).toFixed(2)}~${Number(vp.next_auction_max_yi || 0).toFixed(2)}亿</strong></div>`
           }
         </div>
         ${
           !isMidday
             ? `<div class="levels-grid num" style="margin-top:8px;grid-template-columns:1fr 1fr;">
-                <div class="level-box"><label>次日10:00前进攻放量锚</label><strong class="up">≥ ${Number(vp.next_30m_attack_yi || 0).toFixed(2)}亿</strong></div>
-                <div class="level-box"><label>次日10:00前缩量低吸锚</label><strong class="down">≤ ${Number(vp.next_30m_dip_max_yi || 0).toFixed(2)}亿</strong></div>
+                <div class="level-box"><label>${isAuction ? "今日" : "次日"}10:00前进攻放量锚</label><strong class="up">≥ ${Number(vp.next_30m_attack_yi || 0).toFixed(2)}亿</strong></div>
+                <div class="level-box"><label>${isAuction ? "今日" : "次日"}10:00前缩量低吸锚</label><strong class="down">≤ ${Number(vp.next_30m_dip_max_yi || 0).toFixed(2)}亿</strong></div>
               </div>`
             : ""
         }
@@ -1010,6 +1020,7 @@
   }
 
   function syncSessionButtons() {
+    els.btnAuction?.classList.toggle("active", state.session === "auction");
     els.btnMidday.classList.toggle("active", state.session === "midday");
     els.btnClose.classList.toggle("active", state.session === "close");
   }
@@ -1030,7 +1041,9 @@
     const src = els.selectSource.value;
     setStatus(
       src === "live"
-        ? "正在并行采集东财五池 / 人气榜 / 官方交易所公告全文排雷 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 6-12 秒..."
+        ? state.session === "auction"
+          ? "正在采集盘前/9:25 集合竞价定价、昨板承接池、人气榜、官方交易所公告全文排雷与 30 日 K 线，约需 6-12 秒..."
+          : "正在并行采集东财五池 / 人气榜 / 官方交易所公告全文排雷 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 6-12 秒..."
         : "正在运行离线模拟科技主线扫描..."
     );
 
@@ -1178,6 +1191,10 @@
   });
 
   // Wire events
+  els.btnAuction?.addEventListener("click", () => {
+    state.session = "auction";
+    syncSessionButtons();
+  });
   els.btnMidday.addEventListener("click", () => {
     state.session = "midday";
     syncSessionButtons();
@@ -1234,6 +1251,7 @@
 
   // Auto-load latest saved report & AI config on startup
   (async function bootstrap() {
+    syncSessionButtons();
     loadAiConfig(false);
     try {
       const res = await fetch("/api/reports/latest");

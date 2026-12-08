@@ -204,45 +204,51 @@ class MockMarketDataProvider(DataProvider):
     ) -> MarketSnapshot:
         self._last_session = session
         tdate = trade_date or "2026-12-07"
+        auc = session == SessionType.AUCTION
         mid = session == SessionType.MIDDAY
-        scale = 0.58 if mid else 1.0
+        scale = 0.085 if auc else (0.58 if mid else 1.0)
 
         indices = [
-            IndexQuote(code="sh000001", name="上证指数", price=3412.55, prev_close=3384.20, pct_chg=0.84, amount_yi=round(6850 * scale, 1)),
-            IndexQuote(code="sz399001", name="深证成指", price=11045.80, prev_close=10862.40, pct_chg=1.69, amount_yi=round(9420 * scale, 1)),
-            IndexQuote(code="sz399006", name="创业板指", price=2318.60, prev_close=2256.30, pct_chg=2.76, amount_yi=round(4680 * scale, 1)),
-            IndexQuote(code="sh000688", name="科创50", price=1048.20, prev_close=1014.10, pct_chg=3.36, amount_yi=round(1690 * scale, 1)),
-            IndexQuote(code="sh000852", name="中证1000", price=6320.40, prev_close=6205.00, pct_chg=1.86, amount_yi=round(3920 * scale, 1)),
+            IndexQuote(code="sh000001", name="上证指数", price=3395.80 if auc else 3412.55, prev_close=3384.20, pct_chg=0.34 if auc else 0.84, amount_yi=round(6850 * scale, 1)),
+            IndexQuote(code="sz399001", name="深证成指", price=10928.40 if auc else 11045.80, prev_close=10862.40, pct_chg=0.61 if auc else 1.69, amount_yi=round(9420 * scale, 1)),
+            IndexQuote(code="sz399006", name="创业板指", price=2280.10 if auc else 2318.60, prev_close=2256.30, pct_chg=1.05 if auc else 2.76, amount_yi=round(4680 * scale, 1)),
+            IndexQuote(code="sh000688", name="科创50", price=1026.50 if auc else 1048.20, prev_close=1014.10, pct_chg=1.22 if auc else 3.36, amount_yi=round(1690 * scale, 1)),
+            IndexQuote(code="sh000852", name="中证1000", price=6245.10 if auc else 6320.40, prev_close=6205.00, pct_chg=0.65 if auc else 1.86, amount_yi=round(3920 * scale, 1)),
         ]
 
         quotes: dict[str, StockQuote] = {
-            # 1. 润和软件：20cm 人气+领涨双料核心龙（午盘半路 / 盘后强势突破）
+            # 1. 润和软件：20cm 人气+领涨双料核心龙（竞价抢筹 / 午盘半路 / 盘后强势突破）
             "300339": StockQuote(
-                code="300339", name="润和软件", price=61.80, prev_close=55.00, open_price=56.20,
-                high=62.50, low=55.80, pct_chg=12.36, volume_hands=1280000 * scale,
+                code="300339", name="润和软件",
+                price=57.65 if auc else 61.80, prev_close=55.00, open_price=57.65 if auc else 56.20,
+                high=57.65 if auc else 62.50, low=57.65 if auc else 55.80,
+                pct_chg=4.82 if auc else 12.36, volume_hands=1280000 * scale,
                 amount_yi=round(76.5 * scale, 2), turnover_pct=round(16.2 * scale, 2),
                 volume_ratio=2.45, float_mv_yi=478.0, total_mv_yi=492.0,
-                limit_up_price=66.00, limit_down_price=44.00, bid1_price=61.79, bid1_vol_hands=1800,
+                limit_up_price=66.00, limit_down_price=44.00, bid1_price=57.65 if auc else 61.79, bid1_vol_hands=1800,
                 industry="软件开发",
             ),
-            # 2. 常山北明：主板人气龙（换手涨停 / 午盘强势冲板）
+            # 2. 常山北明：主板人气龙（竞价换手接力 / 午盘强势冲板 / 换手涨停）
             "000158": StockQuote(
                 code="000158", name="常山北明",
-                price=29.70 if not mid else 28.65,
-                prev_close=27.00, open_price=27.35,
-                high=29.70 if not mid else 28.90, low=27.10,
-                pct_chg=10.00 if not mid else 6.11,
+                price=28.05 if auc else (28.65 if mid else 29.70),
+                prev_close=27.00, open_price=28.05 if auc else 27.35,
+                high=28.05 if auc else (28.90 if mid else 29.70), low=28.05 if auc else 27.10,
+                pct_chg=3.89 if auc else (6.11 if mid else 10.00),
                 volume_hands=1850000 * scale,
                 amount_yi=round(54.2 * scale, 2), turnover_pct=round(13.8 * scale, 2),
                 volume_ratio=2.15, float_mv_yi=435.0, total_mv_yi=474.0,
                 limit_up_price=29.70, limit_down_price=24.30,
-                bid1_price=29.70 if not mid else 28.64, bid1_vol_hands=92000 if not mid else 3500,
+                bid1_price=28.05 if auc else (28.64 if mid else 29.70),
+                bid1_vol_hands=4200 if auc else (3500 if mid else 92000),
                 industry="软件开发",
             ),
             # 3. 寒武纪：科创板 20cm 国产AI算力领涨先锋
             "688256": StockQuote(
-                code="688256", name="寒武纪-U", price=648.00, prev_close=582.00, open_price=592.00,
-                high=656.00, low=588.00, pct_chg=11.34, volume_hands=122000 * scale,
+                code="688256", name="寒武纪-U",
+                price=606.50 if auc else 648.00, prev_close=582.00, open_price=606.50 if auc else 592.00,
+                high=606.50 if auc else 656.00, low=606.50 if auc else 588.00,
+                pct_chg=4.21 if auc else 11.34, volume_hands=122000 * scale,
                 amount_yi=round(78.4 * scale, 2), turnover_pct=round(5.4 * scale, 2),
                 volume_ratio=1.95, float_mv_yi=2680.0, total_mv_yi=2680.0,
                 limit_up_price=698.40, limit_down_price=465.60,
