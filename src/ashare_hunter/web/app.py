@@ -30,6 +30,7 @@ from ashare_hunter.monitor.copilot import (
     build_custom_watch_item,
     build_watch_items_from_report,
     watch_item_from_candidate,
+    watch_item_from_etf_candidate,
 )
 from ashare_hunter.monitor.models import WatchItem
 from ashare_hunter.national_team.analyzer import NationalTeamAnalyzer
@@ -100,6 +101,14 @@ class MonitorImportRequest(BaseModel):
 class MonitorAddFromReportRequest(BaseModel):
     report_id: str
     code: str
+
+
+class MonitorAddEtfRequest(BaseModel):
+    code: str
+    report_id: str | None = None
+    holding: bool = False
+    cost_price: float = 0.0
+    source: str = "live"               # "live" | "mock"
 
 
 class MonitorAddCustomRequest(BaseModel):
@@ -405,6 +414,51 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             item.cost_price = existing.cost_price
             item.locked = existing.locked
             item.notes = existing.notes
+        db.upsert_watch_items([item], replace_all=False)
+        return {"item": item.model_dump(), "total": len(db.list_watchlist())}
+
+    @app.post("/api/monitor/add-etf")
+    def add_etf_to_monitor(req: MonitorAddEtfRequest) -> dict[str, Any]:
+        clean_code = re.sub(r"[^0-9]", "", req.code or "")[-6:]
+        if len(clean_code) != 6:
+            raise HTTPException(status_code=400, detail="请输入有效的 6 位 ETF 代码")
+
+        report = db.get_etf_report(req.report_id) if req.report_id else db.get_latest_etf_report()
+        target = None
+        rep_id = ""
+        trade_dt = datetime.now(CHINA_TZ).strftime("%Y-%m-%d")
+        if report is not None:
+            pool = list(report.all_etfs) + list(report.watchlist_etfs)
+            target = next((c for c in pool if c.code == clean_code), None)
+            rep_id = report.report_id
+            trade_dt = report.trade_date
+
+        if target is None:
+            provider = (
+                MockEtfDataProvider()
+                if req.source == "mock"
+                else LiveEtfDataProvider(db=db, max_workers=cfg.app.max_workers, timeout=cfg.app.request_timeout_sec)
+            )
+            scanner = EtfSwingScanner(etf_cfg, provider, db=db)
+            analyzed = scanner.analyze_watchlist([EtfWatchlistItem(code=clean_code)])
+            if not analyzed:
+                raise HTTPException(status_code=404, detail=f"未找到 ETF {clean_code} 的有效行情")
+            target = analyzed[0]
+
+        item = watch_item_from_etf_candidate(
+            target,
+            report_id=rep_id or "etf_live",
+            trade_date=trade_dt,
+            holding=req.holding,
+            cost_price=req.cost_price,
+        )
+        existing = db.get_watch_item(clean_code)
+        if existing:
+            if not req.holding:
+                item.holding = existing.holding
+            if req.cost_price <= 0:
+                item.cost_price = existing.cost_price
+            item.locked = True
         db.upsert_watch_items([item], replace_all=False)
         return {"item": item.model_dump(), "total": len(db.list_watchlist())}
 

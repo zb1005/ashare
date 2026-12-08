@@ -23,7 +23,7 @@ def infer_board_type(code: str) -> BoardType:
     c = code.strip()
     if c.startswith(("300", "301")):
         return BoardType.CHINEXT
-    if c.startswith("688"):
+    if c.startswith(("688", "588")):
         return BoardType.STAR
     if c.startswith(("8", "4", "92")):
         return BoardType.BSE
@@ -32,9 +32,9 @@ def infer_board_type(code: str) -> BoardType:
 
 def infer_market_prefix(code: str) -> str:
     c = code.strip()
-    if c.startswith(("6", "9")):
+    if c.startswith(("6", "9", "5")):
         return "sh"
-    if c.startswith(("0", "3")):
+    if c.startswith(("0", "3", "1")):
         return "sz"
     return "bj"
 

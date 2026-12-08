@@ -83,6 +83,9 @@ class EtfQuote(BaseModel):
     turnover_pct: float = 0.0
     volume_ratio: float = 1.0
     scale_yi: float = 0.0          # 实时流通规模（亿元，来自腾讯实时份额×现价）
+    iopv: float = 0.0              # 实时参考净值 IOPV
+    premium_pct: float = 0.0       # 场内实时折溢价率（%，正=溢价，负=折价）
+    shares_yi: float = 0.0         # 实时总份额（亿份）
     timestamp: str = ""
 
 
@@ -104,6 +107,13 @@ class EtfPeerBrief(BaseModel):
     amount_yi: float = 0.0
 
 
+class EtfSwingCheck(BaseModel):
+    label: str
+    status: str = "pass"           # pass | warn | fail
+    detail: str = ""
+    impact: float = 0.0
+
+
 class EtfSwingMetrics(BaseModel):
     ma5: float = 0.0
     ma10: float = 0.0
@@ -112,24 +122,37 @@ class EtfSwingMetrics(BaseModel):
     bias_ma20_pct: float = 0.0
     bias_ma60_pct: float = 0.0
     ma20_slope_pct: float = 0.0       # MA20 近5日斜率（%）
+    ma60_slope_pct: float = 0.0       # MA60 近10日斜率（%）
+    weekly_trend: str = "周线震荡"    # 周线多头共振 / 周线筑底拐头 / 周线震荡 / 周线空头压制
     trend_state: str = "震荡整理"     # 多头上升 / 震荡筑底 / 震荡整理 / 高位钝化 / 空头下行
     ret_5d_pct: float = 0.0
     ret_20d_pct: float = 0.0
     ret_60d_pct: float = 0.0
+    rs_vs_hs300_5d: float = 0.0       # 近5日相对沪深300超额收益（%）
     rs_vs_hs300_20d: float = 0.0      # 近20日相对沪深300超额收益（%）
+    rs_accel_pct: float = 0.0         # 相对强弱加速度（短期RS相对中期RS加速值）
     rsi14: float = 50.0
     macd_dif: float = 0.0
     macd_dea: float = 0.0
     macd_hist: float = 0.0
     macd_signal: str = "中性"         # 金叉走强 / 红柱放大 / 绿柱缩短 / 死叉偏弱
+    divergence_signal: str = ""       # ⚡ 日线底背离 / ⚠️ 日线顶背离
     boll_upper: float = 0.0
     boll_mid: float = 0.0
     boll_lower: float = 0.0
     boll_pos_pct: float = 50.0        # 布林带位置 0%=下轨 50%=中轨 100%=上轨
+    boll_squeeze: bool = False        # 布林带极致收口变盘窗口
     pos_60d_pct: float = 50.0         # 60日高低箱体百分位 0%-100%
     high_60d: float = 0.0
     low_60d: float = 0.0
     atr14_pct: float = 1.5            # ATR(14) 日均波动幅度（%）
+    iopv: float = 0.0                 # 实时参考净值 IOPV
+    premium_pct: float = 0.0          # 实时折溢价率（%）
+    premium_status: str = "折溢价正常"  # 严重溢价警戒 / 溢价偏高 / 折溢价正常 / 场内折价垫
+    share_flow_5d_yi: float = 0.0     # 近5日官方份额净申赎资金估算（亿元）
+    share_chg_5d_pct: float = 0.0     # 近5日份额变动率（%）
+    share_flow_label: str = ""        # 机构大举申购 / 温和净申购 / 份额平稳 / 温和净赎回 / 资金大举赎回
+    reversal_tag: str = ""            # 🔥 底部转强(左转右) / 💥 布林收口变盘 / ⚡ 日线底背离 / ⚠️ 日线顶背离 / 🚨 高溢价陷阱
     vwap: float = 0.0
     vwap_diff_pct: float = 0.0
     vol_ratio_prev1d: float = 1.0
@@ -143,7 +166,10 @@ class EtfSwingMetrics(BaseModel):
 
 class EtfSwingPlan(BaseModel):
     signal_side: str = "观望"         # 右侧买点 / 左侧低吸 / 持有观望 / 逢高止盈 / 弱势回避
-    signal_label: str = "震荡观察"    # 右侧趋势低吸 / 右侧突破启动 / 左侧超跌低吸 / 箱体下沿低吸 / 趋势持有勿追高 / 高位分批止盈 / 弱势空仓回避
+    signal_label: str = "震荡观察"    # 右侧趋势低吸 / 右侧突破启动 / 底部转强(左转右) / 左侧超跌低吸 / 破位止损 · 立即清仓 / 高位分批止盈 / 高溢价回避 ...
+    action_verb: str = "观望等待"     # 明确4字指令：右侧低吸 / 突破首仓 / 左侧试错 / 先卖一半 / 立即清仓 / 严禁追溢 / 继续格局 / 空仓回避
+    priority_tier: str = "持有观望"   # S级波段焦点 / A级优选波段 / B级轻仓试错 / 逢高减仓 / 破位止损 / 持有观望
+    win_rate_score: float = 60.0      # 7维波段胜率合规分 (0-100)
     actionable: bool = False          # 是否属于当前可操作买点（右侧或左侧）
     buy_zone_low: float = 0.0
     buy_zone_high: float = 0.0
@@ -154,7 +180,12 @@ class EtfSwingPlan(BaseModel):
     risk_reward_ratio: float = 0.0    # 估算盈亏比（目标收益 / 止损空间）
     position_hint: str = ""           # 仓位建议，如 "单板块 10%-15%，分2批介入"
     action_plan: str = ""
+    sell_guidance: str = ""           # 持仓者专属卖出/移动止盈/清仓指导（每只 ETF 都有！）
+    strong_branch: str = ""           # 如果-那么分支1：强势突破/确认
+    dip_branch: str = ""              # 如果-那么分支2：回踩低吸/分批加仓
+    exit_branch: str = ""             # 如果-那么分支3：破位止损/高溢价放弃红线
     volume_guide: str = ""
+    checks: list[EtfSwingCheck] = Field(default_factory=list)
 
 
 class EtfScoreBreakdown(BaseModel):
@@ -203,6 +234,11 @@ class EtfScanReport(BaseModel):
     trade_date: str
     data_source: str = "live"
     total_sectors: int = 0
+    market_regime: str = ""           # 全市场顺风做多 / 结构轮动精选 / 偏弱防守低吸
+    breadth_above_ma20_pct: float = 50.0
+    position_advice: str = ""
+    national_team_hint: str = ""
+    focus_picks: list[EtfCandidate] = Field(default_factory=list)  # TOP 3 多元化高胜率执行焦点
     right_buy_picks: list[EtfCandidate] = Field(default_factory=list)
     left_buy_picks: list[EtfCandidate] = Field(default_factory=list)
     all_etfs: list[EtfCandidate] = Field(default_factory=list)

@@ -93,6 +93,67 @@ def watch_item_from_candidate(
     )
 
 
+def watch_item_from_etf_candidate(
+    cand: Any,
+    *,
+    report_id: str,
+    trade_date: str,
+    holding: bool = False,
+    cost_price: float = 0.0,
+) -> WatchItem:
+    """Convert an EtfCandidate into an Intraday Live Monitor WatchItem anchored to its swing levels."""
+    from ashare_hunter.models import infer_board_type
+
+    now_str = datetime.now(CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    board = infer_board_type(cand.code)
+    board_label = "20%科创ETF" if board == BoardType.STAR else "ETF波段"
+    m = cand.metrics
+    p = cand.plan
+    base_amt = max(float(cand.amount_yi or 0.0), 1.0)
+    strategy = (
+        "趋势加速跟随"
+        if p.signal_side == "右侧买点" and p.action_verb == "突破首仓"
+        else "均线分歧低吸"
+    )
+    prem_note = f"IOPV折溢价 {m.premium_pct:+.2f}%" if m.iopv > 0 else ""
+    flow_note = f"5日净流 {m.share_flow_5d_yi:+.1f}亿({m.share_flow_label})" if m.share_flow_label else ""
+    notes = " · ".join(x for x in (p.priority_tier, m.weekly_trend, prem_note, flow_note) if x)
+
+    return WatchItem(
+        code=cand.code,
+        name=cand.name,
+        board=board,
+        board_label=board_label,
+        source_report_id=report_id or "etf_manual",
+        source_session="etf",
+        source_date=trade_date or datetime.now(CHINA_TZ).strftime("%Y-%m-%d"),
+        primary_theme_name=f"{cand.sector_name} ({cand.category})",
+        leader_role=f"ETF·{p.action_verb}",
+        is_benchmark=False,
+        buy_strategy=strategy,
+        plan_price=round(cand.price, 3),
+        plan_vwap=round(m.vwap or cand.price, 3),
+        plan_ma5=round(m.ma5 or p.buy_zone_low or cand.price * 0.985, 3),
+        plan_ma10=round(m.ma10 or m.ma20 or cand.price * 0.97, 3),
+        plan_resistance=round(p.take_profit_1 or cand.price * 1.05, 3),
+        plan_stop_loss=round(p.stop_loss_price or cand.price * 0.95, 3),
+        plan_amount_yi=round(base_amt, 2),
+        plan_auction_min_yi=round(base_amt * 0.03, 2),
+        plan_auction_max_yi=round(base_amt * 0.12, 2),
+        plan_30m_attack_yi=round(base_amt * 0.35, 2),
+        plan_30m_dip_max_yi=round(base_amt * 0.25, 2),
+        plan_afternoon_target_yi=round(base_amt * 0.65, 2),
+        plan_action_text=f"{p.action_plan} | {p.sell_guidance}",
+        plan_volume_guide=p.volume_guide,
+        holding=holding,
+        cost_price=round(cost_price, 3) if cost_price > 0 else 0.0,
+        locked=True,  # Protect user-selected ETFs from being overwritten when importing stock reports
+        notes=notes,
+        added_at=now_str,
+    )
+
+
+
 def build_watch_items_from_report(
     report: ScanReport,
     *,

@@ -1161,6 +1161,54 @@ html, body {
   margin-left: 4px;
 }
 
+.etf-verb-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 4px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.etf-verb-pill.buy-right { background: rgba(239, 68, 68, 0.24); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.52); }
+.etf-verb-pill.buy-left { background: rgba(56, 189, 248, 0.20); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.48); }
+.etf-verb-pill.sell-half { background: rgba(245, 158, 11, 0.26); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.60); }
+.etf-verb-pill.sell-clear { background: rgba(220, 38, 38, 0.36); color: #fee2e2; border: 1px solid rgba(239, 68, 68, 0.85); }
+.etf-verb-pill.veto-prem { background: rgba(234, 88, 12, 0.30); color: #fed7aa; border: 1px solid rgba(249, 115, 22, 0.72); }
+.etf-verb-pill.hold { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid var(--border); }
+
+.etf-micro-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.etf-micro-pill.prem-danger { background: rgba(220, 38, 38, 0.28); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.65); }
+.etf-micro-pill.prem-warn { background: rgba(245, 158, 11, 0.20); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.45); }
+.etf-micro-pill.prem-disc { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.42); }
+.etf-micro-pill.prem-ok { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
+
+.etf-micro-pill.flow-in { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+.etf-micro-pill.flow-out { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
+.etf-micro-pill.flow-flat { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
+
+.etf-micro-pill.week-bull { background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
+.etf-micro-pill.week-turn { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+.etf-micro-pill.week-bear { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.etf-micro-pill.week-flat { background: rgba(148, 163, 184, 0.14); color: var(--muted); }
+
+.etf-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-top: 3px;
+}
+
 .pos-bar-wrap {
   width: 76px;
   height: 5px;

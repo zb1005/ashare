@@ -4,7 +4,7 @@
     activeTab: "all", // "all" | "watchlist" | "right" | "left" | "profit" | "history"
     category: "all",
     searchQuery: "",
-    sortBy: "score",
+    sortBy: "winrate",
     report: null,
     history: [],
     watchlistCodes: new Set(),
@@ -30,6 +30,9 @@
     etfSummaryBody: document.getElementById("etf-summary-body"),
     etfRadarBody: document.getElementById("etf-radar-body"),
     etfNotesBar: document.getElementById("etf-notes-bar"),
+    etfFocusSection: document.getElementById("etf-focus-section"),
+    etfFocusMeta: document.getElementById("etf-focus-meta"),
+    etfFocusGrid: document.getElementById("etf-focus-grid"),
     etfWorkspaceBody: document.getElementById("etf-workspace-body"),
     etfTableFilters: document.getElementById("etf-table-filters"),
     etfCategoryFilter: document.getElementById("etf-category-filter"),
@@ -74,6 +77,76 @@
     return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}${suffix}`;
   }
 
+  function isExitOrStopAlert(c) {
+    const p = c.plan || {};
+    return p.signal_side === "逢高止盈" || p.action_verb === "立即清仓" || p.action_verb === "严禁追溢";
+  }
+
+  function verbPillClass(verb) {
+    if (verb === "右侧低吸" || verb === "突破首仓") return "buy-right";
+    if (verb === "左侧试错") return "buy-left";
+    if (verb === "先卖一半") return "sell-half";
+    if (verb === "立即清仓") return "sell-clear";
+    if (verb === "严禁追溢") return "veto-prem";
+    return "hold";
+  }
+
+  function tierBadgeMeta(tier) {
+    if (tier === "S级波段焦点") return { card: "tier-s", cls: "s" };
+    if (tier === "A级优选波段") return { card: "tier-a", cls: "a" };
+    if (tier === "B级轻仓试错") return { card: "", cls: "b" };
+    if (tier === "破位止损" || tier === "逢高减仓") return { card: "", cls: "avoid" };
+    return { card: "", cls: "b" };
+  }
+
+  function renderPremiumBadge(m) {
+    const prem = Number(m?.premium_pct || 0);
+    const hasIopv = Number(m?.iopv || 0) > 0 || Math.abs(prem) > 0.001;
+    if (!hasIopv) return "";
+    if (prem >= 3.0) {
+      return `<span class="etf-micro-pill prem-danger" title="场内价格显著高于实时参考净值 IOPV=${Number(m.iopv || 0).toFixed(4)}，严禁高位追溢">🚨 溢价 ${fmtSigned(prem, 2)}</span>`;
+    }
+    if (prem >= 1.5) {
+      return `<span class="etf-micro-pill prem-warn" title="场内溢价偏高（IOPV=${Number(m.iopv || 0).toFixed(4)}），压缩安全垫">⚠️ 溢价 ${fmtSigned(prem, 2)}</span>`;
+    }
+    if (prem <= -0.45) {
+      return `<span class="etf-micro-pill prem-disc" title="场内折价自带净值回归安全垫（IOPV=${Number(m.iopv || 0).toFixed(4)}）">折价 ${fmtSigned(prem, 2)}</span>`;
+    }
+    return `<span class="etf-micro-pill prem-ok" title="IOPV=${Number(m.iopv || 0).toFixed(4)}，折溢价正常">溢 ${fmtSigned(prem, 2)}</span>`;
+  }
+
+  function renderShareFlowBadge(m) {
+    const lbl = m?.share_flow_label || "";
+    const flow = Number(m?.share_flow_5d_yi || 0);
+    if (!lbl) return '<span class="etf-micro-pill flow-flat" title="今日实时份额已建档，次日起追踪5日申赎净流">份额建档</span>';
+    if (lbl === "机构大举申购" || lbl === "温和净申购") {
+      return `<span class="etf-micro-pill flow-in" title="近5日份额变动 ${fmtSigned(m.share_chg_5d_pct, 1)}">${esc(lbl)} ${fmtSigned(flow, 1, "亿")}</span>`;
+    }
+    if (lbl === "资金大举赎回" || lbl === "温和净赎回") {
+      return `<span class="etf-micro-pill flow-out" title="近5日份额变动 ${fmtSigned(m.share_chg_5d_pct, 1)}">${esc(lbl)} ${fmtSigned(flow, 1, "亿")}</span>`;
+    }
+    return `<span class="etf-micro-pill flow-flat">5日平稳 ${fmtSigned(flow, 1, "亿")}</span>`;
+  }
+
+  function renderWeeklyBadge(weekly) {
+    const w = weekly || "周线震荡";
+    if (w === "周线多头共振") return `<span class="etf-micro-pill week-bull">${esc(w)}</span>`;
+    if (w === "周线筑底拐头") return `<span class="etf-micro-pill week-turn">${esc(w)}</span>`;
+    if (w === "周线空头压制") return `<span class="etf-micro-pill week-bear">${esc(w)}</span>`;
+    return `<span class="etf-micro-pill week-flat">${esc(w)}</span>`;
+  }
+
+  function renderReversalBadge(tag) {
+    if (!tag) return "";
+    if (tag.startsWith("🚨") || tag.startsWith("⚠️")) {
+      return `<span class="etf-micro-pill prem-danger">${esc(tag)}</span>`;
+    }
+    if (tag.startsWith("🔥")) {
+      return `<span class="etf-micro-pill flow-in" style="font-weight:700;">${esc(tag)}</span>`;
+    }
+    return `<span class="etf-micro-pill week-turn" style="font-weight:700;">${esc(tag)}</span>`;
+  }
+
   function signalPillClass(side) {
     if (side === "右侧买点") return "pill-sig-right";
     if (side === "左侧低吸") return "pill-sig-left";
@@ -97,6 +170,49 @@
     els.statusBar.textContent = msg;
     els.statusBar.classList.remove("hidden");
     els.statusBar.classList.toggle("error", isError);
+  }
+
+  async function sendEtfToMonitor(code, btnEl) {
+    if (!code) return;
+    const origText = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "送入中...";
+    }
+    try {
+      const src = els.etfSource ? els.etfSource.value : "live";
+      const resp = await fetch("/api/monitor/add-etf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          report_id: etfState.report?.report_id || null,
+          source: src,
+        }),
+      });
+      if (!resp.ok) {
+        let msg = await resp.text();
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed.detail) msg = parsed.detail;
+        } catch {}
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const d = await resp.json();
+      if (btnEl) {
+        btnEl.textContent = `✓ 已入盯盘 (${d.total})`;
+      }
+      if (typeof window.__refreshWatchBadge === "function") {
+        window.__refreshWatchBadge(d.total);
+      }
+      setStatus(`已将 ${d.item?.name || code}(${code}) 送入「盘中实时盯盘」（已自动锁定防覆盖，现共 ${d.total} 只标的）。`);
+    } catch (err) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText || "+ 送入盘中盯盘";
+      }
+      setStatus(`送入盘中盯盘失败：${err.message}`, true);
+    }
   }
 
   function buildDailyChart(series, w = 104, h = 28, showBands = false) {
@@ -162,19 +278,117 @@
 
   function renderSummary(report) {
     const st = report.stats || {};
+    const breadth = Number(report.breadth_above_ma20_pct ?? st.breadth_above_ma20_pct ?? 50);
+    const regime = report.market_regime || "结构轮动精选";
+    const regimeCls = breadth >= 62 ? "good" : breadth >= 36 ? "warn" : "danger";
+    const exitCnt = st.exit_alert_count ?? (report.all_etfs || []).filter(isExitOrStopAlert).length;
+    const highPremCnt = st.high_premium_count ?? (report.all_etfs || []).filter((c) => Number(c.metrics?.premium_pct || 0) >= 3.0).length;
+
     els.etfMetaStamp.textContent = `${report.trade_date} · 共 ${report.total_sectors} 板块（每板块规模第1）· ${report.data_source}`;
     els.etfSummaryBody.innerHTML = `
-      <div class="etf-kpis">
-        <div class="kpi-cell"><label>右侧趋势买点</label><strong class="num up">${st.right_buy_count ?? 0}</strong></div>
-        <div class="kpi-cell"><label>左侧低吸买点</label><strong class="num" style="color:var(--cyan);">${st.left_buy_count ?? 0}</strong></div>
-        <div class="kpi-cell"><label>高位止盈警示</label><strong class="num" style="color:var(--amber);">${st.profit_take_count ?? 0}</strong></div>
-        <div class="kpi-cell"><label>弱势空仓回避</label><strong class="num down">${st.avoid_count ?? 0}</strong></div>
+      <div class="env-badges-strip" style="margin-bottom:8px;">
+        <span class="env-badge ${regimeCls}">波段定调：<b>${esc(regime)}</b></span>
+        <span class="env-badge ${regimeCls}">全市场站上MA20广度：<b class="num">${breadth.toFixed(0)}%</b></span>
+        ${report.national_team_hint ? `<span class="env-badge good"><b>${esc(report.national_team_hint)}</b></span>` : ""}
+      </div>
+      <div class="etf-kpis kpis-6">
+        <div class="kpi-cell"><label>右侧买点</label><strong class="num up">${st.right_buy_count ?? 0}</strong></div>
+        <div class="kpi-cell"><label>左侧低吸</label><strong class="num" style="color:var(--cyan);">${st.left_buy_count ?? 0}</strong></div>
+        <div class="kpi-cell"><label>卖出/止损</label><strong class="num" style="color:var(--amber);">${exitCnt}</strong></div>
+        <div class="kpi-cell"><label>高溢价雷</label><strong class="num ${highPremCnt > 0 ? "up" : "flat"}">${highPremCnt}</strong></div>
+        <div class="kpi-cell"><label>MA20广度</label><strong class="num ${breadth >= 50 ? "up" : "down"}">${breadth.toFixed(0)}%</strong></div>
         <div class="kpi-cell"><label>沪深300 20日</label><strong class="num ${pctClass(st.hs300_ret_20d)}">${fmtSigned(st.hs300_ret_20d, 1)}</strong></div>
       </div>
       <p class="position-advice">
-        <strong>波段铁律：</strong>每个板块严格只选实时规模第 1 的 ETF（流动性最好、无清盘/大幅折溢价风险）；右侧买点回踩 MA10/MA20 分批进，左侧低吸按 3:3:4 拉大间距建仓，绝不在 RSI &gt; 74 高位追涨。
+        <strong>总仓位与风控铁律：</strong>${esc(
+          report.position_advice ||
+            "每板块严选规模第1龙头；IOPV 溢价 ≥ 3% 一票否决严禁追溢；周线空头压制仅限 B 级轻仓试错；破位 MA20 果断止损。"
+        )}
       </p>
     `;
+  }
+
+  function renderEtfFocusCards(report) {
+    if (!els.etfFocusSection || !els.etfFocusGrid) return;
+    const picks = report.focus_picks || [];
+    if (!picks.length) {
+      els.etfFocusSection.classList.add("hidden");
+      return;
+    }
+    const st = report.stats || {};
+    if (els.etfFocusMeta) {
+      els.etfFocusMeta.textContent = `跨大类分散精选 · S级焦点 ${st.focus_s_count ?? 0} 只 · A级优选 ${st.focus_a_count ?? 0} 只 · 优先执行`;
+    }
+    els.etfFocusSection.classList.remove("hidden");
+
+    els.etfFocusGrid.innerHTML = picks
+      .map((c) => {
+        const m = c.metrics || {};
+        const p = c.plan || {};
+        const tm = tierBadgeMeta(p.priority_tier);
+        return `
+        <article class="focus-card ${tm.card}">
+          <div class="focus-card-head">
+            <div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="tier-badge ${tm.cls}">${esc(p.priority_tier || "A级优选波段")}</span>
+                <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "右侧低吸")}</span>
+                <span class="pill ${signalPillClass(p.signal_side)}" style="font-size:10px;padding:1px 6px;">${esc(p.signal_label)}</span>
+              </div>
+              <div style="font-weight:700;font-size:15px;margin-top:5px;">
+                ${esc(c.sector_name)} · ${esc(c.name)}
+                <span class="num flat" style="font-size:11px;font-weight:500;">${esc(c.code)}</span>
+              </div>
+              <div class="etf-tag-row">
+                <span class="scale-badge" style="margin-left:0;">${esc(c.category)}</span>
+                ${renderWeeklyBadge(m.weekly_trend)}
+                ${renderPremiumBadge(m)}
+                ${renderShareFlowBadge(m)}
+                ${renderReversalBadge(m.reversal_tag)}
+              </div>
+            </div>
+            <div style="text-align:right;" class="num">
+              <div class="${pctClass(c.pct_chg)}" style="font-size:16px;font-weight:800;">${Number(c.price).toFixed(3)}</div>
+              <div class="${pctClass(c.pct_chg)}" style="font-size:12px;">${fmtSigned(c.pct_chg)}</div>
+              <div class="flat" style="font-size:11px;">合规 ${Number(p.win_rate_score ?? 65).toFixed(0)}</div>
+            </div>
+          </div>
+
+          <div class="focus-price-strip num">
+            <div><label>参考买点区间</label><strong class="up">${Number(p.buy_zone_low).toFixed(3)}~${Number(p.buy_zone_high).toFixed(3)}</strong></div>
+            <div><label>第一止盈 (1:${Number(p.risk_reward_ratio).toFixed(1)})</label><strong class="up">${Number(p.take_profit_1).toFixed(3)}</strong></div>
+            <div><label>波段硬止损</label><strong class="down">${Number(p.stop_loss_price).toFixed(3)}</strong></div>
+          </div>
+
+          <div class="branch-list">
+            ${p.strong_branch ? `<div class="branch-row strong"><span class="branch-tag">强势</span><span>${esc(p.strong_branch)}</span></div>` : ""}
+            ${p.dip_branch ? `<div class="branch-row normal"><span class="branch-tag">回踩</span><span>${esc(p.dip_branch)}</span></div>` : ""}
+            ${p.exit_branch ? `<div class="branch-row abort"><span class="branch-tag">红线</span><span>${esc(p.exit_branch)}</span></div>` : ""}
+          </div>
+
+          ${p.sell_guidance ? `<div class="sell-hint-banner">${esc(p.sell_guidance)}</div>` : ""}
+
+          <div class="focus-card-actions">
+            <button class="btn-ghost btn-focus-etf-detail" data-code="${esc(c.code)}" type="button">7维波段体检</button>
+            <button class="btn-ghost accent btn-focus-etf-monitor" data-code="${esc(c.code)}" type="button">+ 送入盘中盯盘</button>
+          </div>
+        </article>
+      `;
+      })
+      .join("");
+
+    const map = new Map(picks.map((c) => [c.code, c]));
+    els.etfFocusGrid.querySelectorAll(".btn-focus-etf-detail").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cand = map.get(btn.getAttribute("data-code"));
+        if (cand) openEtfDrawer(cand);
+      });
+    });
+    els.etfFocusGrid.querySelectorAll(".btn-focus-etf-monitor").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendEtfToMonitor(btn.getAttribute("data-code"), btn);
+      });
+    });
   }
 
   function renderRadar(report) {
@@ -189,7 +403,7 @@
           .map(
             (r) => `
           <button type="button" class="radar-mini-row" data-etf-code="${esc(r.code)}">
-            <span><strong>${esc(r.sector_name)}</strong> <span class="num flat">${esc(r.code)}</span></span>
+            <span><strong>${esc(r.sector_name)}</strong> <span class="num flat">${esc(r.code)}</span>${r.action_verb ? ` <span class="etf-verb-pill ${verbPillClass(r.action_verb)}" style="font-size:10px;padding:0 4px;">${esc(r.action_verb)}</span>` : ""}</span>
             <span class="num ${pctClass(r.ret_20d_pct)}" style="font-weight:700;">20日 ${fmtSigned(r.ret_20d_pct, 1)}</span>
           </button>
         `
@@ -202,7 +416,7 @@
           .map(
             (r) => `
           <button type="button" class="radar-mini-row" data-etf-code="${esc(r.code)}">
-            <span><strong>${esc(r.sector_name)}</strong> <span class="num flat">${esc(r.code)}</span></span>
+            <span><strong>${esc(r.sector_name)}</strong> <span class="num flat">${esc(r.code)}</span>${r.action_verb ? ` <span class="etf-verb-pill ${verbPillClass(r.action_verb)}" style="font-size:10px;padding:0 4px;">${esc(r.action_verb)}</span>` : ""}</span>
             <span class="num" style="color:var(--cyan);">RSI ${Number(r.rsi14).toFixed(0)} · 位${Number(r.pos_60d_pct).toFixed(0)}%</span>
           </button>
         `
@@ -266,7 +480,7 @@
       } else if (etfState.activeTab === "left") {
         list = list.filter((c) => c.plan.signal_side === "左侧低吸");
       } else if (etfState.activeTab === "profit") {
-        list = list.filter((c) => c.plan.signal_side === "逢高止盈");
+        list = list.filter(isExitOrStopAlert);
       }
     }
 
@@ -277,12 +491,29 @@
     if (etfState.searchQuery.trim()) {
       const q = etfState.searchQuery.trim().toLowerCase();
       list = list.filter((c) =>
-        `${c.sector_name} ${c.category} ${c.name} ${c.code} ${c.tracking_index}`.toLowerCase().includes(q)
+        `${c.sector_name} ${c.category} ${c.name} ${c.code} ${c.tracking_index} ${c.plan?.action_verb || ""}`.toLowerCase().includes(q)
       );
     }
 
+    const tierRank = { S级波段焦点: 5, A级优选波段: 4, B级轻仓试错: 3, 持有观望: 2, 逢高减仓: 1, 破位止损: 0 };
     const sorted = [...list];
-    if (etfState.sortBy === "scale") {
+    if (etfState.sortBy === "winrate") {
+      sorted.sort((a, b) => {
+        if (etfState.activeTab === "profit") {
+          const ua = a.plan.action_verb === "立即清仓" ? 3 : a.plan.action_verb === "严禁追溢" ? 2 : 1;
+          const ub = b.plan.action_verb === "立即清仓" ? 3 : b.plan.action_verb === "严禁追溢" ? 2 : 1;
+          if (ub !== ua) return ub - ua;
+        }
+        const ta = tierRank[a.plan?.priority_tier] ?? 2;
+        const tb = tierRank[b.plan?.priority_tier] ?? 2;
+        if (tb !== ta) return tb - ta;
+        const sa = (a.plan?.win_rate_score ?? 60) * 0.55 + (a.score?.swing_score ?? 50) * 0.45;
+        const sb = (b.plan?.win_rate_score ?? 60) * 0.55 + (b.score?.swing_score ?? 50) * 0.45;
+        return sb - sa;
+      });
+    } else if (etfState.sortBy === "flow") {
+      sorted.sort((a, b) => Number(b.metrics?.share_flow_5d_yi || 0) - Number(a.metrics?.share_flow_5d_yi || 0));
+    } else if (etfState.sortBy === "scale") {
       sorted.sort((a, b) => b.scale_yi - a.scale_yi);
     } else if (etfState.sortBy === "ret20") {
       sorted.sort((a, b) => b.metrics.ret_20d_pct - a.metrics.ret_20d_pct);
@@ -290,6 +521,8 @@
       sorted.sort((a, b) => b.pct_chg - a.pct_chg);
     } else if (etfState.sortBy === "rsi_asc") {
       sorted.sort((a, b) => a.metrics.rsi14 - b.metrics.rsi14);
+    } else if (etfState.sortBy === "premium") {
+      sorted.sort((a, b) => Number(b.metrics?.premium_pct || 0) - Number(a.metrics?.premium_pct || 0));
     } else if (etfState.sortBy === "rr") {
       sorted.sort((a, b) => b.plan.risk_reward_ratio - a.plan.risk_reward_ratio);
     } else {
@@ -316,10 +549,11 @@
 
     const tbody = rows
       .map((c) => {
-        const m = c.metrics;
-        const p = c.plan;
+        const m = c.metrics || {};
+        const p = c.plan || {};
         const starred = etfState.watchlistCodes.has(c.code);
         const badgeTxt = c.is_custom_only ? "自选" : `第1/${c.peer_count}只`;
+        const tm = tierBadgeMeta(p.priority_tier);
         return `
         <tr data-etf-code="${esc(c.code)}">
           <td style="width:34px;text-align:center;">
@@ -334,24 +568,31 @@
               <span>${esc(c.name)}</span>
               <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
             </div>
-            <div class="stock-cell-sub num">
-              规模 ${Number(c.scale_yi).toFixed(0)}亿
-              <span class="scale-badge">${badgeTxt}</span>
-              · 日额 ${Number(c.amount_yi).toFixed(1)}亿
+            <div class="etf-tag-row num">
+              <span style="font-size:11px;color:var(--muted);">规模 ${Number(c.scale_yi).toFixed(0)}亿</span>
+              <span class="scale-badge" style="margin-left:0;">${badgeTxt}</span>
+              ${renderPremiumBadge(m)}
             </div>
           </td>
           <td>
-            <span class="pill ${signalPillClass(p.signal_side)}">${esc(p.signal_label)}</span>
-            <div class="stock-cell-sub">${esc(m.trend_state)}</div>
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+              <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "观望等待")}</span>
+              <span class="pill ${signalPillClass(p.signal_side)}" style="font-size:11px;padding:1px 6px;">${esc(p.signal_label)}</span>
+            </div>
+            <div class="etf-tag-row">
+              <span class="tier-badge ${tm.cls}" style="font-size:9px;padding:1px 5px;">${esc(p.priority_tier || "持有观望")}</span>
+              ${renderWeeklyBadge(m.weekly_trend)}
+              ${renderReversalBadge(m.reversal_tag)}
+            </div>
           </td>
           <td class="num">
             <div class="${pctClass(c.pct_chg)}" style="font-weight:700;">${Number(c.price).toFixed(3)}</div>
             <div class="${pctClass(c.pct_chg)}" style="font-size:12px;">${fmtSigned(c.pct_chg)}</div>
           </td>
-          <td class="spark-cell">${buildDailyChart(m.daily_series, 102, 28, false)}</td>
+          <td class="spark-cell">${buildDailyChart(m.daily_series, 96, 28, false)}</td>
           <td class="num">
-            <div class="${pctClass(m.ret_20d_pct)}" style="font-weight:600;">20日 ${fmtSigned(m.ret_20d_pct, 1)}</div>
-            <div class="stock-cell-sub">5日 ${fmtSigned(m.ret_5d_pct, 1)}</div>
+            <div>${renderShareFlowBadge(m)}</div>
+            <div class="stock-cell-sub ${pctClass(m.ret_20d_pct)}">20日 ${fmtSigned(m.ret_20d_pct, 1)} · 5日 ${fmtSigned(m.ret_5d_pct, 1)}</div>
           </td>
           <td class="num">
             <div>位 ${Number(m.pos_60d_pct).toFixed(0)}% · RSI ${Number(m.rsi14).toFixed(0)}</div>
@@ -359,7 +600,7 @@
           </td>
           <td class="num">
             <div>${Number(p.buy_zone_low).toFixed(3)}~${Number(p.buy_zone_high).toFixed(3)}</div>
-            <div class="stock-cell-sub">止损 ${Number(p.stop_loss_price).toFixed(3)}</div>
+            <div class="stock-cell-sub down">止损 ${Number(p.stop_loss_price).toFixed(3)}</div>
           </td>
           <td class="num">
             <div class="up">${Number(p.take_profit_1).toFixed(3)}</div>
@@ -367,8 +608,8 @@
           </td>
           <td class="num">
             <div class="score-cell">
-              <span class="score-main">${Number(c.score.swing_score).toFixed(1)}</span>
-              <span class="vol-pill ${volPillClass(m.volume_grade)}" style="margin-left:0;width:fit-content;">${esc(m.volume_grade)}</span>
+              <span class="score-main">${Number(p.win_rate_score ?? 65).toFixed(0)}<span style="font-size:10px;font-weight:500;color:var(--muted);"> 合规</span></span>
+              <span class="score-sub">波段 ${Number(c.score.swing_score).toFixed(1)} · <span class="vol-pill ${volPillClass(m.volume_grade)}" style="margin-left:0;">${esc(m.volume_grade)}</span></span>
             </div>
           </td>
         </tr>
@@ -382,15 +623,15 @@
           <tr>
             <th style="width:34px;text-align:center;">自选</th>
             <th>板块 / 类别</th>
-            <th>ETF / 实时规模</th>
-            <th>波段信号 / 趋势</th>
+            <th>ETF / 规模 / IOPV折溢价</th>
+            <th>操作指令 / 梯队 / 周线</th>
             <th>现价 / 今日</th>
             <th>60日趋势 / MA20</th>
-            <th>20日 / 5日动量</th>
+            <th>5日份额净流 / 动量</th>
             <th>60日位置 / RSI</th>
-            <th>参考买点 / 止损</th>
+            <th>买点区间 / 止损</th>
             <th>第一止盈 / 盈亏比</th>
-            <th>波段分 / 量能</th>
+            <th>7维合规 / 波段分</th>
           </tr>
         </thead>
         <tbody>${tbody}</tbody>
@@ -481,18 +722,21 @@
   }
 
   function openEtfDrawer(c) {
-    const m = c.metrics;
-    const p = c.plan;
-    const sc = c.score;
+    const m = c.metrics || {};
+    const p = c.plan || {};
+    const sc = c.score || {};
     const starred = etfState.watchlistCodes.has(c.code);
+    const tm = tierBadgeMeta(p.priority_tier);
 
     els.drawerTitleRow.innerHTML = `
       <span class="drawer-stock-name">${esc(c.sector_name)} · ${esc(c.name)}</span>
       <span class="num flat">${esc(c.code)}</span>
-      <span class="pill ${signalPillClass(p.signal_side)}">${esc(p.signal_label)}</span>
-      <button id="btn-drawer-etf-star" class="btn-ghost accent" type="button" style="padding:2px 8px;font-size:12px;">${starred ? "★ 已在自选" : "☆ 加入自选"}</button>
+      <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "观望等待")}</span>
+      <span class="tier-badge ${tm.cls}">${esc(p.priority_tier || "持有观望")}</span>
+      <button id="btn-drawer-etf-star" class="btn-ghost" type="button" style="padding:2px 8px;font-size:12px;">${starred ? "★ 已在自选" : "☆ 加入自选"}</button>
+      <button id="btn-drawer-etf-monitor" class="btn-ghost accent" type="button" style="padding:2px 8px;font-size:12px;">+ 送入盘中盯盘</button>
     `;
-    els.drawerSubtitle.textContent = `${c.category} · ${c.is_custom_only ? "个人自选标的" : `规模第1/${c.peer_count}只`} (${Number(c.scale_yi).toFixed(1)}亿) · 现价 ${Number(c.price).toFixed(3)} (${fmtSigned(c.pct_chg)})`;
+    els.drawerSubtitle.textContent = `${c.category} · ${c.is_custom_only ? "个人自选标的" : `规模第1/${c.peer_count}只`} (${Number(c.scale_yi).toFixed(1)}亿) · 现价 ${Number(c.price).toFixed(3)} (${fmtSigned(c.pct_chg)}) · 合规分 ${Number(p.win_rate_score ?? 65).toFixed(0)}`;
 
     const drawerStarBtn = document.getElementById("btn-drawer-etf-star");
     if (drawerStarBtn) {
@@ -502,6 +746,10 @@
         drawerStarBtn.textContent = nowStar ? "★ 已在自选" : "☆ 加入自选";
       });
     }
+    const drawerMonBtn = document.getElementById("btn-drawer-etf-monitor");
+    if (drawerMonBtn) {
+      drawerMonBtn.addEventListener("click", () => sendEtfToMonitor(c.code, drawerMonBtn));
+    }
 
     const factorBar = (label, val, cls = "") => `
       <div class="factor-row">
@@ -510,21 +758,45 @@
       </div>
     `;
 
+    const checksHtml = (p.checks || [])
+      .map(
+        (chk) => `
+      <div class="check-item">
+        <div class="check-head">
+          <span class="lamp ${esc(chk.status || "wait")}"></span>
+          <span>${esc(chk.label)}</span>
+          <span class="num" style="margin-left:auto;color:${chk.impact > 0 ? "var(--up)" : chk.impact < 0 ? "var(--down)" : "var(--muted)"};">${chk.impact >= 0 ? "+" : ""}${Number(chk.impact || 0).toFixed(0)}</span>
+        </div>
+        <div class="check-detail">${esc(chk.detail)}</div>
+      </div>
+    `
+      )
+      .join("");
+
     els.drawerContent.innerHTML = `
       <div class="drawer-section">
-        <h3>60日波段走势 + MA20 &amp; 布林带（20, 2）</h3>
+        <h3>
+          60日波段走势 + MA20 &amp; 布林带（20, 2）
+          <span style="margin-left:6px;">${renderWeeklyBadge(m.weekly_trend)} ${renderReversalBadge(m.reversal_tag)}</span>
+        </h3>
         <div class="chart-box">
           <div class="chart-legend">
             <span>实线：收盘价 · 黄虚线：MA20 (${Number(m.ma20).toFixed(3)}) · 灰虚线：布林上下轨</span>
             <span class="num">60日分位 ${Number(m.pos_60d_pct).toFixed(0)}% · 偏离MA20 ${fmtSigned(m.bias_ma20_pct, 1)}</span>
           </div>
-          ${buildDailyChart(m.daily_series, 490, 130, true)}
+          ${buildDailyChart(m.daily_series, 490, 126, true)}
         </div>
       </div>
 
       <div class="drawer-section">
-        <h3>波段交易计划（右侧趋势 + 左侧低吸双信号）</h3>
+        <h3>波段操作剧本与精确价位（${esc(p.signal_label)}）</h3>
         <p style="margin:0 0 8px;color:var(--text);font-size:13px;">${esc(p.action_plan)}</p>
+        ${p.sell_guidance ? `<div class="sell-hint-banner" style="margin-bottom:10px;">${esc(p.sell_guidance)}</div>` : ""}
+        <div class="branch-list" style="margin-bottom:10px;">
+          ${p.strong_branch ? `<div class="branch-row strong"><span class="branch-tag">强势分支</span><span>${esc(p.strong_branch)}</span></div>` : ""}
+          ${p.dip_branch ? `<div class="branch-row normal"><span class="branch-tag">回踩低吸</span><span>${esc(p.dip_branch)}</span></div>` : ""}
+          ${p.exit_branch ? `<div class="branch-row abort"><span class="branch-tag">离场红线</span><span>${esc(p.exit_branch)}</span></div>` : ""}
+        </div>
         <p style="margin:0 0 10px;color:var(--amber);font-size:12px;"><strong>仓位纪律：</strong>${esc(p.position_hint)}</p>
         <div class="levels-grid num">
           <div class="level-box"><label>参考买点区间</label><strong class="up">${Number(p.buy_zone_low).toFixed(3)}~${Number(p.buy_zone_high).toFixed(3)}</strong></div>
@@ -536,18 +808,32 @@
         </div>
       </div>
 
+      ${
+        checksHtml
+          ? `
+      <div class="drawer-section">
+        <h3>7维波段胜率合规体检（综合合规分 ${Number(p.win_rate_score ?? 65).toFixed(0)} / 100）</h3>
+        <div class="checks-grid">${checksHtml}</div>
+      </div>
+      `
+          : ""
+      }
+
       <div class="drawer-section">
         <h3>
-          ETF 量能与技术指标诊断
+          IOPV 折溢价 · 官方份额申赎 · 量价诊断
           <span class="vol-pill ${volPillClass(m.volume_grade)}">${esc(m.volume_grade)}</span>
         </h3>
         <div class="levels-grid num">
+          <div class="level-box"><label>实时参考净值 IOPV</label><strong>${Number(m.iopv || 0) > 0 ? Number(m.iopv).toFixed(4) : "--"}</strong></div>
+          <div class="level-box"><label>场内实时折溢价</label><strong class="${Number(m.premium_pct || 0) >= 1.5 ? "up" : Number(m.premium_pct || 0) <= -0.45 ? "down" : ""}">${fmtSigned(m.premium_pct || 0, 2)} · ${esc(m.premium_status || "正常")}</strong></div>
+          <div class="level-box"><label>近5日官方份额净流</label><strong class="${pctClass(m.share_flow_5d_yi)}">${m.share_flow_label ? `${fmtSigned(m.share_flow_5d_yi, 1, "亿")} (${fmtSigned(m.share_chg_5d_pct, 1)})` : "基准建档中"}</strong></div>
           <div class="level-box"><label>MA5 / MA10 / MA60</label><strong>${Number(m.ma5).toFixed(3)} / ${Number(m.ma10).toFixed(3)} / ${Number(m.ma60).toFixed(3)}</strong></div>
           <div class="level-box"><label>RSI(14) / MACD</label><strong>${Number(m.rsi14).toFixed(1)} · ${esc(m.macd_signal)}</strong></div>
+          <div class="level-box"><label>相对沪深300 (20日/5日)</label><strong class="${pctClass(m.rs_vs_hs300_20d)}">${fmtSigned(m.rs_vs_hs300_20d, 1)} / ${fmtSigned(m.rs_vs_hs300_5d || 0, 1)}</strong></div>
           <div class="level-box"><label>日均波幅 ATR(14)</label><strong>${Number(m.atr14_pct).toFixed(2)}%</strong></div>
           <div class="level-box"><label>昨日 / 5日 / 20日量比</label><strong>${Number(m.vol_ratio_prev1d).toFixed(2)} / ${Number(m.vol_ratio_5d).toFixed(2)} / ${Number(m.vol_ratio_20d).toFixed(2)}x</strong></div>
           <div class="level-box"><label>盘中进攻量占比</label><strong>${Number(m.up_vol_ratio_pct).toFixed(0)}%</strong></div>
-          <div class="level-box"><label>相对沪深300(20日)</label><strong class="${pctClass(m.rs_vs_hs300_20d)}">${fmtSigned(m.rs_vs_hs300_20d, 1)}</strong></div>
         </div>
         ${p.volume_guide ? `<div class="volume-guide-box"><strong>波段量能标准：</strong>${esc(p.volume_guide)}</div>` : ""}
       </div>
@@ -577,8 +863,8 @@
       <div class="drawer-section">
         <h3>波段三维评分（综合 ${Number(sc.swing_score).toFixed(1)}）与风险提示</h3>
         ${factorBar("右侧趋势与动量", sc.trend_score, "rally")}
-        ${factorBar("左侧位置与赔率", sc.value_pos_score)}
-        ${factorBar("量价承接与流动性", sc.volume_score, "rally")}
+        ${factorBar("左侧位置、赔率与折溢价", sc.value_pos_score)}
+        ${factorBar("量价承接与份额资金流", sc.volume_score, "rally")}
         <ul class="bullet-list" style="margin-top:10px;">
           ${(c.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>符合规模第一流动性标准</li>"}
           ${(c.risk_flags || []).map((r) => `<li class="risk">风控提醒：${esc(r)}</li>`).join("")}
@@ -596,7 +882,7 @@
     els.cntAll.textContent = (report.all_etfs || []).length;
     els.cntRight.textContent = (report.right_buy_picks || []).length;
     els.cntLeft.textContent = (report.left_buy_picks || []).length;
-    els.cntProfit.textContent = (report.all_etfs || []).filter((c) => c.plan.signal_side === "逢高止盈").length;
+    els.cntProfit.textContent = (report.all_etfs || []).filter(isExitOrStopAlert).length;
 
     for (const c of report.watchlist_etfs || []) {
       etfState.watchlistMap.set(c.code, c);
@@ -609,6 +895,7 @@
     renderSummary(report);
     renderRadar(report);
     renderNotes(report.summary_notes);
+    renderEtfFocusCards(report);
     renderEtfWorkspace();
   }
 
@@ -663,7 +950,7 @@
     }
     const src = els.etfSource ? els.etfSource.value : "live";
     if (els.btnEtfAddWatch) els.btnEtfAddWatch.disabled = true;
-    setStatus(`正在拉取 ${rawCode} 实时行情与 120 日 K 线并计算波段买点...`);
+    setStatus(`正在拉取 ${rawCode} 实时 IOPV、官方份额净流与 120 日 K 线并计算波段买点...`);
     try {
       const resp = await fetch("/api/etf/watchlist", {
         method: "POST",
@@ -689,7 +976,7 @@
       switchEtfTab("watchlist");
       const c = data.candidate;
       setStatus(
-        `已加入自选：${c.name}(${c.code}) · 现价 ${Number(c.price).toFixed(3)} · 信号【${c.plan.signal_label}】· 参考买点 ${Number(c.plan.buy_zone_low).toFixed(3)}~${Number(c.plan.buy_zone_high).toFixed(3)}。`
+        `已加入自选：${c.name}(${c.code}) · 现价 ${Number(c.price).toFixed(3)} · 指令【${c.plan.action_verb}·${c.plan.signal_label}】· 折溢价 ${fmtSigned(c.metrics?.premium_pct || 0, 2)}。`
       );
     } catch (err) {
       setStatus(`添加自选 ETF 失败：${err.message}`, true);
@@ -705,7 +992,7 @@
     }
     const src = els.etfSource ? els.etfSource.value : "live";
     if (els.btnEtfRefreshWatch) els.btnEtfRefreshWatch.disabled = true;
-    setStatus(`正在刷新 ${etfState.watchlistCodes.size} 只自选 ETF 的实时波段信号...`);
+    setStatus(`正在刷新 ${etfState.watchlistCodes.size} 只自选 ETF 的实时波段与 IOPV 折溢价...`);
     try {
       const resp = await fetch("/api/etf/watchlist/refresh", {
         method: "POST",
@@ -721,7 +1008,7 @@
       }
       updateWatchlistCountBadge();
       switchEtfTab("watchlist");
-      setStatus(`自选 ETF 刷新完成，共更新 ${(data.candidates || []).length} 只自选标的的实时波段买点。`);
+      setStatus(`自选 ETF 刷新完成，共更新 ${(data.candidates || []).length} 只自选标的的实时波段买点与卖出建议。`);
     } catch (err) {
       setStatus(`刷新自选 ETF 失败：${err.message}`, true);
     } finally {
@@ -737,7 +1024,7 @@
     const src = els.etfSource.value;
     setStatus(
       src === "live"
-        ? "正在扫描全市场近 500 只活跃 ETF，按 29 大板块筛选每板块规模第 1 标的并同步分析你的自选 ETF（约 8–15 秒）..."
+        ? "正在扫描全市场近 500 只活跃 ETF：锁定 29 板块规模第 1 龙头、校验实时 IOPV 折溢价、拉取近 5 日官方份额申赎并执行日周双周期体检（约 8–15 秒）..."
         : "正在运行离线模拟 ETF 波段扫描..."
     );
 
@@ -754,7 +1041,7 @@
       applyEtfReport(data.report);
       const st = data.report.stats || {};
       setStatus(
-        `ETF 扫描完成（${data.report.trade_date}）：全市场比对 ${st.universe_etfs_scanned || 0} 只 ETF → 锁定 ${data.report.total_sectors} 个板块规模第 1 龙头 · 自选 ${st.watchlist_count || 0} 只 → 右侧买点 ${st.right_buy_count || 0} 个 · 左侧低吸 ${st.left_buy_count || 0} 个。`
+        `ETF 扫描完成（${data.report.trade_date} · ${data.report.market_regime || "结构轮动"}）：锁定 ${data.report.total_sectors} 板块规模第 1 龙头 → 右侧 ${st.right_buy_count || 0} · 左侧 ${st.left_buy_count || 0} · 卖出/清仓警示 ${st.exit_alert_count || 0} · 高溢价避雷 ${st.high_premium_count || 0}。`
       );
     } catch (err) {
       setStatus(`ETF 扫描失败：${err.message}`, true);
@@ -776,8 +1063,9 @@
       if (repData.report) {
         applyEtfReport(repData.report);
       }
-      // If user has saved watchlist ETFs that aren't in the latest saved report, fetch their swing plans quickly
-      const missingWatch = Array.from(etfState.watchlistCodes).filter((c) => !etfState.watchlistMap.has(c) && !(repData.report?.all_etfs || []).some((x) => x.code === c));
+      const missingWatch = Array.from(etfState.watchlistCodes).filter(
+        (c) => !etfState.watchlistMap.has(c) && !(repData.report?.all_etfs || []).some((x) => x.code === c)
+      );
       if (missingWatch.length) {
         const refRes = await fetch("/api/etf/watchlist/refresh", {
           method: "POST",
@@ -828,3 +1116,4 @@
     window.open(`/api/etf/reports/${encodeURIComponent(etfState.report.report_id)}/html`, "_blank");
   });
 })();
+

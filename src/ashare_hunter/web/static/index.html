@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v10" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v11" />
 </head>
 <body>
   <div class="app-shell">
@@ -327,6 +327,15 @@
 
         <section id="etf-notes-bar" class="notes-bar hidden" aria-label="ETF 波段核心结论"></section>
 
+        <!-- TOP 3 Diversified High-Win-Rate ETF Focus Execution Cards -->
+        <section id="etf-focus-section" class="panel focus-picks-panel hidden" aria-label="ETF 波段核心焦点执行卡">
+          <div class="panel-header" style="margin-bottom:10px;">
+            <h2>今日高胜率 ETF 波段核心焦点 · 精确执行卡（TOP 3 多元优选）</h2>
+            <span id="etf-focus-meta" class="meta-stamp"></span>
+          </div>
+          <div id="etf-focus-grid" class="focus-picks-grid"></div>
+        </section>
+
         <section class="panel workspace-panel">
           <!-- Custom ETF Watchlist Quick-Add Bar -->
           <div class="etf-watch-bar">
@@ -337,7 +346,7 @@
               <button id="btn-etf-add-watch" class="btn-ghost accent" type="submit">+ 加入自选并分析</button>
             </form>
             <div style="display:flex;align-items:center;gap:8px;">
-              <span class="meta-stamp">提示：任意行点击 ☆ 可直接星标收藏，也可手动添加非板块第 1 的心仪 ETF</span>
+              <span class="meta-stamp">提示：任意行点击 ☆ 收藏；进入详情抽屉或焦点卡可一键送入「盘中实时盯盘」</span>
               <button id="btn-etf-refresh-watch" class="btn-ghost" type="button">仅刷新自选</button>
             </div>
           </div>
@@ -357,7 +366,7 @@
                 左侧低吸买点 <span id="etf-cnt-left" class="tab-cnt">0</span>
               </button>
               <button class="etf-tab-btn" data-etf-tab="profit" role="tab" type="button">
-                高位止盈警示 <span id="etf-cnt-profit" class="tab-cnt">0</span>
+                卖出 / 止盈 / 止损 <span id="etf-cnt-profit" class="tab-cnt">0</span>
               </button>
               <button class="etf-tab-btn" data-etf-tab="history" role="tab" type="button">
                 ETF 历史存档
@@ -376,11 +385,14 @@
               </select>
               <input id="etf-search-input" class="search-input" type="search" placeholder="搜索板块 / ETF / 代码..." />
               <select id="etf-sort-select" class="ctrl-select compact" aria-label="ETF 排序">
+                <option value="winrate">按7维胜率分+波段分</option>
                 <option value="score">按波段综合分</option>
+                <option value="flow">按5日份额净流</option>
                 <option value="scale">按实时规模</option>
                 <option value="ret20">按20日动量</option>
                 <option value="pct">按今日涨跌</option>
                 <option value="rsi_asc">按RSI从低到高</option>
+                <option value="premium">按IOPV折溢价从高到低</option>
                 <option value="rr">按估算盈亏比</option>
               </select>
             </div>
@@ -389,7 +401,7 @@
           <div id="etf-workspace-body" class="workspace-body">
             <div class="empty-state">
               <p class="empty-title">尚未加载 ETF 波段数据</p>
-              <p class="empty-desc">点击右上角「扫描全市场 ETF」获取 29 大主流板块规模第一标的，或直接在上方输入 6 位 ETF 代码添加个人自选并即刻生成波段买卖计划。</p>
+              <p class="empty-desc">点击右上角「扫描全市场 ETF」获取 29 大主流板块规模第一标的（含实时 IOPV 折溢价、5日官方份额申赎、周日多周期共振与 7 维胜率体检），或直接输入 6 位代码添加个人自选。</p>
             </div>
           </div>
         </section>
@@ -557,9 +569,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261207v10"></script>
-  <script src="/static/etf.js?v=20261207v10"></script>
-  <script src="/static/national_team.js?v=20261207v10"></script>
-  <script src="/static/monitor.js?v=20261207v10"></script>
+  <script src="/static/app.js?v=20261207v11"></script>
+  <script src="/static/etf.js?v=20261207v11"></script>
+  <script src="/static/national_team.js?v=20261207v11"></script>
+  <script src="/static/monitor.js?v=20261207v11"></script>
 </body>
 </html>

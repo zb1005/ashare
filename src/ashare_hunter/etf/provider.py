@@ -69,9 +69,18 @@ class EtfDataProvider(ABC):
     def fetch_minute_bars(self, codes: list[str]) -> dict[str, list[MinuteBar]]:
         """Fetch intraday 1-minute cumulative bars."""
 
+    def fetch_share_flows(
+        self,
+        codes: list[str],
+        quotes: dict[str, EtfQuote],
+        trade_dates: list[str],
+    ) -> dict[str, tuple[float, float, str]]:
+        """Return {code: (share_flow_5d_yi, share_chg_5d_pct, flow_label)} using official daily share history."""
+        return {}
+
 
 class LiveEtfDataProvider(EtfDataProvider):
-    """Multi-source live ETF provider (Sina active list & 120d K-line + Tencent quotes/scale/minute + EM jbgk)."""
+    """Multi-source live ETF provider (Sina active list & 120d K-line + Tencent quotes/IOPV/scale/minute + SSE share flow + EM jbgk)."""
 
     source_name = "live"
 
@@ -191,6 +200,22 @@ class LiveEtfDataProvider(EtfDataProvider):
                     if not detected_date and len(ts) >= 8 and ts[:8].isdigit():
                         detected_date = f"{ts[0:4]}-{ts[4:6]}-{ts[6:8]}"
                     scale_yi = _to_float(parts[44]) or _to_float(parts[45])
+                    # Tencent ETF extended fields: [72]=total shares (units), [77]=IOPV premium %, [78]=live IOPV
+                    raw_shares = _to_float(parts[72]) if len(parts) > 72 else 0.0
+                    shares_yi = round(raw_shares / 1e8, 4) if raw_shares > 0 else (
+                        round(scale_yi / price, 4) if scale_yi > 0 else 0.0
+                    )
+                    iopv = round(_to_float(parts[78]), 4) if len(parts) > 78 else 0.0
+                    if iopv <= 0 and len(parts) > 81:
+                        iopv = round(_to_float(parts[81]), 4)
+                    prem_raw = parts[77].strip() if len(parts) > 77 else ""
+                    if prem_raw not in ("", "-", "--"):
+                        premium_pct = round(_to_float(prem_raw), 2)
+                    elif iopv > 0:
+                        premium_pct = round(((price - iopv) / iopv) * 100.0, 2)
+                    else:
+                        premium_pct = 0.0
+
                     quotes[code] = EtfQuote(
                         code=code,
                         name=parts[1].strip(),
@@ -205,6 +230,9 @@ class LiveEtfDataProvider(EtfDataProvider):
                         turnover_pct=round(_to_float(parts[38]), 2),
                         volume_ratio=round(_to_float(parts[49], 1.0) if len(parts) > 49 else 1.0, 2),
                         scale_yi=round(scale_yi, 2),
+                        iopv=iopv,
+                        premium_pct=premium_pct,
+                        shares_yi=shares_yi,
                         timestamp=ts,
                     )
 
@@ -378,6 +406,112 @@ class LiveEtfDataProvider(EtfDataProvider):
                     result[c] = []
         return result
 
+    def _fetch_sse_shares_for_date(self, stat_date: str, target_codes: set[str]) -> list[tuple[str, str, float, str]]:
+        resp = self._get(
+            "https://query.sse.com.cn/commonQuery.do",
+            params={
+                "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L",
+                "STAT_DATE": stat_date,
+            },
+            headers={"Referer": "https://www.sse.com.cn/"},
+            retries=1,
+        )
+        j = resp.json()
+        rows = j.get("result") or []
+        out: list[tuple[str, str, float, str]] = []
+        for r in rows:
+            code = str(r.get("SEC_CODE", "")).strip()
+            if code in target_codes:
+                vol_wan = _to_float(r.get("TOT_VOL"))
+                dt = str(r.get("STAT_DATE", stat_date)).strip()[:10]
+                if vol_wan > 0 and len(dt) == 10:
+                    out.append((code, dt, round(vol_wan / 10000.0, 4), "sh"))
+        return out
+
+    def fetch_share_flows(
+        self,
+        codes: list[str],
+        quotes: dict[str, EtfQuote],
+        trade_dates: list[str],
+    ) -> dict[str, tuple[float, float, str]]:
+        """Fetch official 5-day ETF creation/redemption net flows using SSE batch API + persistent SQLite history."""
+        unique = list(dict.fromkeys(_normalize_code(c) for c in codes if len(_normalize_code(c)) == 6))
+        if not unique:
+            return {}
+
+        recent_dates = sorted(dict.fromkeys(d for d in trade_dates if len(d) == 10))[-7:]
+        latest_dt = recent_dates[-1] if recent_dates else datetime.now(CHINA_TZ).strftime("%Y-%m-%d")
+
+        sh_codes = {c for c in unique if infer_etf_prefix(c) == "sh"}
+        fetched_rows: list[tuple[str, str, float, str]] = []
+
+        # 1. Always record live Tencent shares_yi snapshot into SQLite so SZSE & custom ETFs also build daily history
+        for c in unique:
+            q = quotes.get(c)
+            if q and q.shares_yi > 0:
+                fetched_rows.append((c, latest_dt, round(q.shares_yi, 4), infer_etf_prefix(c)))
+
+        # 2. Fetch missing official SSE daily share snapshots (1 single batch HTTP call per missing date!)
+        if sh_codes and recent_dates:
+            cached_sh_dates = (
+                self.db.get_cached_share_dates("sh", min_codes=max(1, min(len(sh_codes), 10)))
+                if self.db is not None
+                else set()
+            )
+            dates_to_fetch = [d for d in recent_dates if d not in cached_sh_dates]
+            if dates_to_fetch:
+                with ThreadPoolExecutor(max_workers=min(len(dates_to_fetch), 4)) as ex:
+                    futs = {ex.submit(self._fetch_sse_shares_for_date, dt, sh_codes): dt for dt in dates_to_fetch}
+                    for fut in as_completed(futs):
+                        try:
+                            fetched_rows.extend(fut.result())
+                        except Exception:
+                            continue
+
+        share_hist: dict[str, dict[str, float]] = {c: {} for c in unique}
+        if self.db is not None:
+            if fetched_rows:
+                try:
+                    self.db.upsert_etf_daily_shares(fetched_rows)
+                except Exception:
+                    pass
+            try:
+                share_hist = self.db.get_etf_daily_shares(unique, limit_days=10)
+            except Exception:
+                share_hist = {c: {} for c in unique}
+        else:
+            for c, dt, sh, _ in fetched_rows:
+                share_hist.setdefault(c, {})[dt] = sh
+
+        out: dict[str, tuple[float, float, str]] = {}
+        for c in unique:
+            q = quotes.get(c)
+            price = q.price if q else 0.0
+            series = sorted((dt, sh) for dt, sh in (share_hist.get(c) or {}).items() if sh > 0)
+            if len(series) < 2 or price <= 0:
+                out[c] = (0.0, 0.0, "")
+                continue
+            window = series[-6:]  # up to 5-day delta
+            sh_start = window[0][1]
+            sh_end = window[-1][1]
+            delta_sh = sh_end - sh_start
+            flow_yi = round(delta_sh * price, 2)
+            chg_pct = round((delta_sh / sh_start) * 100.0, 2) if sh_start > 0 else 0.0
+            out[c] = (flow_yi, chg_pct, _classify_share_flow(flow_yi, chg_pct))
+        return out
+
+
+def _classify_share_flow(flow_yi: float, chg_pct: float) -> str:
+    if chg_pct >= 2.0 or (flow_yi >= 15.0 and chg_pct >= 0.8):
+        return "机构大举申购"
+    if chg_pct >= 0.6 or (flow_yi >= 5.0 and chg_pct >= 0.3):
+        return "温和净申购"
+    if chg_pct <= -2.0 or (flow_yi <= -15.0 and chg_pct <= -0.8):
+        return "资金大举赎回"
+    if chg_pct <= -0.6 or (flow_yi <= -5.0 and chg_pct <= -0.3):
+        return "温和净赎回"
+    return "份额平稳"
+
 
 # ==============================================================================
 # Deterministic Offline Mock Provider for Unit Tests & Offline Demos
@@ -449,7 +583,7 @@ def _gen_daily_pattern(
 
 
 class MockEtfDataProvider(EtfDataProvider):
-    """Deterministic offline ETF dataset covering #1 scale selection and all right/left swing regimes."""
+    """Deterministic offline ETF dataset covering #1 scale selection, IOPV premium traps, share flows & right/left swing regimes."""
 
     source_name = "mock"
 
@@ -474,6 +608,28 @@ class MockEtfDataProvider(EtfDataProvider):
             ("588000", "科创50ETF华夏", 1459.6, 92.0, "right_pullback", 1.120, "上证科创板50成份指数"),
             ("159915", "创业板ETF易方达", 1357.0, 125.0, "right_pullback", 2.280, "创业板指数"),
         ]
+        # Mock IOPV premiums & 5-day official share flows (demonstrating real-world QDII premium trap & smart money flow!)
+        self._mock_premiums: dict[str, float] = {
+            "159941": 5.20,   # Realistic QDII Nasdaq high-premium trap!
+            "512880": -0.55,  # Discount safety cushion on oversold broker ETF
+            "518880": 0.85,
+            "588170": 0.12,
+        }
+        self._mock_flows: dict[str, tuple[float, float]] = {
+            "510300": (18.5, 0.8),
+            "588170": (14.8, 2.5),
+            "159819": (6.2, 3.9),
+            "515880": (4.5, 1.9),
+            "159530": (5.1, 2.6),
+            "512880": (11.5, 2.3),   # Smart money buying the broker dip!
+            "512170": (-1.2, -0.5),
+            "518880": (-18.6, -2.2),  # Institutions trimming into gold surge!
+            "512890": (3.8, 1.3),
+            "513180": (9.2, 2.4),
+            "515790": (-7.2, -6.4),  # Capital fleeing downtrend!
+            "588000": (12.4, 0.9),
+            "159915": (10.8, 0.8),
+        }
         self._daily_cache = {
             code: _gen_daily_pattern(pat, base_p)
             for code, _, _, _, pat, base_p, _ in self._specs
@@ -486,6 +642,9 @@ class MockEtfDataProvider(EtfDataProvider):
             last = bars[-1]
             prev = bars[-2]
             pct = round(((last.close - prev.close) / prev.close) * 100.0, 2)
+            prem = self._mock_premiums.get(code, 0.05)
+            iopv = round(last.close / (1.0 + prem / 100.0), 4)
+            shares_yi = round(scale_yi / max(last.close, 0.05), 2)
             quotes[code] = EtfQuote(
                 code=code,
                 name=name,
@@ -500,6 +659,9 @@ class MockEtfDataProvider(EtfDataProvider):
                 turnover_pct=round((amount_yi / max(scale_yi, 1.0)) * 100.0, 2),
                 volume_ratio=1.25,
                 scale_yi=scale_yi,
+                iopv=iopv,
+                premium_pct=prem,
+                shares_yi=shares_yi,
                 timestamp="20261207150000",
             )
         return quotes, "2026-12-07", []
@@ -533,6 +695,9 @@ class MockEtfDataProvider(EtfDataProvider):
                     turnover_pct=4.2,
                     volume_ratio=1.18,
                     scale_yi=95.0,
+                    iopv=round(last.close * 0.999, 4),
+                    premium_pct=0.10,
+                    shares_yi=round(95.0 / max(last.close, 0.1), 2),
                     timestamp="20261207150000",
                 )
         return out, dt
@@ -568,4 +733,16 @@ class MockEtfDataProvider(EtfDataProvider):
                 mm = (idx % 12) * 5
                 m_bars.append(MinuteBar(time=f"{hh:02d}{mm:02d}", price=p, cum_volume_hands=round(cum_vol, 1), cum_amount=round(cum_amt, 1)))
             out[code] = m_bars
+        return out
+
+    def fetch_share_flows(
+        self,
+        codes: list[str],
+        quotes: dict[str, EtfQuote],
+        trade_dates: list[str],
+    ) -> dict[str, tuple[float, float, str]]:
+        out: dict[str, tuple[float, float, str]] = {}
+        for c in codes:
+            fl, chg = self._mock_flows.get(c, (0.5, 0.2))
+            out[c] = (fl, chg, _classify_share_flow(fl, chg))
         return out
