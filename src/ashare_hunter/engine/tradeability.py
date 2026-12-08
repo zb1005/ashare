@@ -6,6 +6,7 @@ from ashare_hunter.models import (
     LimitPoolItem,
     MarketSentiment,
     RegulatoryNotice,
+    ScoreBreakdown,
     StockQuote,
     TechnicalMetrics,
     ThemeHeat,
@@ -126,17 +127,19 @@ def assess_tradeability(
     national_team_stance: str = "",
     index_daily_bars: dict[str, list[DailyBar]] | None = None,
     recent_notices: list[RegulatoryNotice] | None = None,
+    score_breakdown: ScoreBreakdown | None = None,
 ) -> TradeabilityAssessment:
-    """7-dimension practical win-rate & feasibility gate for A-share theme leaders.
+    """8-dimension practical win-rate & feasibility gate for A-share theme leaders.
 
     Explicitly evaluates:
-      1. Exchange regulatory severe-deviation red lines (index-adjusted 10d +100% / 30d +200%) & real official notices
+      1. Exchange regulatory severe-deviation red lines + official notice full-body landmine scan
       2. Market consecutive-board height ceiling & spatial headroom
       3. Market relay money-making effect (yesterday limit-up premium, promotion rate, broken rate)
       4. Theme echelon completeness (mainline depth vs lone wolf)
       5. Chip structure & turnover health (dead turnover / MA5 bias / shrunk-vol trap)
       6. Intraday VWAP support & volume-price confirmation
       7. Market sentiment cycle, two-market liquidity & National Team backdrop
+      8. Leader recognition & capital strength (separates genuine A/S-grade leaders from weak laggards)
     """
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
     is_relay = buy_strategy in RELAY_STRATEGIES
@@ -173,20 +176,33 @@ def assess_tradeability(
 
     notices = list(recent_notices or [])
     severe_notices = [n for n in notices if n.level == "severe"]
+    landmine_notices = [n for n in notices if n.level == "landmine"]
     abnormal_notices = [n for n in notices if n.level == "abnormal"]
 
+    # Collect unique body-level landmines detected inside real official notice texts
+    body_landmines: list[str] = []
+    for n in notices:
+        for fl in n.body_flags:
+            if fl not in body_landmines:
+                body_landmines.append(fl)
+    has_selling_or_unlock = any(f in ("实控人/股东减持中", "大额限售股解禁") for f in body_landmines) or bool(landmine_notices)
+    has_clarify_or_loss = any(f in ("官方撇清/业务占比极小", "业绩亏损/下滑警示") for f in body_landmines)
+
     checks: list[TradeabilityCheck] = []
-    score = 62.0
+    # Calibrated base score when full 8-dim leader strength is passed so genuine S/A leaders stand out cleanly
+    score = 54.0 if score_breakdown is not None else 62.0
     hard_veto = False
     veto_reasons: list[str] = []
 
     # ------------------------------------------------------------------
-    # 1. Regulatory Red-Line Check (official exchange notices + 10d +100% / 30d +200%)
+    # 1. Regulatory Red-Line & Official Announcement Body Landmine Check
     # ------------------------------------------------------------------
     if (
         severe_notices
+        or "停牌核查/立案警示" in body_landmines
         or dev_10d >= 85.0
         or dev_30d >= 175.0
+        or (has_selling_or_unlock and (dev_10d >= 65.0 or lbc >= 3))
         or (lbc >= 7 and sentiment.regulation_env in ("高压压制", "严控异动"))
     ):
         reg_risk = "红线警戒"
@@ -195,8 +211,13 @@ def assess_tradeability(
             top_n = severe_notices[0]
             veto_reasons.append(f"官方已发重点监管/严重异动公告({top_n.date})")
             detail = (
-                f"近14日披露官方重点监管公告「{top_n.date} {top_n.title[:32]}」；"
+                f"近21日披露官方重点监管公告「{top_n.date} {top_n.title[:32]}」；"
                 f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），面临停牌核查/重点监控砸盘风险！"
+            )
+        elif has_selling_or_unlock and (dev_10d >= 65.0 or lbc >= 3):
+            veto_reasons.append("高位叠加实控人/股东减持或解禁暗雷")
+            detail = (
+                f"公告正文检出【{'、'.join(body_landmines[:2])}】且 10日偏离已达 {dev_10d:+.1f}%（{lbc}板），高位筹码兑现风险极大！"
             )
         else:
             veto_reasons.append("逼近交易所严重异动/停牌核查红线")
@@ -207,49 +228,58 @@ def assess_tradeability(
         imp = -22.0
         checks.append(
             TradeabilityCheck(
-                label="监管异动红线",
+                label="监管红线与公告排雷",
                 status="fail",
                 detail=detail,
                 impact=imp,
             )
         )
     elif (
-        len(abnormal_notices) >= 2
+        has_selling_or_unlock
+        or len(abnormal_notices) >= 2
         or dev_10d >= 62.0
         or dev_30d >= 135.0
         or (lbc >= 5 and sentiment.regulation_env != "宽松活跃")
     ):
         reg_risk = "异动临近"
-        imp = -9.0
-        notice_hint = (
-            f"近14日已发 {len(abnormal_notices)} 次官方异常波动/风险提示公告（最新 {abnormal_notices[0].date}）；"
-            if abnormal_notices
-            else ""
-        )
+        imp = -12.0 if has_selling_or_unlock else (-10.0 if has_clarify_or_loss else -8.0)
+        parts: list[str] = []
+        if body_landmines:
+            parts.append(f"公告正文检出【{'、'.join(body_landmines)}】")
+        elif landmine_notices:
+            parts.append(f"近期披露减持/解禁/澄清类公告({landmine_notices[0].date})")
+        elif abnormal_notices:
+            parts.append(f"近21日已发 {len(abnormal_notices)} 次官方异动/风险公告(最新 {abnormal_notices[0].date})")
+        parts.append(f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），属监管/筹码敏感区，仅可轻仓快进快出。")
         checks.append(
             TradeabilityCheck(
-                label="监管异动红线",
+                label="监管红线与公告排雷",
                 status="warn",
-                detail=(
-                    f"{notice_hint}{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线余 {headroom_100:.1f}%），"
-                    f"已进入监管敏感区，谨防主力主动压盘控异动。"
-                ),
+                detail="；".join(parts),
                 impact=imp,
             )
         )
     else:
         reg_risk = "监管安全"
-        imp = 7.0
-        notice_hint = (
-            f"近14日有1次常规异动公告({abnormal_notices[0].date})，"
-            if abnormal_notices
-            else "近14日无严重异动/监管函公告，"
-        )
+        imp = 2.0 if has_clarify_or_loss else 7.0
+        status_1 = "warn" if has_clarify_or_loss else "pass"
+        if has_clarify_or_loss:
+            detail_1 = (
+                f"虽距+100%红线尚远（10日偏离 {dev_10d:+.1f}%），但公告正文提示【{'、'.join(body_landmines)}】，"
+                f"属情绪博弈特征，切忌盲目格局！"
+            )
+        else:
+            notice_hint = (
+                f"近21日有1次常规异动公告({abnormal_notices[0].date})且正文无减持/辟谣暗雷，"
+                if abnormal_notices
+                else "近21日无严重异动/减持/监管函公告，"
+            )
+            detail_1 = f"{notice_hint}{idx_tag} 10日 {dev_10d:+.1f}% / 30日 {dev_30d:+.1f}%，距+100%红线余量充裕（余 {headroom_100:.1f}%）。"
         checks.append(
             TradeabilityCheck(
-                label="监管异动红线",
-                status="pass",
-                detail=f"{notice_hint}{idx_tag} 10日 {dev_10d:+.1f}% / 30日 {dev_30d:+.1f}%，距+100%红线余量充裕（余 {headroom_100:.1f}%）。",
+                label="监管红线与公告排雷",
+                status=status_1,
+                detail=detail_1,
                 impact=imp,
             )
         )
@@ -548,6 +578,45 @@ def assess_tradeability(
         )
     score += imp
 
+    # ------------------------------------------------------------------
+    # 8. Leader Recognition & Capital Strength (真龙头辨识度 vs 跟风杂毛)
+    # ------------------------------------------------------------------
+    if score_breakdown is not None:
+        comp = score_breakdown.composite_score
+        pop_s = score_breakdown.popularity_score
+        ral_s = score_breakdown.rally_score
+        if comp >= 74.0 or (ral_s >= 74.0 and pop_s >= 55.0):
+            imp8 = 8.0
+            checks.append(
+                TradeabilityCheck(
+                    label="龙头辨识度",
+                    status="pass",
+                    detail=f"双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），市场资金聚焦的核心前排，次日溢价预期高。",
+                    impact=imp8,
+                )
+            )
+        elif comp < 63.0 or (ral_s < 58.0 and pop_s < 46.0):
+            imp8 = -14.0
+            checks.append(
+                TradeabilityCheck(
+                    label="龙头辨识度",
+                    status="fail",
+                    detail=f"双轨综合分仅 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），属弱势跟风或慢牛非核心，短线胜率与弹性不足。",
+                    impact=imp8,
+                )
+            )
+        else:
+            imp8 = 0.0
+            checks.append(
+                TradeabilityCheck(
+                    label="龙头辨识度",
+                    status="warn",
+                    detail=f"双轨综合分 {comp:.1f}（人气 {pop_s:.0f} / 领涨 {ral_s:.0f}），具一定活跃度但非绝对焦点，优先排在前排龙头之后。",
+                    impact=imp8,
+                )
+            )
+        score += imp8
+
     win_rate_score = round(_clamp(score), 1)
     fail_cnt = sum(1 for c in checks if c.status == "fail")
 
@@ -558,7 +627,7 @@ def assess_tradeability(
     elif hard_veto or fail_cnt >= 3 or win_rate_score < 54.0:
         verdict = "建议放弃"
         pos_cap = "建议 0 仓观望（回避高危吃面）"
-    elif win_rate_score >= 72.0 and fail_cnt == 0 and reg_risk == "监管安全":
+    elif win_rate_score >= 72.0 and fail_cnt == 0 and reg_risk == "监管安全" and not has_selling_or_unlock:
         verdict = "优选可做"
         pos_cap = "单票 15%–20%（高胜率核心，分批执行）"
     else:
@@ -568,7 +637,7 @@ def assess_tradeability(
     if veto_reasons:
         summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】触发硬风控：{'；'.join(veto_reasons)}。"
     elif verdict == "优选可做":
-        summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】监管安全、高度空间与板块梯队共振，{pos_cap}。"
+        summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】监管安全、辨识度强且梯队共振，{pos_cap}。"
     else:
         warns = [c.label for c in checks if c.status in ("warn", "fail")][:2]
         summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】存在「{'、'.join(warns)}」制约，建议{pos_cap}。"
@@ -583,6 +652,7 @@ def assess_tradeability(
         headroom_to_100_pct=headroom_100,
         height_status=height_status,
         summary=summary,
+        landmine_flags=body_landmines,
         recent_notices=notices,
         checks=checks,
     )

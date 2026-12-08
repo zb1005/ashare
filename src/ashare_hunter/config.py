@@ -133,6 +133,24 @@ class NotificationConfig(BaseModel):
         return self.wecom_webhook or os.getenv("ASHARE_WECOM_WEBHOOK", "")
 
 
+class LlmConfig(BaseModel):
+    enabled: bool = False
+    provider: str = "deepseek"         # deepseek | qwen | moonshot | openai | ollama | custom
+    base_url: str = "https://api.deepseek.com/v1"
+    model: str = "deepseek-chat"
+    api_key: str = ""
+    timeout_sec: int = 25
+
+    def resolved_api_key(self) -> str:
+        return self.api_key or os.getenv("ASHARE_LLM_API_KEY", "")
+
+    def resolved_base_url(self) -> str:
+        return (self.base_url or os.getenv("ASHARE_LLM_BASE_URL", "") or "https://api.deepseek.com/v1").rstrip("/")
+
+    def resolved_model(self) -> str:
+        return self.model or os.getenv("ASHARE_LLM_MODEL", "") or "deepseek-chat"
+
+
 class StrategyConfig(BaseModel):
     app: AppConfig = Field(default_factory=AppConfig)
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
@@ -141,6 +159,7 @@ class StrategyConfig(BaseModel):
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
+    llm: LlmConfig = Field(default_factory=LlmConfig)
     project_root: Path = Field(default_factory=lambda: Path.cwd(), exclude=True)
 
     def resolve_path(self, rel_or_abs: str) -> Path:

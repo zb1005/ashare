@@ -308,7 +308,10 @@ class VolumeProfile(BaseModel):
 class RegulatoryNotice(BaseModel):
     date: str
     title: str
-    level: str = "abnormal"               # "severe" (严重异动/停牌核查/监管函/立案) | "abnormal" (一般异常波动/风险提示)
+    level: str = "abnormal"               # "severe" (严重异动/停牌核查/监管函/立案) | "landmine" (减持/解禁/澄清/预亏) | "abnormal" (一般异常波动/风险提示)
+    art_code: str = ""                    # 东财公告唯一ID，用于抓取完整正文
+    body_flags: list[str] = Field(default_factory=list)   # 公告正文自动识别出的暗雷标签（如 实控人减持中 / 官方撇清 / 业绩亏损）
+    body_excerpt: str = ""                # 公告正文核心原话摘录
 
 
 class TradeabilityCheck(BaseModel):
@@ -320,7 +323,7 @@ class TradeabilityCheck(BaseModel):
 
 class TradeabilityAssessment(BaseModel):
     win_rate_score: float = 65.0          # 综合可做性/胜率评分 (0-100)
-    verdict: str = "谨慎试错"              # 优选可做 / 谨慎试错 / 建议放弃
+    verdict: str = "谨慎试错"              # 优选可做 / 谨慎试错 / 建议放弃 / 仅作情绪锚
     position_cap: str = "单票 ≤ 10%"       # 仓位上限建议
     regulation_risk: str = "监管安全"      # 监管安全 / 异动临近 / 红线警戒
     dev_10d_pct: float = 0.0              # 近10日指数修正涨幅偏离 (%)，红线 +100%
@@ -328,8 +331,45 @@ class TradeabilityAssessment(BaseModel):
     headroom_to_100_pct: float = 100.0    # 距 10日+100% 严重异动红线剩余空间 (%)
     height_status: str = ""               # 连板高度相对市场天花板状态
     summary: str = ""                     # 一句话可做性结论
+    landmine_flags: list[str] = Field(default_factory=list)   # 公告正文排雷识别出的实质暗雷
     recent_notices: list[RegulatoryNotice] = Field(default_factory=list)
     checks: list[TradeabilityCheck] = Field(default_factory=list)
+
+
+class ExecutionPlaybook(BaseModel):
+    """Unambiguous If-Then execution card for high-clarity trading discipline."""
+
+    priority_tier: str = "B级轻仓试错"     # S级核心焦点 / A级优选执行 / B级轻仓试错 / 情绪风向标 / 放弃观望
+    buy_zone_low: float = 0.0
+    buy_zone_high: float = 0.0
+    open_strong_branch: str = ""          # 🟢 强势达标开盘/走势剧本
+    open_normal_branch: str = ""          # 🟡 分歧回踩承接剧本
+    open_abort_branch: str = ""           # 🔴 直接放弃红线（什么情况绝不买）
+    position_split: str = ""              # 分批建仓比例与节奏
+    take_profit_price: float = 0.0        # 第一止盈目标参考位
+    take_profit_rule: str = ""            # 止盈与锁仓纪律
+    hard_stop_price: float = 0.0          # 硬止损铁律价
+    hard_stop_rule: str = ""              # 止损执行铁律
+
+
+class StockDeepAudit(BaseModel):
+    """Hybrid Notice-Body & Optional LLM Deep Audit result for single-stock landmine/logic verification."""
+
+    code: str
+    name: str
+    trade_date: str
+    analyzed_at: str
+    mode: str = "rule_body_audit"         # "llm" | "rule_body_audit"
+    model_name: str = "内置公告正文排雷引擎"
+    landmine_level: str = "无实质暗雷"      # 无实质暗雷 / 需警惕暗雷 / 存在实质利空
+    theme_purity: str = "主线核心关联"      # 主线真核心 / 产业链受益 / 概念蹭热点 / 主线核心关联
+    notice_count: int = 0
+    notice_digest: list[str] = Field(default_factory=list)
+    landmine_flags: list[str] = Field(default_factory=list)
+    bull_case: str = ""
+    bear_risk: str = ""
+    tactical_advice: str = ""
+    warning_note: str = ""
 
 
 class StockCandidate(BaseModel):
@@ -379,6 +419,7 @@ class StockCandidate(BaseModel):
     tech: TechnicalMetrics = Field(default_factory=TechnicalMetrics)
     volume_profile: VolumeProfile = Field(default_factory=VolumeProfile)
     tradeability: TradeabilityAssessment = Field(default_factory=TradeabilityAssessment)
+    execution_playbook: ExecutionPlaybook = Field(default_factory=ExecutionPlaybook)
 
 
 class LadderTier(BaseModel):

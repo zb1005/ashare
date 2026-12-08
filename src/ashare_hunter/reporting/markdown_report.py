@@ -62,24 +62,30 @@ def render_markdown_report(report: ScanReport) -> str:
         for idx, cand in enumerate(report.buyable_picks, 1):
             lines.append(_fmt_stock_row(idx, cand))
 
-        lines.extend(["", "### 重点标的实操剧本与风控拆解", ""])
+        lines.extend(["", "### 重点标的精确执行卡与 8 维风控拆解", ""])
         for cand in report.buyable_picks[:8]:
             kl = cand.key_levels
             tr = cand.tradeability
+            pb = cand.execution_playbook
             lines.append(
-                f"#### {cand.name} (`{cand.code}`) — [{tr.verdict} · 胜率 {tr.win_rate_score:.0f}] {cand.leader_role} · {cand.buy_strategy}（综合 {cand.score.composite_score:.1f} 分）"
+                f"#### {cand.name} (`{cand.code}`) — 【{pb.priority_tier} · {tr.verdict} {tr.win_rate_score:.0f}分】{cand.leader_role} · {cand.buy_strategy}（综合 {cand.score.composite_score:.1f}）"
             )
             lines.append(
-                f"- **能否做体检**：**{tr.verdict}**（{tr.position_cap}）| 监管红线：`{tr.regulation_risk}`（10日偏离 `{tr.dev_10d_pct:+.1f}%` / 距+100%红线余 `{tr.headroom_to_100_pct:.1f}%`）| 高度：{tr.height_status}"
+                f"- **能否做体检**：**{tr.verdict}**（{tr.position_cap}）| 监管红线：`{tr.regulation_risk}`（10日指数偏离 `{tr.dev_10d_pct:+.1f}%` / 余 `{tr.headroom_to_100_pct:.1f}%`）| 高度：{tr.height_status}"
             )
+            if tr.landmine_flags:
+                lines.append(f"- **公告正文排雷警示**：`{'` / `'.join(tr.landmine_flags)}`")
+            lines.append(
+                f"- **精确执行区间**：买入区 **`{pb.buy_zone_low:.2f} ~ {pb.buy_zone_high:.2f} 元`** | 第一止盈 **`{pb.take_profit_price:.2f}`** | 硬止损铁律 **`{pb.hard_stop_price:.2f}`** | {pb.position_split}"
+            )
+            lines.append(f"  - 🟢 **强势达标剧本**：{pb.open_strong_branch}")
+            lines.append(f"  - 🟡 **分歧回踩剧本**：{pb.open_normal_branch}")
+            lines.append(f"  - 🔴 **直接放弃红线**：{pb.open_abort_branch}")
             lines.append(
                 f"- **题材归属**：{cand.primary_theme_name} | 概念：`{' / '.join(cand.matched_concepts[:6])}`"
             )
             if cand.core_logic:
                 lines.append(f"- **核心逻辑**：{cand.core_logic}")
-            if cand.reasons:
-                lines.append(f"- **入选理由**：{'；'.join(cand.reasons)}")
-            lines.append(f"- **操作剧本**：{cand.action_plan}")
             vp = cand.volume_profile
             lines.append(
                 f"- **量能诊断**：`{vp.volume_grade}` | 昨日量比 `{vp.vol_ratio_prev1d:.2f}x` | 5日均量比 `{vp.vol_ratio_5d:.2f}x` | "
@@ -87,10 +93,6 @@ def render_markdown_report(report: ScanReport) -> str:
             )
             if vp.volume_guide:
                 lines.append(f"- **量能实操锚**：{vp.volume_guide}")
-            lines.append(
-                f"- **关键参考位**：分时均价 `{kl.support_vwap:.2f}` | MA5 `{kl.support_ma5:.2f}` | "
-                f"MA10 `{kl.support_ma10:.2f}` | 压力位 `{kl.resistance_high:.2f}` | 止损参考 `{kl.stop_loss_ref:.2f}`"
-            )
             if cand.risk_flags:
                 lines.append(f"- **风险提示**：{'；'.join(cand.risk_flags)}")
             lines.append("")

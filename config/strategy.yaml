@@ -237,3 +237,14 @@ notifications:
   feishu_webhook: ""               # 或环境变量 ASHARE_FEISHU_WEBHOOK
   dingtalk_webhook: ""             # 或环境变量 ASHARE_DINGTALK_WEBHOOK
   wecom_webhook: ""                # 或环境变量 ASHARE_WECOM_WEBHOOK
+
+# 可选 AI 大模型「公告正文排雷 & 逻辑精判」配置（默认关闭；不配时自动使用内置公告正文规则排雷，零费用）
+# 支持任何 OpenAI 兼容接口：DeepSeek / 通义千问 / Kimi / OpenAI / 本地 Ollama，也可直接在 Web 端右上角「AI 排雷配置」保存
+llm:
+  enabled: false
+  provider: "deepseek"
+  base_url: "https://api.deepseek.com/v1"
+  model: "deepseek-chat"
+  api_key: ""                      # 建议通过 Web 界面或环境变量 ASHARE_LLM_API_KEY 设置，切勿提交密钥到 Git
+  timeout_sec: 25
+

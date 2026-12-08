@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v6" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v7" />
 </head>
 <body>
   <div class="app-shell">
@@ -52,6 +52,7 @@
 
         <div class="export-actions">
           <button id="btn-send-to-monitor" class="btn-ghost accent" type="button" disabled>一键送入盯盘</button>
+          <button id="btn-ai-settings" class="btn-ghost" type="button" title="可选配置 DeepSeek / 通义千问 / Ollama 增强公告语义深读；不配则默认使用零费用内置公告正文排雷引擎"><span id="ai-status-dot" class="ai-dot"></span> AI 排雷</button>
           <button id="btn-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
           <button id="btn-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
@@ -144,6 +145,17 @@
         </section>
 
         <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
+
+        <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="今日高胜率核心焦点精确执行卡">
+          <div class="panel-header" style="margin-bottom:12px;">
+            <div>
+              <h2>今日高胜率核心焦点 · 精确执行卡（TOP 3 优先做）</h2>
+              <span class="meta-stamp">已融合 8 维胜率风控 + 交易所公告正文排雷，直接给出精确买卖区间与「如果-那么」3 分支开盘剧本</span>
+            </div>
+            <span id="focus-picks-meta" class="meta-stamp"></span>
+          </div>
+          <div id="focus-picks-grid" class="focus-picks-grid"></div>
+        </section>
 
         <section class="panel workspace-panel">
           <div class="workspace-toolbar">
@@ -457,9 +469,64 @@
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
 
-  <script src="/static/app.js?v=20261207v6"></script>
-  <script src="/static/etf.js?v=20261207v6"></script>
-  <script src="/static/national_team.js?v=20261207v6"></script>
-  <script src="/static/monitor.js?v=20261207v6"></script>
+  <!-- Optional AI LLM Settings Modal -->
+  <div id="ai-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="AI 公告排雷大模型配置">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;font-size:16px;">AI 公告正文排雷 &amp; 逻辑精判配置（可选）</h2>
+          <span class="meta-stamp">不配置密钥时默认启用零费用「内置公告正文规则引擎」；接入大模型仅用于文本语义排雷，量化价位与风控红线始终由代码硬控</span>
+        </div>
+        <button id="btn-ai-close" class="btn-icon" type="button" aria-label="关闭弹窗">✕</button>
+      </div>
+
+      <div class="modal-field">
+        <label class="chk-pill" style="display:inline-flex;padding:5px 10px;">
+          <input id="ai-enabled" type="checkbox" />
+          <span>启用大模型增强公告正文与题材逻辑深读</span>
+        </label>
+      </div>
+
+      <div class="modal-field">
+        <label for="ai-provider">模型服务商预设（支持任意 OpenAI 兼容接口）</label>
+        <select id="ai-provider" class="modal-input">
+          <option value="deepseek">DeepSeek (deepseek-chat · 推荐高性价比)</option>
+          <option value="qwen">阿里通义千问 DashScope (qwen-plus)</option>
+          <option value="moonshot">月之暗面 Kimi (moonshot-v1-8k)</option>
+          <option value="openai">OpenAI (gpt-4o-mini)</option>
+          <option value="ollama">本地 Ollama (qwen2.5:14b · 零费用离线)</option>
+          <option value="custom">自定义 OpenAI 兼容地址</option>
+        </select>
+      </div>
+
+      <div class="modal-field">
+        <label for="ai-base-url">API Base URL</label>
+        <input id="ai-base-url" class="modal-input" type="text" placeholder="https://api.deepseek.com/v1" />
+      </div>
+
+      <div class="modal-field">
+        <label for="ai-model">模型名称 (Model)</label>
+        <input id="ai-model" class="modal-input" type="text" placeholder="deepseek-chat" />
+      </div>
+
+      <div class="modal-field">
+        <label for="ai-api-key">API Key（仅保存在本地 SQLite，本地 Ollama 可留空）</label>
+        <input id="ai-api-key" class="modal-input" type="password" placeholder="sk-..." autocomplete="off" />
+        <div id="ai-key-status" class="meta-stamp" style="margin-top:4px;"></div>
+      </div>
+
+      <div id="ai-modal-msg" style="font-size:12px;color:var(--amber);min-height:18px;margin-bottom:8px;"></div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <button id="btn-ai-clear-key" class="btn-ghost" type="button">清除密钥 / 切回规则模式</button>
+        <button id="btn-ai-save" class="btn-primary" type="button">保存配置</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261207v7"></script>
+  <script src="/static/etf.js?v=20261207v7"></script>
+  <script src="/static/national_team.js?v=20261207v7"></script>
+  <script src="/static/monitor.js?v=20261207v7"></script>
 </body>
 </html>

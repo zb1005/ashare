@@ -598,15 +598,77 @@ class LiveMarketDataProvider(DataProvider):
                     result[s] = []
         return result
 
-    def fetch_regulatory_notices(self, codes: list[str], days: int = 14) -> dict[str, list[Any]]:
-        """Fetch real official SSE/SZSE listed-company abnormal fluctuation & regulatory notices via EastMoney."""
+    def fetch_notice_body(self, art_code: str) -> str:
+        """Fetch full plain-text content of an official EastMoney announcement by art_code."""
+        if not art_code:
+            return ""
+        if self.db is not None:
+            cached = self.db.get_cached_notice_bodies([art_code])
+            if art_code in cached:
+                return cached[art_code]
+        try:
+            resp = self._get(
+                "https://np-cnotice-stock.eastmoney.com/api/content/ann",
+                params={"art_code": art_code, "client_source": "web", "page_index": 1},
+                headers={"Referer": "https://data.eastmoney.com/"},
+                retries=1,
+            )
+            txt = str((resp.json().get("data") or {}).get("notice_content") or "").strip()
+            if txt and self.db is not None:
+                self.db.upsert_notice_bodies({art_code: txt})
+            return txt
+        except Exception:
+            return ""
+
+    def _fetch_notice_bodies_batch(self, art_codes: list[str]) -> dict[str, str]:
+        unique = list(dict.fromkeys(a for a in art_codes if a))
+        if not unique:
+            return {}
+        result: dict[str, str] = {}
+        missing = unique
+        if self.db is not None:
+            cached = self.db.get_cached_notice_bodies(unique)
+            result.update(cached)
+            missing = [a for a in unique if a not in cached]
+        if not missing:
+            return result
+
+        newly: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=min(len(missing), 6)) as ex:
+            futs = {ex.submit(self._fetch_single_notice_body_raw, ac): ac for ac in missing}
+            for fut in as_completed(futs):
+                ac = futs[fut]
+                try:
+                    txt = fut.result()
+                    if txt:
+                        result[ac] = txt
+                        newly[ac] = txt
+                except Exception:
+                    continue
+        if newly and self.db is not None:
+            self.db.upsert_notice_bodies(newly)
+        return result
+
+    def _fetch_single_notice_body_raw(self, art_code: str) -> str:
+        resp = self._get(
+            "https://np-cnotice-stock.eastmoney.com/api/content/ann",
+            params={"art_code": art_code, "client_source": "web", "page_index": 1},
+            headers={"Referer": "https://data.eastmoney.com/"},
+            retries=1,
+        )
+        return str((resp.json().get("data") or {}).get("notice_content") or "").strip()
+
+    def fetch_regulatory_notices(self, codes: list[str], days: int = 21) -> dict[str, list[Any]]:
+        """Fetch official SSE/SZSE regulatory/landmine announcements AND scan their full bodies for hidden risks."""
+        from ashare_hunter.ai.llm_analyst import extract_notice_body_landmines
         from ashare_hunter.models import RegulatoryNotice
 
         unique_codes = list(dict.fromkeys(_normalize_code(c) for c in codes if len(_normalize_code(c)) == 6))
         if not unique_codes:
             return {}
         cutoff_str = (datetime.now(CHINA_TZ) - timedelta(days=max(days, 3))).strftime("%Y-%m-%d")
-        severe_kws = ("严重异常波动", "停牌核查", "停牌自查", "监管工作函", "监管函", "关注函", "问询函", "立案", "重点监控")
+        severe_kws = ("严重异常波动", "停牌核查", "停牌自查", "监管工作函", "监管函", "关注函", "问询函", "立案", "重点监控", "退市风险")
+        landmine_kws = ("减持计划", "减持股份", "拟减持", "减持预披露", "解除限售", "限售股上市流通", "澄清公告", "业绩预亏", "业绩预减")
         abnormal_kws = ("异常波动", "交易风险提示", "股价异动", "股票交易风险")
 
         chunks = [unique_codes[i : i + 5] for i in range(0, len(unique_codes), 5)]
@@ -638,17 +700,20 @@ class LiveMarketDataProvider(DataProvider):
                 level = ""
                 if any(k in title for k in severe_kws):
                     level = "severe"
+                elif any(k in title for k in landmine_kws):
+                    level = "landmine"
                 elif any(k in title for k in abnormal_kws):
                     level = "abnormal"
                 if not level:
                     continue
+                art_code = str(it.get("art_code") or "").strip()
                 for c_obj in it.get("codes") or []:
                     sc = _normalize_code(c_obj.get("stock_code", ""))
                     if sc in chunk:
-                        found.append((sc, RegulatoryNotice(date=dt, title=title[:80], level=level)))
+                        found.append((sc, RegulatoryNotice(date=dt, title=title[:80], level=level, art_code=art_code)))
             return found
 
-        with ThreadPoolExecutor(max_workers=min(len(chunks), 6)) as ex:
+        with ThreadPoolExecutor(max_workers=min(len(chunks), 8)) as ex:
             futs = [ex.submit(_fetch_chunk, ch) for ch in chunks]
             for fut in as_completed(futs):
                 try:
@@ -658,7 +723,101 @@ class LiveMarketDataProvider(DataProvider):
                             bucket.append(notice)
                 except Exception:
                     continue
+
+        # Concurrently fetch full bodies for the latest notice(s) of flagged stocks (cached in SQLite!)
+        arts_to_fetch: list[str] = []
+        for sc, nlist in result.items():
+            for n in nlist[:2]:
+                if n.art_code and n.art_code not in arts_to_fetch:
+                    arts_to_fetch.append(n.art_code)
+            if len(arts_to_fetch) >= 20:
+                break
+        body_map = self._fetch_notice_bodies_batch(arts_to_fetch[:20])
+        for nlist in result.values():
+            for n in nlist:
+                body = body_map.get(n.art_code, "")
+                if body:
+                    flags, excerpt = extract_notice_body_landmines(n.title, body)
+                    n.body_flags = flags
+                    n.body_excerpt = excerpt
+                    if "停牌核查/立案警示" in flags:
+                        n.level = "severe"
+                    elif any(f in ("实控人/股东减持中", "大额限售股解禁") for f in flags) and n.level == "abnormal":
+                        n.level = "landmine"
+
         return {k: v[:6] for k, v in result.items() if v}
+
+    def fetch_stock_recent_announcements_with_bodies(
+        self,
+        code: str,
+        *,
+        days: int = 30,
+        max_items: int = 3,
+    ) -> list[tuple[Any, str]]:
+        """Fetch latest high-signal announcements (risk/clarification/selling/IR/earnings) with full bodies for deep audit."""
+        from ashare_hunter.ai.llm_analyst import extract_notice_body_landmines
+        from ashare_hunter.models import RegulatoryNotice
+
+        norm = _normalize_code(code)
+        if len(norm) != 6:
+            return []
+        cutoff_str = (datetime.now(CHINA_TZ) - timedelta(days=max(days, 7))).strftime("%Y-%m-%d")
+        severe_kws = ("严重异常波动", "停牌核查", "停牌自查", "监管工作函", "监管函", "关注函", "问询函", "立案", "重点监控")
+        landmine_kws = ("减持", "解除限售", "限售股", "澄清", "业绩预亏", "业绩预减")
+        catalyst_kws = ("异常波动", "风险提示", "投资者关系", "业绩预告", "业绩快报", "中标", "重大合同", "战略合作", "收购")
+
+        try:
+            resp = self._get(
+                "https://np-anotice-stock.eastmoney.com/api/security/ann",
+                params={
+                    "sr": -1,
+                    "page_size": 30,
+                    "page_index": 1,
+                    "ann_type": "A",
+                    "client_source": "web",
+                    "stock_list": norm,
+                },
+                headers={"Referer": "https://data.eastmoney.com/"},
+                retries=1,
+            )
+            items = (resp.json().get("data") or {}).get("list") or []
+        except Exception:
+            return []
+
+        picked: list[RegulatoryNotice] = []
+        for it in items:
+            dt = str(it.get("notice_date", ""))[:10]
+            if not dt or dt < cutoff_str:
+                continue
+            title = str(it.get("title", "")).strip()
+            art_code = str(it.get("art_code") or "").strip()
+            if not title or not art_code:
+                continue
+            level = ""
+            if any(k in title for k in severe_kws):
+                level = "severe"
+            elif any(k in title for k in landmine_kws):
+                level = "landmine"
+            elif any(k in title for k in catalyst_kws):
+                level = "abnormal"
+            if not level:
+                continue
+            if any(x.art_code == art_code for x in picked):
+                continue
+            picked.append(RegulatoryNotice(date=dt, title=title[:90], level=level, art_code=art_code))
+            if len(picked) >= max_items:
+                break
+
+        bodies = self._fetch_notice_bodies_batch([n.art_code for n in picked])
+        out: list[tuple[RegulatoryNotice, str]] = []
+        for n in picked:
+            b = bodies.get(n.art_code, "")
+            if b:
+                flags, excerpt = extract_notice_body_landmines(n.title, b)
+                n.body_flags = flags
+                n.body_excerpt = excerpt
+            out.append((n, b))
+        return out
 
     # ------------------------------------------------------------------
     # Full Snapshot Assembly

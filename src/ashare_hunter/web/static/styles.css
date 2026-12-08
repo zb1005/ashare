@@ -1778,6 +1778,248 @@ html, body {
   color: #fcd34d;
 }
 
+.notice-tag.landmine {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.notice-excerpt {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 2px 0 4px 10px;
+  padding-left: 8px;
+  border-left: 2px solid rgba(229, 169, 60, 0.35);
+  line-height: 1.5;
+}
+
+.landmine-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.landmine-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.landmine-chip.clean {
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+/* Top 3 Focus Execution Cards */
+.focus-picks-panel {
+  margin-bottom: 16px;
+}
+
+.focus-picks-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.focus-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.15s ease;
+}
+
+.focus-card.tier-s {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.08) 0%, var(--surface-elevated) 55%);
+}
+
+.focus-card.tier-a {
+  border-color: rgba(229, 169, 60, 0.45);
+}
+
+.focus-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tier-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.tier-badge.s { background: linear-gradient(90deg, #ef4444, #e5a93c); color: #0b0f14; }
+.tier-badge.a { background: var(--up); color: #ffffff; }
+.tier-badge.b { background: var(--amber-soft); color: #fcd34d; }
+.tier-badge.avoid { background: var(--down-soft); color: #86efac; }
+
+.focus-price-strip {
+  display: grid;
+  grid-template-columns: 1.3fr 0.85fr 0.85fr;
+  gap: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  font-size: 11px;
+}
+
+.focus-price-strip label {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.focus-price-strip strong {
+  font-size: 12px;
+}
+
+/* 3-Branch If-Then Execution Matrix */
+.branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.branch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  background: rgba(11, 15, 20, 0.65);
+  border-left: 3px solid var(--border);
+  border-radius: 3px;
+  padding: 5px 8px;
+}
+
+.branch-row.strong { border-left-color: #ef4444; }
+.branch-row.normal { border-left-color: #e5a93c; }
+.branch-row.abort { border-left-color: #22c55e; }
+
+.branch-tag {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.branch-row.strong .branch-tag { background: var(--up-soft); color: #fca5a5; }
+.branch-row.normal .branch-tag { background: var(--amber-soft); color: #fcd34d; }
+.branch-row.abort .branch-tag { background: var(--down-soft); color: #86efac; }
+
+.focus-card-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+/* Hybrid Deep Audit Box & AI Settings Modal */
+.ai-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.ai-dot.active {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+}
+
+.deep-audit-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.deep-audit-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 12, 0.72);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-backdrop.hidden {
+  display: none;
+}
+
+.modal-card {
+  width: min(520px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-drawer);
+}
+
+.modal-field {
+  margin-bottom: 12px;
+}
+
+.modal-field label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+@media (max-width: 1120px) {
+  .focus-picks-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 960px) {
   .pos-kpi-strip {
     grid-template-columns: repeat(2, 1fr);

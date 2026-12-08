@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from ashare_hunter.config import StrategyConfig
 from ashare_hunter.models import (
     BoardType,
+    ExecutionPlaybook,
     KeyLevels,
     LimitPoolItem,
     MarketSentiment,
@@ -12,6 +13,7 @@ from ashare_hunter.models import (
     SessionType,
     StockQuote,
     TechnicalMetrics,
+    TradeabilityAssessment,
     VolumeProfile,
 )
 
@@ -391,4 +393,158 @@ def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfil
         f"今日成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿）。"
         f"次日 9:25 关注竞价承接（参考 {vp.next_auction_min_yi:.2f}~{vp.next_auction_max_yi:.2f} 亿）及 10:00 前放量方向。"
     )
+
+
+def build_execution_playbook(
+    *,
+    quote: StockQuote,
+    session: SessionType,
+    key_levels: KeyLevels,
+    vp: VolumeProfile,
+    buy_strategy: str,
+    buyable: bool,
+    leader_role: str,
+    tradeability: TradeabilityAssessment,
+    score: ScoreBreakdown,
+) -> ExecutionPlaybook:
+    """Build an unambiguous If-Then execution card with exact RMB zones, 3 opening branches, and stop/target rules."""
+    p = max(quote.price, 0.01)
+    is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
+    is_midday = session == SessionType.MIDDAY
+    vwap = key_levels.support_vwap if key_levels.support_vwap > 0 else round(p * 0.985, 2)
+    ma5 = key_levels.support_ma5 if key_levels.support_ma5 > 0 else round(p * 0.96, 2)
+    stop_p = key_levels.stop_loss_ref if key_levels.stop_loss_ref > 0 else round(p * 0.95, 2)
+    res_p = key_levels.resistance_high if key_levels.resistance_high > 0 else round(p * 1.05, 2)
+
+    wr = tradeability.win_rate_score
+    comp = score.composite_score
+    has_landmines = bool(tradeability.landmine_flags)
+
+    # 1. Priority tier classification
+    if not buyable:
+        tier = "情绪风向标" if leader_role == "板块风向标" else "放弃观望"
+    elif tradeability.verdict == "建议放弃":
+        tier = "放弃观望"
+    elif tradeability.verdict == "优选可做" and wr >= 78.0 and comp >= 70.0 and not has_landmines:
+        tier = "S级核心焦点"
+    elif tradeability.verdict == "优选可做":
+        tier = "A级优选执行"
+    else:
+        tier = "B级轻仓试错"
+
+    # 2. Exact RMB buy zone & take-profit target tailored by strategy
+    if not buyable or tier == "放弃观望":
+        buy_lo, buy_hi = round(min(vwap, ma5), 2), round(p, 2)
+        tp_p = round(res_p, 2)
+        return ExecutionPlaybook(
+            priority_tier=tier,
+            buy_zone_low=buy_lo,
+            buy_zone_high=buy_hi,
+            open_strong_branch="当前不建议直接追买，仅作同主线情绪强弱锚定观察（封单稳固=主线安全）。",
+            open_normal_branch="若次日出现放量分歧开板且回踩均价线承接有力，待重新扫描确认后再评估。",
+            open_abort_branch="直接放弃介入：触发风控红线/一字顶死/派发风险，严禁情绪化追单！",
+            position_split="建议 0 仓观望（保留本金等更高确定性机会）",
+            take_profit_price=tp_p,
+            take_profit_rule="空仓观望标的，无需止盈操作。",
+            hard_stop_price=stop_p,
+            hard_stop_rule=f"若已持有该票，跌破 {stop_p:.2f} 元或次日低开破均价线反抽无力即果断止盈/止损。",
+        )
+
+    auc_lo = max(vp.next_auction_min_yi, 0.1)
+    auc_hi = max(vp.next_auction_max_yi, auc_lo * 1.8)
+    att30 = max(vp.next_30m_attack_yi, 0.5)
+    dip30 = max(vp.next_30m_dip_max_yi, 0.3)
+
+    if is_midday:
+        buy_lo = round(max(vwap * 0.995, p * 0.98), 2)
+        buy_hi = round(p * (1.025 if is_20cm else 1.018), 2)
+        tp_p = round(p * (1.12 if is_20cm else 1.08), 2)
+        aft_lo = round(max(vp.afternoon_target_yi, vp.today_amount_yi * 0.5) * 0.85, 2)
+        open_strong = (
+            f"13:00–13:30 站稳分时均价 {vwap:.2f} 元上方且下午温和补量 ≥ {aft_lo:.2f} 亿"
+            f" → 在 {buy_lo:.2f}~{buy_hi:.2f} 元果断介入首仓。"
+        )
+        open_normal = (
+            f"午后若回踩 {vwap:.2f} 元附近缩量企稳不破，分批低吸；严禁单笔满仓追脉冲尖峰。"
+        )
+        open_abort = (
+            f"若 13:30 后放量砸破分时均价 {vwap:.2f} 元且 15 分钟收不回，或高点回撤 > 4.5% → 立刻放弃！"
+        )
+    elif buy_strategy in ("次日换手接力", "次日弱转强观察"):
+        buy_lo = round(p * (1.01 if is_20cm else 1.005), 2)
+        buy_hi = round(p * (1.07 if is_20cm else 1.045), 2)
+        tp_p = round(p * (1.16 if is_20cm else 1.10), 2)
+        max_open_str = "+8%" if is_20cm else "+6%"
+        open_strong = (
+            f"次日 9:25 竞价高开 +1.5%~{max_open_str} 且竞价额达 {auc_lo:.2f}~{auc_hi:.2f} 亿"
+            f" → 9:30–9:40 不破开盘价/均价在 {buy_lo:.2f}~{buy_hi:.2f} 元执行首仓。"
+        )
+        open_normal = (
+            f"若平开或小幅低开（-1.5%~+1.5%），等 9:45 前快速翻红站上均价线且 10:00 前成交 ≥ {att30:.2f} 亿确认弱转强再接。"
+        )
+        open_abort = (
+            f"高开超 {max_open_str} 缩量顶死（防兑现）或低开 < -2.5% 无承接、竞价额低于 {auc_lo * 0.55:.2f} 亿 → 直接拉黑放弃！"
+        )
+    elif buy_strategy in ("20cm弹性先锋", "趋势加速跟随"):
+        buy_lo = round(max(vwap * 0.99, p * 0.98), 2)
+        buy_hi = round(p * (1.045 if is_20cm else 1.03), 2)
+        tp_p = round(p * (1.15 if is_20cm else 1.09), 2)
+        open_strong = (
+            f"次日红盘高开 +1%~+4.5% 且 10:00 前放量 ≥ {att30:.2f} 亿突破前高 {res_p:.2f} 元"
+            f" → 顺势在 {buy_lo:.2f}~{buy_hi:.2f} 元跟随首仓。"
+        )
+        open_normal = (
+            f"若早盘分歧回踩 {buy_lo:.2f} 元 / MA5({ma5:.2f}) 附近，且 10:00 前缩量 ≤ {dip30:.2f} 亿止跌 → 择机分批低吸。"
+        )
+        open_abort = (
+            f"开盘即巨量冲高 > +8% 后直线回落破分时均线，或低开跌破 {stop_p:.2f} 元 → 绝不接飞刀，直接放弃！"
+        )
+    else:
+        # 均线分歧低吸 / 趋势中军低吸 / 冲板确认跟随
+        buy_lo = round(max(ma5 * 0.995, p * 0.965), 2)
+        buy_hi = round(min(p * 1.012, max(vwap * 1.005, buy_lo * 1.02)), 2)
+        tp_p = round(p * (1.12 if is_20cm else 1.075), 2)
+        open_strong = (
+            f"次日早盘放量反包（10:00 前成交 ≥ {att30:.2f} 亿）且牢牢站稳均价线上方"
+            f" → 顺势轻仓切入，突破 {res_p:.2f} 元看加速。"
+        )
+        open_normal = (
+            f"首选剧本：早盘缩量回踩 {buy_lo:.2f}~{buy_hi:.2f} 元（MA5 {ma5:.2f} 支撑带），"
+            f"10:00 前成交 ≤ {dip30:.2f} 亿且分时出现双底拐头时低吸！"
+        )
+        open_abort = (
+            f"若早盘放巨量（超昨日同时段 1.5x）单边下跌并有效击穿 {stop_p:.2f} 元 → 破位走弱，严禁补仓抄底！"
+        )
+
+    if buy_hi < buy_lo:
+        buy_lo, buy_hi = buy_hi, buy_lo
+
+    if tier == "S级核心焦点":
+        pos_split = "首仓 10%（竞价/回踩达标）+ 确认加仓 5%–10%（放量站稳均价/冲板），总上限 20%"
+    elif tier == "A级优选执行":
+        pos_split = "首仓 10%（触发买区）+ 确认加仓 5%（午后强势锁仓），总上限 15%"
+    else:
+        pos_split = "轻仓试错单笔 5%–8%，不满足放量转强绝不加仓，总上限 ≤ 10%"
+
+    tp_rule = (
+        f"第一目标 {tp_p:.2f} 元附近分批兑现一半利润；若封死涨停或稳居分时均价上方锁仓博弈溢价，冲高回撤超 3.5% 破均价清仓。"
+    )
+    stop_rule = (
+        f"硬止损铁律价 {stop_p:.2f} 元（跌破 MA5/止损锚且 15 分钟反抽无力无条件止损，绝不扛单补仓）。"
+    )
+
+    return ExecutionPlaybook(
+        priority_tier=tier,
+        buy_zone_low=round(buy_lo, 2),
+        buy_zone_high=round(buy_hi, 2),
+        open_strong_branch=open_strong,
+        open_normal_branch=open_normal,
+        open_abort_branch=open_abort,
+        position_split=pos_split,
+        take_profit_price=tp_p,
+        take_profit_rule=tp_rule,
+        hard_stop_price=stop_p,
+        hard_stop_rule=stop_rule,
+    )
+
 

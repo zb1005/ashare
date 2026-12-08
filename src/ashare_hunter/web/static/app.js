@@ -356,8 +356,12 @@
             <div>
               <span class="verdict-pill ${verdictPillClass(verdictTxt)}">${esc(verdictTxt)}</span>
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
+              ${(tr.landmine_flags || []).length ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
-            <div class="stock-cell-sub num">胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}</div>
+            <div class="stock-cell-sub num">
+              胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}
+            </div>
+            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}</div>` : ""}
           </td>
           <td>
             <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
@@ -581,32 +585,85 @@
       : "";
 
     const tr = c.tradeability || null;
+    const pb = c.execution_playbook || null;
     const notices = (tr && tr.recent_notices) || [];
+    const landmines = (tr && tr.landmine_flags) || [];
     const hasSevereNotice = notices.some((n) => n.level === "severe");
+    const hasLandmineNotice = notices.some((n) => n.level === "landmine") || landmines.length > 0;
+
+    const noticeTagMeta = (lvl) => {
+      if (lvl === "severe") return { cls: "severe", lbl: "重点监管" };
+      if (lvl === "landmine") return { cls: "landmine", lbl: "暗雷/减持" };
+      return { cls: "abnormal", lbl: "异常波动" };
+    };
+
     const noticesHtml = notices.length
       ? `
         <div class="notice-box ${hasSevereNotice ? "has-severe" : ""}">
-          <div class="notice-box-title">近14日交易所官方披露异动 / 监管公告（东财公告源实时核验 · ${notices.length} 条）</div>
+          <div class="notice-box-title">
+            近21日交易所官方公告 &amp; 正文排雷（东财公告源实时核验 · ${notices.length} 条）
+          </div>
+          ${
+            landmines.length
+              ? `<div class="landmine-chips" style="margin-bottom:6px;">${landmines.map((f) => `<span class="landmine-chip">💣 ${esc(f)}</span>`).join("")}</div>`
+              : ""
+          }
           ${notices
-            .map(
-              (n) => `
+            .map((n) => {
+              const tm = noticeTagMeta(n.level);
+              return `
             <div class="notice-item">
-              <span class="notice-tag ${n.level === "severe" ? "severe" : "abnormal"}">${n.level === "severe" ? "重点监管" : "异常波动"}</span>
+              <span class="notice-tag ${tm.cls}">${tm.lbl}</span>
               <span class="num flat" style="flex:0 0 auto;">${esc(n.date)}</span>
               <span>${esc(n.title)}</span>
             </div>
-          `
-            )
+            ${n.body_excerpt ? `<div class="notice-excerpt">正文原话：${esc(n.body_excerpt)}</div>` : ""}
+          `;
+            })
             .join("")}
         </div>
       `
       : "";
+
+    const tierClass = (tier) => {
+      if (tier === "S级核心焦点") return "s";
+      if (tier === "A级优选执行") return "a";
+      if (tier === "放弃观望") return "avoid";
+      return "b";
+    };
+
+    const playbookSectionHtml = pb
+      ? `
+      <div class="drawer-section">
+        <h3>
+          精确执行卡 · 「如果-那么」3 分支决策矩阵
+          <span class="tier-badge ${tierClass(pb.priority_tier)}" style="margin-left:6px;">${esc(pb.priority_tier)}</span>
+        </h3>
+        <div class="focus-price-strip num" style="margin-bottom:8px;">
+          <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)} ~ ${Number(pb.buy_zone_high || 0).toFixed(2)} 元</strong></div>
+          <div><label>第一止盈目标</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)} 元</strong></div>
+          <div><label>硬止损铁律价</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)} 元</strong></div>
+        </div>
+        <div class="branch-list" style="margin-bottom:8px;">
+          <div class="branch-row strong"><span class="branch-tag">强势达标</span><span>${esc(pb.open_strong_branch)}</span></div>
+          <div class="branch-row normal"><span class="branch-tag">分歧回踩</span><span>${esc(pb.open_normal_branch)}</span></div>
+          <div class="branch-row abort"><span class="branch-tag">直接放弃</span><span>${esc(pb.open_abort_branch)}</span></div>
+        </div>
+        <div class="volume-guide-box" style="margin-top:0;">
+          <strong>分批仓位：</strong>${esc(pb.position_split)}<br/>
+          <strong>止盈纪律：</strong>${esc(pb.take_profit_rule)}<br/>
+          <strong>止损铁律：</strong>${esc(pb.hard_stop_rule)}
+        </div>
+      </div>
+    `
+      : "";
+
     const tradeabilitySectionHtml =
       tr && tr.checks && tr.checks.length
         ? `
       <div class="drawer-section">
         <h3>
-          能否做？7维胜率与监管红线体检
+          能否做？${tr.checks.length}维胜率与监管红线体检
           <span class="verdict-pill ${verdictPillClass(tr.verdict)}" style="margin-left:6px;">${esc(tr.verdict)} · 胜率分 ${Number(tr.win_rate_score).toFixed(0)}</span>
           <span class="reg-tag ${regTagClass(tr.regulation_risk)}">${esc(tr.regulation_risk)}</span>
         </h3>
@@ -637,8 +694,24 @@
     `
         : "";
 
+    const deepAuditSectionHtml = `
+      <div class="drawer-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">公告正文深度排雷 &amp; 逻辑精判（近 30 日全文）</h3>
+          <button id="btn-run-deep-audit" class="btn-ghost accent" type="button" style="padding:4px 10px;font-size:12px;">
+            一键深读公告与逻辑
+          </button>
+        </div>
+        <div id="drawer-deep-audit-body" class="deep-audit-card">
+          <span class="flat">点击右上角按钮，实时调取该股近 30 日交易所公告全文（含风险提示、减持、投资者关系记录、业绩预告）与 F10 主营，执行${state.aiActive ? "「AI 大模型 + 规则硬风控」" : "「内置公告正文规则引擎」"}深度排雷。</span>
+        </div>
+      </div>
+    `;
+
     els.drawerContent.innerHTML = `
+      ${playbookSectionHtml}
       ${tradeabilitySectionHtml}
+      ${deepAuditSectionHtml}
 
       <div class="drawer-section">
         <h3>分时价格 vs 均价线 (VWAP)</h3>
@@ -654,8 +727,7 @@
       ${volumeSectionHtml}
 
       <div class="drawer-section">
-        <h3>操作剧本与关键参考位</h3>
-        <p style="margin:0 0 10px;color:var(--text);font-size:13px;">${esc(c.action_plan)}</p>
+        <h3>关键均线与技术支撑位</h3>
         ${c.unbuyable_reason ? `<p style="margin:0 0 10px;color:#fbbf24;font-size:12px;">不可买说明：${esc(c.unbuyable_reason)}</p>` : ""}
         <div class="levels-grid num">
           <div class="level-box"><label>分时均价 VWAP</label><strong>${Number(kl.support_vwap || 0).toFixed(2)}</strong></div>
@@ -707,6 +779,60 @@
       </div>
     `;
 
+    // Wire Deep Audit button inside drawer
+    const auditBtn = document.getElementById("btn-run-deep-audit");
+    const auditBody = document.getElementById("drawer-deep-audit-body");
+    if (auditBtn && auditBody && state.report) {
+      auditBtn.addEventListener("click", async () => {
+        auditBtn.disabled = true;
+        auditBtn.textContent = "正在深读正文...";
+        auditBody.innerHTML = '<span class="flat">正在拉取近 30 日交易所官方公告全文并执行排雷分析...</span>';
+        try {
+          const resp = await fetch("/api/ai/analyze-stock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ report_id: state.report.report_id, code: c.code }),
+          });
+          if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+          const d = await resp.json();
+          const a = d.audit;
+          const lmCls =
+            a.landmine_level === "存在实质利空"
+              ? "danger"
+              : a.landmine_level === "需警惕暗雷"
+              ? "near"
+              : "safe";
+          auditBody.innerHTML = `
+            <div class="deep-audit-header">
+              <span class="reg-tag ${lmCls}" style="margin-left:0;font-size:11px;padding:2px 7px;">${esc(a.landmine_level)}</span>
+              <span class="pill pill-strat">${esc(a.theme_purity)}</span>
+              <span class="meta-stamp" style="margin-left:auto;">${esc(a.model_name)} · 核验 ${a.notice_count || 0} 份正文</span>
+            </div>
+            ${
+              (a.landmine_flags || []).length
+                ? `<div class="landmine-chips" style="margin-bottom:8px;">${a.landmine_flags.map((f) => `<span class="landmine-chip">💣 ${esc(f)}</span>`).join("")}</div>`
+                : ""
+            }
+            ${a.warning_note ? `<div style="color:#fcd34d;font-size:11px;margin-bottom:6px;">${esc(a.warning_note)}</div>` : ""}
+            <div style="margin-bottom:6px;"><strong>公告正文关键实话：</strong>
+              <ul class="bullet-list" style="margin-top:4px;font-size:12px;">
+                ${(a.notice_digest || []).map((x) => `<li>${esc(x)}</li>`).join("")}
+              </ul>
+            </div>
+            <div style="margin-bottom:4px;"><strong>上涨核心驱动：</strong><span style="color:var(--text-secondary);">${esc(a.bull_case)}</span></div>
+            <div style="margin-bottom:6px;"><strong>最大隐蔽风险：</strong><span style="color:#fcd34d;">${esc(a.bear_risk)}</span></div>
+            <div class="volume-guide-box" style="margin-top:4px;"><strong>实战锦囊：</strong>${esc(a.tactical_advice)}</div>
+          `;
+          auditBtn.textContent = "重新深读";
+          auditBtn.disabled = false;
+        } catch (err) {
+          auditBody.innerHTML = `<span style="color:#fca5a5;">深度剖析失败：${esc(err.message)}</span>`;
+          auditBtn.textContent = "重试深读";
+          auditBtn.disabled = false;
+        }
+      });
+    }
+
     const addBtn = document.getElementById("btn-drawer-add-watch");
     if (addBtn && state.report) {
       addBtn.addEventListener("click", async () => {
@@ -740,6 +866,123 @@
     els.detailDrawer.setAttribute("aria-hidden", "true");
   }
 
+  function renderFocusCards(report) {
+    const sec = document.getElementById("focus-picks-section");
+    const grid = document.getElementById("focus-picks-grid");
+    const meta = document.getElementById("focus-picks-meta");
+    if (!sec || !grid) return;
+
+    const picks = (report.buyable_picks || []).filter(
+      (c) => (c.tradeability?.verdict || "") !== "建议放弃"
+    );
+    const top3 = picks.slice(0, 3);
+    if (!top3.length) {
+      sec.classList.add("hidden");
+      return;
+    }
+
+    const sCnt = picks.filter((c) => c.execution_playbook?.priority_tier === "S级核心焦点").length;
+    const aCnt = picks.filter((c) => c.execution_playbook?.priority_tier === "A级优选执行").length;
+    if (meta) {
+      meta.textContent = `S级核心 ${sCnt} 只 · A级优选 ${aCnt} 只 · 精选优先度由高到低`;
+    }
+
+    const tierCls = (tier) => {
+      if (tier === "S级核心焦点") return { card: "tier-s", badge: "s" };
+      if (tier === "A级优选执行") return { card: "tier-a", badge: "a" };
+      return { card: "", badge: "b" };
+    };
+
+    grid.innerHTML = top3
+      .map((c, idx) => {
+        const pb = c.execution_playbook || {};
+        const tr = c.tradeability || {};
+        const tc = tierCls(pb.priority_tier);
+        const lm = tr.landmine_flags || [];
+        return `
+          <div class="focus-card ${tc.card}" data-focus-code="${esc(c.code)}">
+            <div class="focus-card-head">
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.priority_tier || "核心候选")}</span>
+                  <strong style="font-size:15px;">${esc(c.name)}</strong>
+                  <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
+                </div>
+                <div class="stock-cell-sub" style="margin-top:3px;">
+                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}
+                </div>
+              </div>
+              <div class="num" style="text-align:right;">
+                <div class="${pctClass(c.pct_chg)}" style="font-weight:700;font-size:14px;">${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)})</div>
+                <div class="stock-cell-sub">胜率 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
+              </div>
+            </div>
+
+            <div class="focus-price-strip num">
+              <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)}~${Number(pb.buy_zone_high || 0).toFixed(2)}</strong></div>
+              <div><label>第一止盈</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)}</strong></div>
+              <div><label>硬止损价</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)}</strong></div>
+            </div>
+
+            <div class="branch-list">
+              <div class="branch-row strong"><span class="branch-tag">强势</span><span>${esc(pb.open_strong_branch || c.action_plan)}</span></div>
+              <div class="branch-row normal"><span class="branch-tag">回踩</span><span>${esc(pb.open_normal_branch || "")}</span></div>
+              <div class="branch-row abort"><span class="branch-tag">放弃</span><span>${esc(pb.open_abort_branch || "")}</span></div>
+            </div>
+
+            <div class="landmine-chips">
+              ${
+                lm.length
+                  ? lm.map((f) => `<span class="landmine-chip">💣 ${esc(f)}</span>`).join("")
+                  : `<span class="landmine-chip clean">✓ 近21日公告正文无减持/辟谣暗雷</span>`
+              }
+              <span class="reg-tag ${regTagClass(tr.regulation_risk)}" style="margin-left:0;">${esc(tr.regulation_risk || "监管安全")}</span>
+            </div>
+
+            <div class="focus-card-actions">
+              <button class="btn-ghost btn-focus-detail" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">8维体检 &amp; 深读公告</button>
+              <button class="btn-ghost accent btn-focus-watch" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">+ 送入盘中盯盘</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    sec.classList.remove("hidden");
+
+    const map = new Map(top3.map((x) => [x.code, x]));
+    grid.querySelectorAll(".btn-focus-detail").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const item = map.get(btn.getAttribute("data-code"));
+        if (item) openDrawer(item);
+      });
+    });
+    grid.querySelectorAll(".btn-focus-watch").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const code = btn.getAttribute("data-code");
+        if (!code || !state.report) return;
+        btn.disabled = true;
+        btn.textContent = "加入中...";
+        try {
+          const r = await fetch("/api/monitor/add-from-report", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ report_id: state.report.report_id, code }),
+          });
+          if (!r.ok) throw new Error(await r.text());
+          const d = await r.json();
+          btn.textContent = `已入盯盘(${d.total})`;
+          if (typeof window.__refreshWatchBadge === "function") window.__refreshWatchBadge(d.total);
+        } catch {
+          btn.textContent = "加入失败";
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   function applyReport(report) {
     state.report = report;
     state.session = report.session;
@@ -761,6 +1004,7 @@
     renderSentiment(report);
     renderThemes(report.themes);
     renderNotes(report.summary_notes);
+    renderFocusCards(report);
     populateStrategyFilter(report);
     renderWorkspace();
   }
@@ -786,7 +1030,7 @@
     const src = els.selectSource.value;
     setStatus(
       src === "live"
-        ? "正在并行采集东财五池 / 人气榜 / 官方交易所异动监管公告 / F10概念 / 腾讯+新浪双源分时日K与大盘基准指数，请稍候约 5-10 秒..."
+        ? "正在并行采集东财五池 / 人气榜 / 官方交易所公告全文排雷 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 6-12 秒..."
         : "正在运行离线模拟科技主线扫描..."
     );
 
@@ -812,7 +1056,7 @@
       applyReport(data.report);
       const st = data.report.stats || {};
       setStatus(
-        `扫描完成（${data.report.trade_date} ${data.report.session_label}）：召回 ${st.recalled_total || 0} 只 → 科技主线匹配 ${st.tech_matched_total || 0} 只 → 深度分时/日K建模 ${st.deep_analyzed_total || 0} 只 → 精选可买 ${data.report.buyable_picks.length} 只。`
+        `扫描完成（${data.report.trade_date} ${data.report.session_label}）：召回 ${st.recalled_total || 0} 只 → 科技主线匹配 ${st.tech_matched_total || 0} 只 → 8维胜率与公告正文排雷 ${st.deep_analyzed_total || 0} 只 → 精选可买 ${data.report.buyable_picks.length} 只。`
       );
     } catch (err) {
       setStatus(`扫描失败：${err.message}`, true);
@@ -822,6 +1066,116 @@
       els.btnScan.querySelector(".btn-label").textContent = "立即扫描";
     }
   }
+
+  // Optional AI LLM Settings Modal
+  let aiPresets = {};
+  function syncAiDot(active) {
+    state.aiActive = Boolean(active);
+    const dot = document.getElementById("ai-status-dot");
+    if (dot) dot.classList.toggle("active", state.aiActive);
+  }
+
+  async function loadAiConfig(populateModal = false) {
+    try {
+      const res = await fetch("/api/ai/config");
+      const cfg = await res.json();
+      aiPresets = cfg.presets || {};
+      syncAiDot(cfg.active_llm);
+      if (populateModal) {
+        const elEn = document.getElementById("ai-enabled");
+        const elProv = document.getElementById("ai-provider");
+        const elUrl = document.getElementById("ai-base-url");
+        const elMod = document.getElementById("ai-model");
+        const elKey = document.getElementById("ai-api-key");
+        const elSt = document.getElementById("ai-key-status");
+        if (elEn) elEn.checked = Boolean(cfg.enabled);
+        if (elProv) elProv.value = cfg.provider || "deepseek";
+        if (elUrl) elUrl.value = cfg.base_url || "";
+        if (elMod) elMod.value = cfg.model || "";
+        if (elKey) elKey.value = "";
+        if (elSt) {
+          elSt.textContent = cfg.has_api_key
+            ? `已保存本地密钥（${cfg.api_key_masked}），留空则保持不变`
+            : "当前未配置密钥（将自动使用零费用内置公告正文排雷引擎）";
+        }
+      }
+    } catch {
+      // Ignore startup error
+    }
+  }
+
+  function openAiModal() {
+    const mb = document.getElementById("ai-modal-backdrop");
+    const msg = document.getElementById("ai-modal-msg");
+    if (msg) msg.textContent = "";
+    loadAiConfig(true);
+    mb?.classList.remove("hidden");
+  }
+
+  function closeAiModal() {
+    document.getElementById("ai-modal-backdrop")?.classList.add("hidden");
+  }
+
+  document.getElementById("btn-ai-settings")?.addEventListener("click", openAiModal);
+  document.getElementById("btn-ai-close")?.addEventListener("click", closeAiModal);
+  document.getElementById("ai-modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target.id === "ai-modal-backdrop") closeAiModal();
+  });
+  document.getElementById("ai-provider")?.addEventListener("change", (e) => {
+    const p = aiPresets[e.target.value];
+    if (p) {
+      const elUrl = document.getElementById("ai-base-url");
+      const elMod = document.getElementById("ai-model");
+      if (elUrl) elUrl.value = p.base_url;
+      if (elMod) elMod.value = p.model;
+    }
+  });
+  document.getElementById("btn-ai-clear-key")?.addEventListener("click", async () => {
+    const res = await fetch("/api/ai/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: false,
+        provider: document.getElementById("ai-provider")?.value || "deepseek",
+        base_url: document.getElementById("ai-base-url")?.value || "",
+        model: document.getElementById("ai-model")?.value || "",
+        clear_api_key: true,
+      }),
+    });
+    if (res.ok) {
+      await loadAiConfig(true);
+      const msg = document.getElementById("ai-modal-msg");
+      if (msg) msg.textContent = "已清除密钥并切回内置公告正文排雷引擎。";
+    }
+  });
+  document.getElementById("btn-ai-save")?.addEventListener("click", async () => {
+    const msg = document.getElementById("ai-modal-msg");
+    const payload = {
+      enabled: Boolean(document.getElementById("ai-enabled")?.checked),
+      provider: document.getElementById("ai-provider")?.value || "deepseek",
+      base_url: document.getElementById("ai-base-url")?.value || "",
+      model: document.getElementById("ai-model")?.value || "",
+      api_key: document.getElementById("ai-api-key")?.value || "",
+    };
+    try {
+      const res = await fetch("/api/ai/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      syncAiDot(d.active_llm);
+      if (msg) {
+        msg.textContent = d.active_llm
+          ? `保存成功！已接入 ${d.provider} / ${d.model}，打开任意个股抽屉即可使用 AI 深读公告原文。`
+          : "已保存配置（当前将使用内置公告正文排雷引擎，零费用）。";
+      }
+      await loadAiConfig(true);
+    } catch (err) {
+      if (msg) msg.textContent = `保存失败：${err.message}`;
+    }
+  });
 
   // Wire events
   els.btnMidday.addEventListener("click", () => {
@@ -863,7 +1217,10 @@
   els.btnCloseDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDrawer();
+    if (e.key === "Escape") {
+      closeDrawer();
+      closeAiModal();
+    }
   });
 
   els.btnExportMd.addEventListener("click", () => {
@@ -875,8 +1232,9 @@
     window.open(`/api/reports/${encodeURIComponent(state.report.report_id)}/html`, "_blank");
   });
 
-  // Auto-load latest saved report on startup if available
+  // Auto-load latest saved report & AI config on startup
   (async function bootstrap() {
+    loadAiConfig(false);
     try {
       const res = await fetch("/api/reports/latest");
       const data = await res.json();

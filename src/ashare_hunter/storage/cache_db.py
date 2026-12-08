@@ -135,6 +135,27 @@ class HunterDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_nt_reports_date
                     ON national_team_reports(trade_date DESC, generated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS notice_body_cache (
+                    art_code TEXT PRIMARY KEY,
+                    body_text TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS stock_deep_audits (
+                    cache_key TEXT PRIMARY KEY,
+                    code TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -651,6 +672,104 @@ class HunterDatabase:
             if not row:
                 return None
             return NationalTeamReport.model_validate_json(row["payload_json"])
+
+    # ------------------------------------------------------------------
+    # Announcement Full-Body Cache (EastMoney art_code -> clean text)
+    # ------------------------------------------------------------------
+    def get_cached_notice_bodies(self, art_codes: list[str], ttl_days: int = 30) -> dict[str, str]:
+        if not art_codes:
+            return {}
+        cutoff = int(time.time()) - max(ttl_days, 1) * 86400
+        placeholders = ",".join("?" for _ in art_codes)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT art_code, body_text FROM notice_body_cache "
+                f"WHERE art_code IN ({placeholders}) AND updated_at >= ?",
+                (*art_codes, cutoff),
+            ).fetchall()
+            return {r["art_code"]: r["body_text"] for r in rows}
+
+    def upsert_notice_bodies(self, bodies: dict[str, str]) -> None:
+        if not bodies:
+            return
+        now_ts = int(time.time())
+        rows = [(k, v, now_ts) for k, v in bodies.items() if k and v]
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO notice_body_cache (art_code, body_text, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(art_code) DO UPDATE SET
+                    body_text=excluded.body_text,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+
+    # ------------------------------------------------------------------
+    # Local App Settings (e.g. Optional LLM Provider Config)
+    # ------------------------------------------------------------------
+    def get_setting(self, key: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                val = json.loads(row["value_json"])
+                return val if isinstance(val, dict) else None
+            except Exception:
+                return None
+
+    def set_setting(self, key: str, value: dict[str, Any]) -> None:
+        now_ts = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json=excluded.value_json,
+                    updated_at=excluded.updated_at
+                """,
+                (key, json.dumps(value, ensure_ascii=False), now_ts),
+            )
+
+    # ------------------------------------------------------------------
+    # Stock Deep Audit Cache (Rule Body Audit / Optional LLM)
+    # ------------------------------------------------------------------
+    def get_stock_deep_audit(self, cache_key: str, ttl_hours: int = 12) -> dict[str, Any] | None:
+        cutoff = int(time.time()) - max(ttl_hours, 1) * 3600
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM stock_deep_audits WHERE cache_key = ? AND updated_at >= ?",
+                (cache_key, cutoff),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                return json.loads(row["payload_json"])
+            except Exception:
+                return None
+
+    def save_stock_deep_audit(self, cache_key: str, code: str, trade_date: str, mode: str, payload_json: str) -> None:
+        now_ts = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO stock_deep_audits (cache_key, code, trade_date, mode, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                (cache_key, code, trade_date, mode, payload_json, now_ts),
+            )
+
 
 
 

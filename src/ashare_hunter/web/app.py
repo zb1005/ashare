@@ -10,7 +10,8 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ashare_hunter.config import StrategyConfig, load_config
+from ashare_hunter.ai.llm_analyst import LLM_PRESETS, analyze_stock_deep, mask_api_key
+from ashare_hunter.config import LlmConfig, StrategyConfig, load_config
 from ashare_hunter.data.live_provider import LiveMarketDataProvider
 from ashare_hunter.data.mock_provider import MockMarketDataProvider
 from ashare_hunter.engine.scanner import TechLeaderScanner
@@ -23,7 +24,7 @@ from ashare_hunter.etf.reporting import (
     save_etf_markdown_report,
 )
 from ashare_hunter.etf.swing_engine import EtfSwingScanner
-from ashare_hunter.models import SessionType
+from ashare_hunter.models import SessionType, StockDeepAudit
 from ashare_hunter.monitor.copilot import (
     IntradayMonitorService,
     build_watch_items_from_report,
@@ -109,6 +110,22 @@ class MonitorTickRequest(BaseModel):
     simulate: bool = False
     sim_step: int = 1
     notify_webhook: bool = False
+
+
+class LlmConfigUpdateRequest(BaseModel):
+    enabled: bool = False
+    provider: str = "deepseek"
+    base_url: str = "https://api.deepseek.com/v1"
+    model: str = "deepseek-chat"
+    api_key: str = ""
+    clear_api_key: bool = False
+    timeout_sec: int = 25
+
+
+class DeepAuditRequest(BaseModel):
+    report_id: str | None = None
+    code: str
+    force_refresh: bool = False
 
 
 def create_app(config: StrategyConfig | None = None) -> FastAPI:
@@ -550,5 +567,107 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             content=content,
             headers={"Content-Disposition": f'inline; filename="{filename}"'},
         )
+
+    # ------------------------------------------------------------------
+    # Hybrid Notice-Body & Optional LLM Deep Analyst API
+    # ------------------------------------------------------------------
+    def _resolve_llm_config() -> LlmConfig:
+        base = cfg.llm.model_copy()
+        saved = db.get_setting("llm_config")
+        if saved:
+            try:
+                base = LlmConfig.model_validate(saved)
+            except Exception:
+                pass
+        return base
+
+    def _public_llm_payload(llm_cfg: LlmConfig) -> dict[str, Any]:
+        resolved_key = llm_cfg.resolved_api_key()
+        active_llm = bool(llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama"))
+        return {
+            "enabled": llm_cfg.enabled,
+            "active_llm": active_llm,
+            "provider": llm_cfg.provider,
+            "base_url": llm_cfg.resolved_base_url(),
+            "model": llm_cfg.resolved_model(),
+            "has_api_key": bool(resolved_key),
+            "api_key_masked": mask_api_key(resolved_key),
+            "timeout_sec": llm_cfg.timeout_sec,
+            "presets": LLM_PRESETS,
+        }
+
+    @app.get("/api/ai/config")
+    def get_ai_config() -> dict[str, Any]:
+        return _public_llm_payload(_resolve_llm_config())
+
+    @app.post("/api/ai/config")
+    def update_ai_config(req: LlmConfigUpdateRequest) -> dict[str, Any]:
+        prev = _resolve_llm_config()
+        if req.clear_api_key:
+            new_key = ""
+        elif req.api_key.strip():
+            new_key = req.api_key.strip()
+        else:
+            new_key = prev.api_key
+
+        updated = LlmConfig(
+            enabled=req.enabled,
+            provider=(req.provider or "deepseek").strip().lower(),
+            base_url=(req.base_url or "https://api.deepseek.com/v1").strip().rstrip("/"),
+            model=(req.model or "deepseek-chat").strip(),
+            api_key=new_key,
+            timeout_sec=max(8, min(req.timeout_sec, 60)),
+        )
+        db.set_setting("llm_config", updated.model_dump())
+        return _public_llm_payload(updated)
+
+    @app.post("/api/ai/analyze-stock")
+    def analyze_stock_endpoint(req: DeepAuditRequest) -> dict[str, Any]:
+        norm_code = re.sub(r"[^0-9]", "", req.code)[-6:]
+        if len(norm_code) != 6:
+            raise HTTPException(status_code=400, detail="请输入 6 位股票代码")
+
+        report = db.get_report(req.report_id) if req.report_id else db.get_latest_report()
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到扫描报告，请先执行一次个股扫描")
+
+        pool = report.buyable_picks + report.benchmarks + report.popularity_leaders + report.rally_leaders
+        cand = next((c for c in pool if c.code == norm_code), None)
+        if cand is None:
+            raise HTTPException(status_code=404, detail=f"当前报告中未找到标的 {norm_code}")
+
+        llm_cfg = _resolve_llm_config()
+        resolved_key = llm_cfg.resolved_api_key()
+        target_mode = "llm" if (llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama")) else "rule_body_audit"
+        cache_key = f"{report.trade_date}:{norm_code}:{target_mode}:{llm_cfg.resolved_model() if target_mode == 'llm' else 'rule'}"
+
+        if not req.force_refresh:
+            cached = db.get_stock_deep_audit(cache_key, ttl_hours=12)
+            if cached:
+                return {"audit": cached, "cached": True}
+
+        # Fetch live official announcements + full body text (skip network in mock reports if already populated)
+        notices_with_bodies: list[tuple[Any, str]] = []
+        core_highlights: list[str] = []
+        if report.data_source == "live":
+            live_prov = LiveMarketDataProvider(cfg, db=db)
+            notices_with_bodies = live_prov.fetch_stock_recent_announcements_with_bodies(norm_code, days=30, max_items=3)
+            cached_f10 = db.get_cached_concepts([norm_code], ttl_days=cfg.app.f10_cache_ttl_days)
+            if norm_code in cached_f10:
+                core_highlights = cached_f10[norm_code].core_highlights
+        else:
+            notices_with_bodies = [(n, n.body_excerpt or n.title) for n in cand.tradeability.recent_notices]
+
+        audit: StockDeepAudit = analyze_stock_deep(
+            cand=cand,
+            trade_date=report.trade_date,
+            notices_with_bodies=notices_with_bodies,
+            core_highlights=core_highlights,
+            llm_cfg=llm_cfg,
+        )
+        # Only cache if it succeeded in the requested mode (don't cache transient LLM fallback errors)
+        if not audit.warning_note:
+            db.save_stock_deep_audit(cache_key, norm_code, report.trade_date, audit.mode, audit.model_dump_json())
+        return {"audit": audit.model_dump(), "cached": False}
 
     return app
