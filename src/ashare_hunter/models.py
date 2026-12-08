@@ -220,6 +220,10 @@ class MarketSentiment(BaseModel):
     regulation_env: str = "中性可控"       # 宽松活跃 / 中性可控 / 严控异动 / 高压压制
     liquidity_regime: str = "常规均衡"     # 充裕增量 / 常规均衡 / 缩量轮动
     national_team_hint: str = ""          # 联动国家队最新姿态摘要
+    style_regime: str = "科技与顺周期轮动" # 科技主线占优 / 科技与顺周期轮动 / 非科技主线(逆风警示)
+    tech_zt_share_pct: float = 0.0        # 全市场涨停池中科技主线占比 (%)
+    top_non_tech_industries: list[str] = Field(default_factory=list)  # 非科技领涨涨停行业前3
+    style_advice: str = ""                # 全市场风格温度计提示
 
 
 class ThemeHeat(BaseModel):
@@ -252,6 +256,7 @@ class TechnicalMetrics(BaseModel):
     ret_5d_pct: float = 0.0
     ret_20d_pct: float = 0.0
     rps_vs_tech_pct: float = 0.0
+    atr14_pct: float = 0.0          # 14日真实波幅占比(%)，用于策略×波动率分层动态止损
     is_new_high_20d: bool = False
     is_new_high_60d: bool = False
     zt_count_20d: int = 0
@@ -283,6 +288,7 @@ class KeyLevels(BaseModel):
     support_ma10: float = 0.0
     resistance_high: float = 0.0
     stop_loss_ref: float = 0.0
+    stop_loss_rule_tag: str = ""    # 如 "20cm ATR动态止损(6.8%)" / "连板接力紧止损(3.8%)"
 
 
 class VolumeProfile(BaseModel):
@@ -421,6 +427,8 @@ class StockCandidate(BaseModel):
     volume_profile: VolumeProfile = Field(default_factory=VolumeProfile)
     tradeability: TradeabilityAssessment = Field(default_factory=TradeabilityAssessment)
     execution_playbook: ExecutionPlaybook = Field(default_factory=ExecutionPlaybook)
+    continuity_count: int = 1       # 同交易日内连续入选核心池次数（防盘中频繁换血）
+    continuity_tag: str = ""        # 如 "当日核心留存(连续2次)" / "今日新晋"
 
 
 class LadderTier(BaseModel):

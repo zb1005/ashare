@@ -130,6 +130,82 @@ class TechLeaderScanner:
             tiers.append(LadderTier(boards=boards, stocks=rows[:12]))
         return tiers
 
+    def _load_today_core_memory(self, trade_date: str, data_source: str) -> tuple[dict[str, int], int]:
+        """Count how many earlier scans on the same trade_date placed each stock in Top-8 buyable or benchmarks."""
+        if self.db is None:
+            return {}, 0
+        counts: dict[str, int] = defaultdict(int)
+        prev_scans = 0
+        try:
+            metas = self.db.list_reports(limit=12)
+            for m in metas:
+                if m.get("trade_date") != trade_date or m.get("data_source") != data_source:
+                    continue
+                rep = self.db.get_report(m["report_id"])
+                if rep is None:
+                    continue
+                prev_scans += 1
+                seen_in_rep: set[str] = set()
+                for c in list(rep.buyable_picks[:8]) + list(rep.benchmarks[:4]):
+                    if c.code not in seen_in_rep:
+                        counts[c.code] += 1
+                        seen_in_rep.add(c.code)
+                if prev_scans >= 5:
+                    break
+        except Exception:
+            return {}, 0
+        return dict(counts), prev_scans
+
+    def _evaluate_style_regime(
+        self,
+        snapshot: MarketSnapshot,
+        stock_matches: dict[str, ThemeMatchResult],
+        sentiment: Any,
+    ) -> None:
+        """Whole-market style radar: detect whether today's real money is in Tech vs Non-Tech sectors."""
+        from collections import Counter
+
+        zt_items = snapshot.zt_pool or []
+        total_zt = len(zt_items)
+        tech_zt = 0
+        non_tech_ind: Counter[str] = Counter()
+        for item in zt_items:
+            tm = stock_matches.get(item.code)
+            if tm and tm.is_tech:
+                tech_zt += 1
+            else:
+                ind = (item.industry or "").strip()
+                if ind and ind not in ("其他", "综合"):
+                    non_tech_ind[ind] += 1
+
+        # In mock mode, synthetic breadth ZT codes 609xxx have industry="电子" (which is tech-adjacent)
+        if snapshot.data_source == "mock":
+            tech_zt += sum(1 for item in zt_items if item.industry == "电子" and item.code not in stock_matches)
+
+        tech_share = round((tech_zt / max(total_zt, 1)) * 100.0, 1) if total_zt > 0 else 35.0
+        top_non_tech = [ind for ind, _ in non_tech_ind.most_common(3)]
+        tech_idx_spread = round(((sentiment.cyb_pct + sentiment.kc50_pct) / 2.0) - sentiment.sh_pct, 2)
+
+        if tech_share >= 36.0 or (tech_share >= 26.0 and tech_idx_spread >= 0.7):
+            regime = "科技主线占优"
+            advice = f"全市场涨停中科技占比 {tech_share:.0f}%（双创相对上证 {tech_idx_spread:+.2f}%），处于科技顺风周期，聚焦前排核心。"
+        elif total_zt >= 15 and tech_share < 22.0 and tech_idx_spread <= 0.2:
+            regime = "非科技主线(逆风警示)"
+            dom = "、".join(top_non_tech[:3]) if top_non_tech else "周期/红利/消费"
+            advice = (
+                f"⚠️ 今日市场涨停集中在【{dom}】，科技仅占 {tech_share:.0f}%（双创相对上证 {tech_idx_spread:+.2f}%）！"
+                f"逆风格硬做科技易吃面，建议严控仓位/空仓观察，或切至「ETF 波段」把握领涨非科技板块。"
+            )
+        else:
+            regime = "科技与顺周期轮动"
+            dom_part = f"（非科技活跃：{'、'.join(top_non_tech[:2])}）" if top_non_tech else ""
+            advice = f"全市场科技涨停占比 {tech_share:.0f}%{dom_part}，属板块快速轮动市，只做前排核心低吸/承接，忌追后排跟风。"
+
+        sentiment.style_regime = regime
+        sentiment.tech_zt_share_pct = tech_share
+        sentiment.top_non_tech_industries = top_non_tech
+        sentiment.style_advice = advice
+
     def run_scan(
         self,
         session: SessionType,
@@ -142,6 +218,18 @@ class TechLeaderScanner:
         """Execute end-to-end scan and return a structured ScanReport."""
         # 1. Fetch base market snapshot
         snapshot = self.provider.fetch_market_snapshot(session=session, trade_date=trade_date)
+
+        # 1b. Load earlier same-day core stocks so intraday re-scans never silently drop established leaders
+        prev_core_counts, prev_scan_count = self._load_today_core_memory(snapshot.trade_date, snapshot.data_source)
+        missing_core = [c for c in prev_core_counts if c not in snapshot.quotes]
+        if missing_core and hasattr(self.provider, "fetch_batch_quotes"):
+            try:
+                extra_quotes = self.provider.fetch_batch_quotes(missing_core[:20])
+                for code, q in extra_quotes.items():
+                    if code not in snapshot.quotes:
+                        snapshot.quotes[code] = q
+            except Exception:
+                pass
 
         # 2. Evaluate market sentiment cycle
         sentiment = evaluate_market_sentiment(snapshot)
@@ -159,6 +247,9 @@ class TechLeaderScanner:
         for code in all_quote_codes:
             q = snapshot.quotes[code]
             stock_matches[code] = match_stock_themes(q, concepts_map.get(code), self.config.themes)
+
+        # 4b. Whole-market Style Regime Radar (Tech vs Non-Tech)
+        self._evaluate_style_regime(snapshot, stock_matches, sentiment)
 
         # 5. Compute tech theme heat radar
         theme_heats = compute_theme_heat(snapshot, stock_matches, self.config)
@@ -181,7 +272,7 @@ class TechLeaderScanner:
             q = snapshot.quotes.get(code)
             if not q:
                 continue
-            has_gene = (code in zt_map) or (code in zb_map) or (code in qs_map) or (code in pop_map)
+            has_gene = (code in zt_map) or (code in zb_map) or (code in qs_map) or (code in pop_map) or (code in prev_core_counts)
             if not self._passes_universe_filter(
                 q,
                 session,
@@ -192,14 +283,15 @@ class TechLeaderScanner:
                 continue
             tech_pool_codes.append(code)
 
-        # Prioritize top 55 tech stocks by preliminary activity so minute+daily enrichment stays ultra-fast
+        # Prioritize top 55 tech stocks by preliminary activity + same-day continuity lock
         def _prelim_rank(code: str) -> float:
             q = snapshot.quotes[code]
             p = pop_map.get(code)
             bonus = 40.0 if code in zt_map else (25.0 if code in zb_map else (15.0 if code in qs_map else 0.0))
             pop_b = max(0.0, 50.0 - p.rank * 0.5) if p else 0.0
             amt_part = min(q.amount_yi * 8.0, 40.0) if session == SessionType.AUCTION else min(q.amount_yi, 60.0) * 0.6
-            return bonus + pop_b + q.pct_chg * 2.5 + amt_part
+            cont_b = min(prev_core_counts.get(code, 0) * 14.0, 28.0)
+            return bonus + pop_b + q.pct_chg * 2.5 + amt_part + cont_b
 
         tech_pool_codes.sort(key=_prelim_rank, reverse=True)
         selected_for_tech = tech_pool_codes[:55]
@@ -349,6 +441,14 @@ class TechLeaderScanner:
             if stat_src and stat_src.zt_stat_days > 0 and stat_src.zt_stat_count > 0:
                 zt_stat_label = f"{stat_src.zt_stat_days}天{stat_src.zt_stat_count}板"
 
+            prior_hits = prev_core_counts.get(code, 0)
+            cont_count = prior_hits + 1
+            cont_tag = (
+                f"核心留存(连续{cont_count}次)"
+                if prior_hits >= 1
+                else ("盘中新晋" if prev_scan_count >= 1 else "")
+            )
+
             candidate = StockCandidate(
                 code=code,
                 name=q.name,
@@ -390,20 +490,30 @@ class TechLeaderScanner:
                 volume_profile=vol_profile,
                 tradeability=tradeability,
                 execution_playbook=playbook,
+                continuity_count=cont_count,
+                continuity_tag=cont_tag,
             )
             all_candidates.append(candidate)
 
-        # 9. Partition & rank buyable picks using Priority Tier + Win-Rate-weighted feasibility
+        # 9. Partition & rank buyable picks using Priority Tier + Win-Rate + Intraday Continuity Cushion
         limits = self.config.scoring.output_limits
 
         priority_rank = {"S级核心焦点": 4, "A级优选执行": 3, "B级轻仓试错": 2, "情绪风向标": 1, "放弃观望": 0}
         verdict_tier = {"优选可做": 2, "谨慎试错": 1, "建议放弃": 0}
         buyable_all = [c for c in all_candidates if c.buyable]
+
+        def _stability_cushion(c: StockCandidate) -> float:
+            # Healthy stocks retained from earlier scans today get a gentle +2.2~+5.0 anti-churn buffer
+            # so brief 2-minute noise from another ticker doesn't violently shuffle the Top core list.
+            if c.continuity_count <= 1 or c.tradeability.verdict == "建议放弃":
+                return 0.0
+            return min((c.continuity_count - 1) * 2.5, 5.0)
+
         buyable_all.sort(
             key=lambda c: (
                 priority_rank.get(c.execution_playbook.priority_tier, 0),
                 verdict_tier.get(c.tradeability.verdict, 0),
-                c.score.composite_score * 0.55 + c.tradeability.win_rate_score * 0.45,
+                c.score.composite_score * 0.55 + c.tradeability.win_rate_score * 0.45 + _stability_cushion(c),
             ),
             reverse=True,
         )
@@ -411,13 +521,13 @@ class TechLeaderScanner:
 
         popularity_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.popularity_score * 0.70 + c.tradeability.win_rate_score * 0.30, c.score.composite_score),
+            key=lambda c: (c.score.popularity_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_cushion(c) * 0.6, c.score.composite_score),
             reverse=True,
         )[: limits.top_popularity]
 
         rally_leaders = sorted(
             buyable_all,
-            key=lambda c: (c.score.rally_score * 0.70 + c.tradeability.win_rate_score * 0.30, c.score.composite_score),
+            key=lambda c: (c.score.rally_score * 0.70 + c.tradeability.win_rate_score * 0.30 + _stability_cushion(c) * 0.6, c.score.composite_score),
             reverse=True,
         )[: limits.top_rally]
 
@@ -443,6 +553,7 @@ class TechLeaderScanner:
         high_wr_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "优选可做")
         caution_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "谨慎试错")
         avoid_cnt = sum(1 for c in buyable_picks if c.tradeability.verdict == "建议放弃")
+        retained_cnt = sum(1 for c in buyable_picks if c.continuity_count >= 2)
         report = ScanReport(
             report_id=report_id,
             generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
@@ -468,6 +579,7 @@ class TechLeaderScanner:
                 "high_winrate_count": high_wr_cnt,
                 "caution_count": caution_cnt,
                 "avoid_count": avoid_cnt,
+                "retained_core_count": retained_cnt,
                 "benchmark_total": len(benchmarks),
             },
         )
@@ -491,6 +603,8 @@ class TechLeaderScanner:
             notes.append(
                 "当前处于盘前/集合竞价时段（两市尚未正式开盘成交），量能与买点筛选将在 09:30 开盘后自动生效；如需查看上一交易日复盘与执行卡，请在下方「历史复盘」中一键载入。"
             )
+        if getattr(sentiment, "style_advice", ""):
+            notes.append(f"全市场风格雷达（{sentiment.style_regime}）：{sentiment.style_advice}")
         notes.append(
             f"情绪与监管定调：{sentiment.stage}（{sentiment.score}分）· 监管【{sentiment.regulation_env}】· "
             f"高度【{sentiment.height_regime}】· 晋级率 {sentiment.promotion_rate_pct:.0f}% · 流动性【{sentiment.liquidity_regime}】 — {sentiment.position_advice}"

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v8" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207v9" />
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,8 @@
 
       <!-- Intraday Monitor Controls -->
       <div id="monitor-controls" class="controls-group hidden">
-        <button id="btn-mon-import" class="btn-ghost accent" type="button">导入最新选股</button>
+        <button id="btn-mon-import" class="btn-ghost accent" type="button" title="用最新选股刷新盯盘池（自动保留手动自选、已锁定与持仓股）">导入最新选股</button>
+        <button id="btn-mon-merge" class="btn-ghost" type="button" title="保留当前盯盘池全部标的，仅增补最新扫描核心焦点与更新锚点">增量增补</button>
 
         <select id="mon-interval-select" class="ctrl-select" aria-label="刷新频率">
           <option value="5">每 5 秒刷新</option>
@@ -179,11 +180,14 @@
               <button class="tab-btn" data-tab="history" role="tab" type="button">
                 历史复盘
               </button>
+              <button class="tab-btn" data-tab="journal" role="tab" type="button" title="按策略统计已存档选股的 T+1 / T+3 真实涨跌幅与胜率">
+                实盘绩效验证
+              </button>
             </nav>
 
             <div class="filter-tools" id="table-filters">
               <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
-              <select id="verdict-filter" class="ctrl-select compact" aria-label="按胜率结论筛选">
+              <select id="verdict-filter" class="ctrl-select compact" aria-label="按风控结论筛选">
                 <option value="all">全部可做性结论</option>
                 <option value="good">仅看优选可做</option>
                 <option value="playable">优选可做 + 谨慎试错</option>
@@ -192,7 +196,7 @@
                 <option value="all">全部买点策略</option>
               </select>
               <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
-                <option value="winrate">按胜率+综合优选</option>
+                <option value="winrate">按合规分+综合优选</option>
                 <option value="composite">按双轨综合分</option>
                 <option value="popularity">按人气分</option>
                 <option value="rally">按领涨分</option>
@@ -251,6 +255,7 @@
               <select id="mon-filter-signal" class="ctrl-select compact" aria-label="按实时指令筛选">
                 <option value="all">全部跟踪标的</option>
                 <option value="actionable">仅看触发买点 / 准备介入</option>
+                <option value="locked">仅看已锁定 / 持仓</option>
                 <option value="manual">仅看手动自选股</option>
                 <option value="holding">仅看已标记持仓</option>
                 <option value="risk">仅看预警 / 破位放弃</option>
@@ -551,9 +556,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261207v8"></script>
-  <script src="/static/etf.js?v=20261207v8"></script>
-  <script src="/static/national_team.js?v=20261207v8"></script>
-  <script src="/static/monitor.js?v=20261207v8"></script>
+  <script src="/static/app.js?v=20261207v9"></script>
+  <script src="/static/etf.js?v=20261207v9"></script>
+  <script src="/static/national_team.js?v=20261207v9"></script>
+  <script src="/static/monitor.js?v=20261207v9"></script>
 </body>
 </html>

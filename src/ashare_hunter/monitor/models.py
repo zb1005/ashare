@@ -36,9 +36,10 @@ class WatchItem(BaseModel):
     plan_action_text: str = ""
     plan_volume_guide: str = ""
 
-    # User personal holding state (optional, enables live take-profit / stop-loss copilot!)
+    # User personal holding & lock state
     holding: bool = False
     cost_price: float = 0.0
+    locked: bool = False                # 锁定标的：重新导入最新选股时永不被替换
     notes: str = ""
     added_at: str = ""
 
@@ -75,12 +76,17 @@ class LiveSignalItem(BaseModel):
     volume_status_label: str = "观察中"
     pnl_pct: float | None = None        # 若用户标记了持仓成本，实时盈亏%
 
-    # Real-time Copilot Decision
+    # Real-time Copilot Decision + Anti-Flicker Stability & 9:20-9:25 Auction Trajectory
     signal_code: str = "WAIT"           # BUY_NOW | READY | HOLD | TAKE_PROFIT | AVOID_CHASE | ABORT | BENCHMARK_OK | BENCHMARK_WARN
     signal_label: str = "等待确认"
     urgency: str = "normal"             # high | medium | warn | danger | normal
     guidance: str = ""                  # 当下最及时的一句话具体操作指导
     suggested_price_range: str = ""     # e.g. "18.30~18.65"
+    signal_stability_ticks: int = 1     # 当前信号连续稳态确认次数
+    signal_locked: bool = False         # 是否处于买点防抖稳态锁定期（防止10秒内反复闪烁）
+    stability_note: str = ""            # 稳态防抖/确认状态说明
+    auction_trend: str = ""             # 9:20-9:25 竞价动态轨迹研判（阶梯抢筹 / 撤单砸盘预警 / 竞价平稳）
+    auction_points: list[dict[str, float | str]] = Field(default_factory=list)
     checks: list[ConditionCheck] = Field(default_factory=list)
     intraday_points: list[dict[str, float | str]] = Field(default_factory=list)
     updated_at: str = ""
@@ -107,6 +113,8 @@ class MonitorTickReport(BaseModel):
     indices: list[IndexQuote] = Field(default_factory=list)
     benchmark_health: str = "正常"      # 稳固 / 分化 / 走弱警告 / 无风向标
     benchmark_summary: str = ""
+    market_breadth_warn: bool = False   # 大盘/双创实时跳水预警（防T+1诱多）
+    market_breadth_note: str = ""
     items: list[LiveSignalItem] = Field(default_factory=list)
     benchmarks: list[LiveSignalItem] = Field(default_factory=list)
     new_alerts: list[MonitorAlert] = Field(default_factory=list)

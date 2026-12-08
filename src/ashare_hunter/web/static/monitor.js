@@ -40,6 +40,7 @@
 
     btnSendToMonitor: document.getElementById("btn-send-to-monitor"),
     btnMonImport: document.getElementById("btn-mon-import"),
+    btnMonMerge: document.getElementById("btn-mon-merge"),
     monIntervalSelect: document.getElementById("mon-interval-select"),
     btnMonToggle: document.getElementById("btn-mon-toggle"),
     btnMonRefresh: document.getElementById("btn-mon-refresh"),
@@ -303,12 +304,18 @@
 
     if (!els.monBenchmarksBody) return;
     const bms = tick.benchmarks || [];
+    const breadthHtml =
+      tick.market_breadth_warn && tick.market_breadth_note
+        ? `<div style="margin-bottom:8px;padding:7px 10px;border-radius:6px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);font-size:12px;color:#fca5a5;">${esc(tick.market_breadth_note)}</div>`
+        : "";
+
     if (!bms.length) {
-      els.monBenchmarksBody.innerHTML = `<div class="empty-inline">${esc(tick.benchmark_summary || "当前未跟踪板块情绪风向标。")}</div>`;
+      els.monBenchmarksBody.innerHTML = `${breadthHtml}<div class="empty-inline">${esc(tick.benchmark_summary || "当前未跟踪板块情绪风向标。")}</div>`;
       return;
     }
 
     els.monBenchmarksBody.innerHTML = `
+      ${breadthHtml}
       <div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">${esc(tick.benchmark_summary)}</div>
       <div class="bm-list">
         ${bms
@@ -365,6 +372,8 @@
     let filtered = allItems;
     if (monState.filterSignal === "actionable") {
       filtered = allItems.filter((x) => ["BUY_NOW", "READY"].includes(x.signal_code));
+    } else if (monState.filterSignal === "locked") {
+      filtered = allItems.filter((x) => x.watch.locked || x.watch.holding);
     } else if (monState.filterSignal === "manual") {
       filtered = allItems.filter((x) => x.watch.source_session === "manual");
     } else if (monState.filterSignal === "holding") {
@@ -375,8 +384,12 @@
 
     if (els.monWatchCount) {
       const manualCnt = allItems.filter((x) => x.watch.source_session === "manual").length;
+      const lockedCnt = allItems.filter((x) => x.watch.locked).length;
+      const extras = [];
+      if (manualCnt > 0) extras.push(`${manualCnt} 只自选`);
+      if (lockedCnt > 0) extras.push(`${lockedCnt} 只已锁定`);
       els.monWatchCount.textContent = allItems.length
-        ? `（显示 ${filtered.length} / 共 ${allItems.length} 只${manualCnt > 0 ? `，含 ${manualCnt} 只手动自选` : ""}）`
+        ? `（显示 ${filtered.length} / 共 ${allItems.length} 只${extras.length ? `，含 ${extras.join(" · ")}` : ""}）`
         : "";
     }
 
@@ -425,6 +438,9 @@
         const manualBadge = isManual
           ? `<span class="pill" style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.35);">★ 自选</span>`
           : "";
+        const lockBadge = w.locked
+          ? `<span class="pill" style="background:rgba(20,184,166,0.18);color:#2dd4bf;border:1px solid rgba(20,184,166,0.35);">🔒 已锁定</span>`
+          : "";
         const holdingBadge = w.holding
           ? `<span class="pill" style="background:rgba(56,189,248,0.18);color:#7dd3fc;">已持仓 成本 ${Number(w.cost_price || 0).toFixed(2)}${
               item.pnl_pct !== null && item.pnl_pct !== undefined
@@ -446,6 +462,25 @@
           .map((s) => `<option value="${esc(s)}" ${s === w.buy_strategy ? "selected" : ""}>${esc(s)}</option>`)
           .join("");
 
+        const aucPts = item.auction_points || [];
+        const aucTrail =
+          aucPts.length >= 2
+            ? aucPts
+                .slice(-4)
+                .map((pt) => `${String(pt.t || "").slice(0, 5)} ${fmtSigned(pt.pct, 1)}`)
+                .join(" → ")
+            : "";
+        const auctionTraceHtml = item.auction_trend
+          ? `<div style="margin:6px 0 0;padding:5px 8px;border-radius:5px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.22);font-size:11px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span style="color:var(--amber);font-weight:600;">9:20–9:25 竞价轨迹：${esc(item.auction_trend)}</span>
+              ${aucTrail ? `<span class="num" style="color:var(--text-secondary);">${esc(aucTrail)}</span>` : ""}
+            </div>`
+          : "";
+
+        const stabilityHtml = item.stability_note
+          ? `<div style="margin-top:4px;font-size:11px;color:${item.signal_locked ? "#2dd4bf" : "var(--muted)"};">${item.signal_locked ? "🛡️ " : ""}${esc(item.stability_note)}</div>`
+          : "";
+
         return `
           <article class="mon-card ${cardSignalBorderClass(item.signal_code)}" data-code="${esc(code)}">
             <div class="mon-card-head">
@@ -453,6 +488,7 @@
                 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                   <span style="font-size:16px;font-weight:700;">${esc(w.name)}</span>
                   <span class="num" style="font-size:12px;color:var(--muted);">${esc(code)}</span>
+                  ${lockBadge}
                   ${manualBadge}
                   <span class="pill pill-strat">${esc(w.buy_strategy || "核心跟踪")}</span>
                   ${holdingBadge}
@@ -474,6 +510,7 @@
             </div>
 
             ${buildIntradaySparkline(item.intraday_points, w.plan_stop_loss)}
+            ${auctionTraceHtml}
 
             <div class="guidance-banner">
               <div><strong style="color:var(--amber);">即时操作指导：</strong>${esc(item.guidance)}</div>
@@ -482,6 +519,7 @@
                   ? `<div style="margin-top:4px;font-size:12px;color:var(--cyan);">执行/参考价位：<strong class="num">${esc(item.suggested_price_range)}</strong></div>`
                   : ""
               }
+              ${stabilityHtml}
             </div>
 
             <div class="checks-grid">
@@ -519,6 +557,9 @@
 
             <div class="mon-card-actions">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn-ghost btn-toggle-lock" data-code="${esc(code)}" data-locked="${w.locked ? "1" : "0"}" type="button" style="font-size:11px;padding:4px 9px;${w.locked ? "color:#2dd4bf;border-color:rgba(20,184,166,0.45);" : ""}" title="锁定后，重新导入最新选股时绝不替换此标的">
+                  ${w.locked ? "🔓 取消锁定" : "🔒 锁定标的"}
+                </button>
                 <button class="btn-ghost btn-toggle-hold" data-code="${esc(code)}" type="button" style="font-size:11px;padding:4px 9px;">
                   ${w.holding ? "修改持仓/策略" : "设置持仓/策略"}
                 </button>
@@ -560,6 +601,31 @@
       .join("");
 
     // Bind dynamic card buttons
+    els.monCardsGrid.querySelectorAll(".btn-toggle-lock").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const c = btn.getAttribute("data-code");
+        const nextLocked = btn.getAttribute("data-locked") !== "1";
+        btn.disabled = true;
+        try {
+          const resp = await fetch(`/api/monitor/watchlist/${encodeURIComponent(c)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ locked: nextLocked }),
+          });
+          if (!resp.ok) throw new Error(await resp.text());
+          if (monState.tick && Array.isArray(monState.tick.items)) {
+            const target = monState.tick.items.find((x) => x.watch && x.watch.code === c);
+            if (target) target.watch.locked = nextLocked;
+            renderBattleCards(monState.tick);
+          }
+          setStatus(`已${nextLocked ? "锁定" : "解锁"} ${c}：${nextLocked ? "重新导入选股时将持久保留此标的" : "已恢复可随最新选股更新"}。`);
+        } catch (err) {
+          btn.disabled = false;
+          setStatus(`锁定设置失败：${err.message}`, true);
+        }
+      });
+    });
+
     els.monCardsGrid.querySelectorAll(".btn-toggle-hold").forEach((btn) => {
       btn.addEventListener("click", () => {
         const c = btn.getAttribute("data-code");
@@ -711,9 +777,13 @@
     }, secs * 1000);
   }
 
-  async function importLatestToMonitor(autoSwitch = false) {
+  async function importLatestToMonitor(autoSwitch = false, { mergeMode = false } = {}) {
     try {
-      setStatus("正在导入最新竞价/午盘/收盘选股计划与量能锚点到盘中盯盘池（自动保留手动自选股）...");
+      setStatus(
+        mergeMode
+          ? "正在增量增补最新核心选股（保留当前盯盘池全部标的并更新锚点）..."
+          : "正在导入最新竞价/午盘/收盘选股计划与量能锚点（自动保留手动自选、已锁定与持仓股）..."
+      );
       const resp = await fetch("/api/monitor/import-latest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -723,6 +793,8 @@
           max_benchmarks: 3,
           replace_all: true,
           keep_manual: true,
+          keep_locked: true,
+          merge_mode: mergeMode,
         }),
       });
       if (!resp.ok) {
@@ -734,8 +806,10 @@
         throw new Error(msg || `HTTP ${resp.status}`);
       }
       const data = await resp.json();
-      const totalItems = (data.items || []).length;
-      const manualKept = (data.items || []).filter((x) => x.source_session === "manual").length;
+      const allItems = data.items || [];
+      const totalItems = allItems.length;
+      const manualKept = allItems.filter((x) => x.source_session === "manual").length;
+      const lockedKept = allItems.filter((x) => x.locked).length;
       updateWatchBadge(totalItems);
       monState.simStep = 0;
       if (els.btnMonSim) els.btnMonSim.textContent = "演练模拟";
@@ -743,10 +817,13 @@
         switchMode("monitor");
       }
       await runTick({ simulate: false });
+      const keptNotes = [];
+      if (manualKept > 0) keptNotes.push(`${manualKept} 只自选`);
+      if (lockedKept > 0) keptNotes.push(`${lockedKept} 只已锁定`);
       setStatus(
-        `已导入【${data.source_label}】共 ${data.imported_count} 只标的（含板块风向标与量能锚点${
-          manualKept > 0 ? `，已自动保留 ${manualKept} 只手动自选股` : ""
-        }）。`
+        `${mergeMode ? "已增量融合" : "已导入"}【${data.source_label}】现共跟踪 ${totalItems} 只标的${
+          keptNotes.length ? `（已保留 ${keptNotes.join("、")}）` : ""
+        }。`
       );
     } catch (err) {
       setStatus(`导入盯盘池失败：${err.message}`, true);
@@ -843,8 +920,9 @@
   els.btnModeTeam?.addEventListener("click", () => switchMode("team"));
 
   // Bind Monitor actions
-  els.btnSendToMonitor?.addEventListener("click", () => importLatestToMonitor(true));
-  els.btnMonImport?.addEventListener("click", () => importLatestToMonitor(false));
+  els.btnSendToMonitor?.addEventListener("click", () => importLatestToMonitor(true, { mergeMode: false }));
+  els.btnMonImport?.addEventListener("click", () => importLatestToMonitor(false, { mergeMode: false }));
+  els.btnMonMerge?.addEventListener("click", () => importLatestToMonitor(false, { mergeMode: true }));
 
   els.btnMonToggle?.addEventListener("click", () => {
     if (monState.polling) {

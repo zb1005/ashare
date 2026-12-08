@@ -519,23 +519,37 @@ def evaluate_etf_swing_plan(
         and m.rsi14 <= 72.0
         and m.vol_ratio_5d >= 1.05
     )
+    is_falling_knife = (
+        m.ret_20d_pct <= -12.0
+        and m.ma20_slope_pct <= -1.8
+        and m.macd_signal == "死叉偏弱"
+        and p < m.ma5 * 0.992
+    )
+    if is_falling_knife:
+        risks.append(f"近20日深度阴跌 ({m.ret_20d_pct:.1f}%) 且 MACD 死叉未站回 MA5，严防基本面/趋势破位接飞刀")
+
     is_left_oversold = (
-        (m.rsi14 <= 38.0 or m.boll_pos_pct <= 16.0 or (m.pos_60d_pct <= 22.0 and m.bias_ma20_pct <= -3.0))
+        not is_falling_knife
+        and (m.rsi14 <= 38.0 or m.boll_pos_pct <= 16.0 or (m.pos_60d_pct <= 22.0 and m.bias_ma20_pct <= -3.0))
         and m.volume_grade != "放量破位"
         and quote.pct_chg >= -1.8
         and (quote.pct_chg >= -0.6 or m.vol_ratio_prev1d <= 0.90 or m.macd_signal == "绿柱缩短")
     )
     is_box_bottom = (
-        m.pos_60d_pct <= 36.0
+        not is_falling_knife
+        and m.pos_60d_pct <= 36.0
         and m.rsi14 <= 46.0
         and m.volume_grade != "放量破位"
         and quote.pct_chg >= -1.6
         and (quote.pct_chg >= -0.8 or m.vol_ratio_5d <= 0.85)
     )
     is_weak_downtrend = (
-        p < m.ma20 * 0.985
-        and m.ma20_slope_pct < -0.3
-        and (quote.pct_chg < -0.8 or m.volume_grade == "放量破位")
+        is_falling_knife
+        or (
+            p < m.ma20 * 0.985
+            and m.ma20_slope_pct < -0.3
+            and (quote.pct_chg < -0.8 or m.volume_grade == "放量破位")
+        )
     )
 
     if is_overheated:
@@ -562,6 +576,10 @@ def evaluate_etf_swing_plan(
         signal_side = "左侧低吸"
         signal_label = "箱体下沿低吸"
         actionable = True
+    elif is_falling_knife:
+        signal_side = "弱势回避"
+        signal_label = "超跌阴跌(防接飞刀)"
+        actionable = False
     elif p >= m.ma20 and m.ma20_slope_pct > 0.1:
         signal_side = "持有观望"
         signal_label = "趋势持有勿追高"

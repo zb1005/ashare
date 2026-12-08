@@ -164,6 +164,12 @@
       ? "danger"
       : "";
     const liqCls = s.liquidity_regime === "充裕增量" ? "good" : s.liquidity_regime === "缩量轮动" ? "warn" : "";
+    const styleCls =
+      s.style_regime === "科技主线占优"
+        ? "good"
+        : String(s.style_regime || "").includes("非科技")
+        ? "danger"
+        : "warn";
 
     els.sentimentBody.innerHTML = `
       <div class="mood-headline">
@@ -181,11 +187,17 @@
         <div class="kpi-cell"><label>两市成交额</label><strong class="num">${Number(s.market_amount_yi || 0) > 0 ? Number(s.market_amount_yi).toFixed(0) + "亿" : Number(s.yzt_win_rate_pct).toFixed(0) + "%胜"}</strong></div>
       </div>
       <div class="env-badges-strip">
+        <span class="env-badge ${styleCls}" title="全市场涨停池科技主线占比与双创相对强弱">市场风格：<b>${esc(s.style_regime || "科技与顺周期轮动")}${s.tech_zt_share_pct > 0 ? ` (${Number(s.tech_zt_share_pct).toFixed(0)}%科技)` : ""}</b></span>
         <span class="env-badge ${regCls}">监管环境：<b>${esc(s.regulation_env || "中性可控")}</b></span>
         <span class="env-badge ${htCls}">高度生态：<b>${esc(s.height_regime || `${s.max_lbc}板`)}</b></span>
         <span class="env-badge ${liqCls}">量能水位：<b>${esc(s.liquidity_regime || "常规均衡")}</b></span>
         ${s.national_team_hint ? `<span class="env-badge good">国家队：<b>${esc(s.national_team_hint)}</b></span>` : ""}
       </div>
+      ${
+        String(s.style_regime || "").includes("非科技") && s.style_advice
+          ? `<div style="margin:6px 0;padding:7px 10px;border-radius:6px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);font-size:12px;color:#fca5a5;">${esc(s.style_advice)}</div>`
+          : ""
+      }
       <p class="position-advice"><strong>仓位建议：</strong>${esc(s.position_advice)}</p>
     `;
   }
@@ -347,6 +359,13 @@
         const verdictTxt = tr.verdict || "谨慎试错";
         const wrScore = tr.win_rate_score ?? 65;
         const regTxt = tr.regulation_risk || "监管安全";
+        const contPill = c.continuity_tag
+          ? `<span class="pill" style="${
+              c.continuity_count >= 2
+                ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
+                : "background:rgba(148,163,184,0.12);color:var(--muted);"
+            }font-size:10px;padding:1px 5px;">${esc(c.continuity_tag)}</span>`
+          : "";
         return `
         <tr data-code="${esc(c.code)}">
           <td class="num flat">${idx + 1}</td>
@@ -354,6 +373,7 @@
             <div class="stock-cell-name">
               <span>${esc(c.name)}</span>
               <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
+              ${contPill}
             </div>
             <div class="stock-cell-sub">${esc(boardTag)} · ${esc((c.matched_concepts || []).slice(0, 3).join(" / "))}</div>
           </td>
@@ -367,10 +387,10 @@
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
               ${(tr.landmine_flags || []).length ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
-            <div class="stock-cell-sub num">
-              胜率 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}
+            <div class="stock-cell-sub num" title="8维规则合规度分，非历史统计胜率；真实T+1/T+3统计请看「实盘绩效验证」">
+              合规分 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}
             </div>
-            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}</div>` : ""}
+            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}${c.key_levels?.stop_loss_rule_tag ? ` (${esc(c.key_levels.stop_loss_rule_tag.split("(")[0])})` : ""}</div>` : ""}
           </td>
           <td>
             <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
@@ -384,7 +404,7 @@
           <td class="num">
             <div>
               ${Number(c.amount_yi).toFixed(1)}亿
-              ${c.volume_profile?.volume_grade ? `<span class="vol-pill ${["健康放量", "温和放量"].includes(c.volume_profile.volume_grade) ? "ok" : ["爆量分歧", "天量滞涨"].includes(c.volume_profile.volume_grade) ? "warn" : "mid"}">${esc(c.volume_profile.volume_grade)}</span>` : ""}
+              ${c.volume_profile?.volume_grade ? `<span class="vol-pill ${["健康放量", "温和放量", "竞价达标"].includes(c.volume_profile.volume_grade) ? "ok" : ["爆量分歧", "天量滞涨", "竞价爆量"].includes(c.volume_profile.volume_grade) ? "warn" : "mid"}">${esc(c.volume_profile.volume_grade)}</span>` : ""}
             </div>
             <div class="stock-cell-sub">
               ${isMidday ? "折全天 " + Number(c.est_amount_yi).toFixed(1) + "亿" : "换手 " + Number(c.turnover_pct).toFixed(1) + "%"}
@@ -473,7 +493,7 @@
       state.history = [];
     }
     if (!state.history.length) {
-      els.workspaceBody.innerHTML = '<div class="empty-state"><p class="empty-title">暂无历史扫描存档</p><p class="empty-desc">每次午盘或收盘扫描都会自动持久化至本地 SQLite 数据库。</p></div>';
+      els.workspaceBody.innerHTML = '<div class="empty-state"><p class="empty-title">暂无历史扫描存档</p><p class="empty-desc">每次竞价、午盘或收盘扫描都会自动持久化至本地 SQLite 数据库。</p></div>';
       return;
     }
     els.workspaceBody.innerHTML = `
@@ -514,12 +534,113 @@
     });
   }
 
+  async function renderJournal() {
+    els.workspaceBody.innerHTML = '<div class="empty-state"><p class="empty-title">正在拉取历史存档选股的次日(T+1)与三日(T+3)真实走势...</p></div>';
+    try {
+      const src = els.selectSource?.value === "mock" ? "mock" : "live";
+      const res = await fetch(`/api/reports/performance?top_k=5&source=${encodeURIComponent(src)}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      const s = data.summary || {};
+      const byStrat = data.by_strategy || [];
+      const recs = data.records || [];
+
+      if (!recs.length) {
+        els.workspaceBody.innerHTML =
+          '<div class="empty-state"><p class="empty-title">尚无可供验证的历史实盘选股记录</p><p class="empty-desc">每日竞价/午盘/收盘扫描后自动入库，次日即可自动拉取真实日K线统计各策略的 T+1 溢价与 T+3 胜率。</p></div>';
+        return;
+      }
+
+      const fmtOptPct = (v) =>
+        v === null || v === undefined ? '<span class="flat">待验证</span>' : `<span class="${pctClass(v)}">${fmtSigned(v)}</span>`;
+      const fmtOptRate = (v) =>
+        v === null || v === undefined ? "--" : `${Number(v).toFixed(1)}%`;
+
+      els.workspaceBody.innerHTML = `
+        <div style="padding:14px 16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <div>
+              <strong style="font-size:14px;">选股绩效实盘验证账本（按已存档前 5 名核心标的真实 T+1 / T+3 走势统计）</strong>
+              <div class="meta-stamp">用真实后验收益校准策略，区分「规则合规分」与「真实统计胜率」${data.used_mock_fallback ? "（当前仅含模拟演示存档）" : ""}</div>
+            </div>
+            <span class="meta-stamp">覆盖 ${data.report_count || 0} 份历史报告 · 共 ${s.total_picks || 0} 笔跟踪（已验证 ${s.settled_t1_count || 0} / 待次日 ${s.pending_count || 0}）</span>
+          </div>
+
+          <div class="etf-kpis" style="margin-bottom:14px;">
+            <div class="kpi-cell"><label>T+1 收盘胜率</label><strong class="num">${fmtOptRate(s.t1_close_win_rate_pct)}</strong></div>
+            <div class="kpi-cell"><label>T+1 冲高≥+2% 溢价率</label><strong class="num up">${fmtOptRate(s.t1_premium_win_rate_pct)}</strong></div>
+            <div class="kpi-cell"><label>T+1 均收盘 / 均最高</label><strong class="num">${fmtOptPct(s.avg_t1_close_pct)} / ${fmtOptPct(s.avg_t1_high_pct)}</strong></div>
+            <div class="kpi-cell"><label>T+3 均收益 / 胜率</label><strong class="num">${fmtOptPct(s.avg_t3_close_pct)} (${fmtOptRate(s.t3_win_rate_pct)})</strong></div>
+            <div class="kpi-cell"><label>T+1 触及止损率</label><strong class="num down">${fmtOptRate(s.stop_hit_rate_pct)}</strong></div>
+          </div>
+
+          <h3 style="margin:0 0 8px;font-size:13px;color:var(--text-secondary);">一、按买点策略维度真实表现对比（帮助去弱留强）</h3>
+          <table class="history-table" style="margin-bottom:16px;">
+            <thead>
+              <tr><th>买点策略</th><th>总样本 / 已验证</th><th>T+1 收盘胜率</th><th>T+1 冲高≥2%率</th><th>T+1 均收盘</th><th>T+1 均最高溢价</th><th>T+3 均收益</th><th>次日触止损率</th></tr>
+            </thead>
+            <tbody>
+              ${byStrat
+                .map(
+                  (st) => `
+                <tr>
+                  <td><span class="pill pill-strat">${esc(st.strategy)}</span></td>
+                  <td class="num">${st.total_picks} / ${st.settled_t1_count}</td>
+                  <td class="num">${fmtOptRate(st.t1_close_win_rate_pct)}</td>
+                  <td class="num up">${fmtOptRate(st.t1_premium_win_rate_pct)}</td>
+                  <td class="num">${fmtOptPct(st.avg_t1_close_pct)}</td>
+                  <td class="num">${fmtOptPct(st.avg_t1_high_pct)}</td>
+                  <td class="num">${fmtOptPct(st.avg_t3_close_pct)}</td>
+                  <td class="num down">${fmtOptRate(st.stop_hit_rate_pct)}</td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+
+          <h3 style="margin:0 0 8px;font-size:13px;color:var(--text-secondary);">二、逐笔历史选股后验跟踪明细</h3>
+          <table class="history-table">
+            <thead>
+              <tr><th>扫描日 / 时段</th><th>标的</th><th>策略 / 评级</th><th>规则合规分</th><th>基准价 / 止损</th><th>T+1 收盘</th><th>T+1 最高溢价</th><th>T+3 收盘</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              ${recs
+                .map(
+                  (r) => `
+                <tr>
+                  <td class="num">${esc(r.trade_date)} <span class="flat">${r.session === "auction" ? "竞价" : r.session === "midday" ? "午盘" : "收盘"}</span></td>
+                  <td><strong>${esc(r.name)}</strong> <span class="num flat">${esc(r.code)}</span></td>
+                  <td><span class="pill pill-strat">${esc(r.buy_strategy)}</span> <span class="flat" style="font-size:11px;">${esc(r.priority_tier)}</span></td>
+                  <td class="num">${Number(r.compliance_score || 0).toFixed(0)}</td>
+                  <td class="num">${Number(r.entry_price).toFixed(2)} <span class="down">/ ${Number(r.stop_loss_ref).toFixed(2)}</span></td>
+                  <td class="num">${fmtOptPct(r.t1_close_pct)}</td>
+                  <td class="num">${fmtOptPct(r.t1_high_pct)}</td>
+                  <td class="num">${fmtOptPct(r.t3_close_pct)}</td>
+                  <td><span class="meta-stamp">${esc(r.status)}${r.hit_stop_t1 ? " · ⚠️触止损" : ""}</span></td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } catch (err) {
+      els.workspaceBody.innerHTML = `<div class="empty-state"><p class="empty-title">加载绩效账本失败</p><p class="empty-desc">${esc(err.message)}</p></div>`;
+    }
+  }
+
   function renderWorkspace() {
     const showFilters = ["buyable", "popularity", "rally", "benchmarks"].includes(state.activeTab);
     els.tableFilters.classList.toggle("hidden", !showFilters);
 
     if (state.activeTab === "history") {
       renderHistory();
+      return;
+    }
+    if (state.activeTab === "journal") {
+      renderJournal();
       return;
     }
     if (!state.report) return;
@@ -909,6 +1030,13 @@
         const tr = c.tradeability || {};
         const tc = tierCls(pb.priority_tier);
         const lm = tr.landmine_flags || [];
+        const contBadge = c.continuity_tag
+          ? `<span class="pill" style="${
+              c.continuity_count >= 2
+                ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
+                : "background:rgba(148,163,184,0.12);color:var(--muted);"
+            }font-size:10px;padding:1px 6px;">${esc(c.continuity_tag)}</span>`
+          : "";
         return `
           <div class="focus-card ${tc.card}" data-focus-code="${esc(c.code)}">
             <div class="focus-card-head">
@@ -917,6 +1045,7 @@
                   <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.priority_tier || "核心候选")}</span>
                   <strong style="font-size:15px;">${esc(c.name)}</strong>
                   <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
+                  ${contBadge}
                 </div>
                 <div class="stock-cell-sub" style="margin-top:3px;">
                   ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}
@@ -924,14 +1053,14 @@
               </div>
               <div class="num" style="text-align:right;">
                 <div class="${pctClass(c.pct_chg)}" style="font-weight:700;font-size:14px;">${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)})</div>
-                <div class="stock-cell-sub">胜率 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
+                <div class="stock-cell-sub" title="8维规则合规度分；实盘统计请看「实盘绩效验证」">合规分 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
               </div>
             </div>
 
             <div class="focus-price-strip num">
               <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)}~${Number(pb.buy_zone_high || 0).toFixed(2)}</strong></div>
               <div><label>第一止盈</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)}</strong></div>
-              <div><label>硬止损价</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)}</strong></div>
+              <div><label>${esc(c.key_levels?.stop_loss_rule_tag ? c.key_levels.stop_loss_rule_tag.split("(")[0] : "硬止损价")}</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)}</strong></div>
             </div>
 
             <div class="branch-list">

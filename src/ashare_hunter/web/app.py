@@ -93,6 +93,8 @@ class MonitorImportRequest(BaseModel):
     max_benchmarks: int = 3
     replace_all: bool = True
     keep_manual: bool = True
+    keep_locked: bool = True
+    merge_mode: bool = False
 
 
 class MonitorAddFromReportRequest(BaseModel):
@@ -116,6 +118,7 @@ class MonitorUpdateWatchRequest(BaseModel):
     cost_price: float | None = None
     plan_stop_loss: float | None = None
     buy_strategy: str | None = None
+    locked: bool | None = None
     notes: str | None = None
 
 
@@ -226,6 +229,17 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         if report is None:
             return {"report": None}
         return {"report": report.model_dump()}
+
+    @app.get("/api/reports/performance")
+    def get_performance_journal(
+        top_k: int = Query(default=5, ge=1, le=15),
+        include_mock: bool = Query(default=False),
+        source: str = Query(default="live"),
+    ) -> dict[str, Any]:
+        from ashare_hunter.engine.performance_journal import build_performance_journal
+
+        provider = MockMarketDataProvider() if source == "mock" else LiveMarketDataProvider(cfg, db=db)
+        return build_performance_journal(db, provider, limit_reports=30, top_k=top_k, include_mock=include_mock)
 
     @app.get("/api/reports/{report_id}")
     def get_report(report_id: str) -> dict[str, Any]:
@@ -357,9 +371,11 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             max_benchmarks=req.max_benchmarks,
             preserve_holdings=existing,
             keep_manual=req.keep_manual,
+            keep_locked=req.keep_locked,
+            merge_mode=req.merge_mode,
         )
         db.upsert_watch_items(new_items, replace_all=req.replace_all)
-        monitor_service._last_signal_code.clear()
+        monitor_service.reset_state()
         return {
             "imported_count": len(new_items),
             "source_report_id": report.report_id,
@@ -387,6 +403,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         if existing:
             item.holding = existing.holding
             item.cost_price = existing.cost_price
+            item.locked = existing.locked
             item.notes = existing.notes
         db.upsert_watch_items([item], replace_all=False)
         return {"item": item.model_dump(), "total": len(db.list_watchlist())}
@@ -440,21 +457,25 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             item.plan_stop_loss = round(req.plan_stop_loss, 2)
         if req.buy_strategy is not None and req.buy_strategy.strip():
             item.buy_strategy = req.buy_strategy.strip()
+        if req.locked is not None:
+            item.locked = req.locked
         if req.notes is not None:
             item.notes = req.notes
         db.upsert_watch_items([item], replace_all=False)
+        monitor_service._signal_state.pop(code, None)
         return {"item": item.model_dump()}
 
     @app.delete("/api/monitor/watchlist/{code}")
     def delete_watch_item(code: str) -> dict[str, Any]:
         removed = db.remove_watch_item(code)
         monitor_service._last_signal_code.pop(code, None)
+        monitor_service._signal_state.pop(code, None)
         return {"removed": removed, "total": len(db.list_watchlist())}
 
     @app.delete("/api/monitor/watchlist")
     def clear_watchlist() -> dict[str, Any]:
         db.clear_watchlist()
-        monitor_service._last_signal_code.clear()
+        monitor_service.reset_state()
         return {"cleared": True}
 
     @app.post("/api/monitor/tick")

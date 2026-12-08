@@ -526,7 +526,7 @@ def assess_tradeability(
     score += imp
 
     # ------------------------------------------------------------------
-    # 7. Market Sentiment Cycle, Liquidity & National Team Backdrop
+    # 7. Market Sentiment Cycle, Tech Style Regime, Liquidity & National Team
     # ------------------------------------------------------------------
     nt_bonus = 0.0
     nt_note = ""
@@ -537,46 +537,64 @@ def assess_tradeability(
         nt_bonus = -5.0
         nt_note = f"；注意国家队「{national_team_stance}」控节奏"
 
+    is_non_tech_headwind = sentiment.style_regime == "非科技主线(逆风警示)"
+    style_bonus = -8.0 if is_non_tech_headwind else (2.0 if sentiment.style_regime == "科技主线占优" else 0.0)
+    style_note = (
+        f"；⚠️ 全市场风格【{sentiment.style_regime}】（科技涨停占比仅 {sentiment.tech_zt_share_pct:.0f}%，主线在 {'/'.join(sentiment.top_non_tech_industries[:2]) or '非科技'}）"
+        if is_non_tech_headwind
+        else (f"；风格【{sentiment.style_regime}】" if sentiment.style_regime else "")
+    )
+
     if sentiment.stage in ("冰点期", "退潮期"):
         if is_relay:
             hard_veto = True
             veto_reasons.append(f"大盘处于{sentiment.stage}，严禁高位接力")
-            imp = -16.0 + nt_bonus
+            imp = -16.0 + nt_bonus + style_bonus
             checks.append(
                 TradeabilityCheck(
-                    label="周期与市场量能",
+                    label="周期风格与量能",
                     status="fail",
-                    detail=f"当前处于【{sentiment.stage}】（{sentiment.liquidity_regime}），短线接力胜率骤降{nt_note}。",
+                    detail=f"当前处于【{sentiment.stage}】（{sentiment.liquidity_regime}），短线接力胜率骤降{style_note}{nt_note}。",
                     impact=imp,
                 )
             )
         else:
-            imp = -6.0 + nt_bonus
+            imp = -6.0 + nt_bonus + style_bonus
             checks.append(
                 TradeabilityCheck(
-                    label="周期与市场量能",
+                    label="周期风格与量能",
                     status="warn",
-                    detail=f"市场处于【{sentiment.stage}】，仅可极轻仓做核心低吸博弈反抽{nt_note}。",
+                    detail=f"市场处于【{sentiment.stage}】，仅可极轻仓做核心低吸博弈反抽{style_note}{nt_note}。",
                     impact=imp,
                 )
             )
-    elif sentiment.stage in ("发酵期", "修复期", "高潮期") and sentiment.liquidity_regime != "缩量轮动":
-        imp = 8.0 + nt_bonus
+    elif is_non_tech_headwind:
+        imp = -6.0 + nt_bonus
         checks.append(
             TradeabilityCheck(
-                label="周期与市场量能",
+                label="周期风格与量能",
+                status="fail" if is_relay else "warn",
+                detail=f"情绪【{sentiment.stage}】但全市场资金聚焦非科技方向{style_note}{nt_note}，科技逆风严控仓位。",
+                impact=imp,
+            )
+        )
+    elif sentiment.stage in ("发酵期", "修复期", "高潮期") and sentiment.liquidity_regime != "缩量轮动":
+        imp = 8.0 + nt_bonus + style_bonus
+        checks.append(
+            TradeabilityCheck(
+                label="周期风格与量能",
                 status="pass",
-                detail=f"情绪【{sentiment.stage}】叠加两市【{sentiment.liquidity_regime}】{nt_note}，顺周期做多胜率占优。",
+                detail=f"情绪【{sentiment.stage}】叠加两市【{sentiment.liquidity_regime}】{style_note}{nt_note}，顺周期做多胜率占优。",
                 impact=imp,
             )
         )
     else:
-        imp = (-4.0 if sentiment.liquidity_regime == "缩量轮动" else 2.0) + nt_bonus
+        imp = (-4.0 if sentiment.liquidity_regime == "缩量轮动" else 2.0) + nt_bonus + style_bonus
         checks.append(
             TradeabilityCheck(
-                label="周期与市场量能",
+                label="周期风格与量能",
                 status="warn",
-                detail=f"情绪【{sentiment.stage}】· 两市【{sentiment.liquidity_regime}】{nt_note}，宜控制仓位去弱留强。",
+                detail=f"情绪【{sentiment.stage}】· 两市【{sentiment.liquidity_regime}】{style_note}{nt_note}，宜控制仓位去弱留强。",
                 impact=imp,
             )
         )
@@ -625,26 +643,27 @@ def assess_tradeability(
     fail_cnt = sum(1 for c in checks if c.status == "fail")
 
     # Verdict classification with hard risk vetoes
+    min_good_score = 82.0 if is_non_tech_headwind else 72.0
     if not buyable:
         verdict = "仅作情绪锚"
         pos_cap = "不直接追买（风向标参考）"
     elif hard_veto or fail_cnt >= 3 or win_rate_score < 54.0:
         verdict = "建议放弃"
         pos_cap = "建议 0 仓观望（回避高危吃面）"
-    elif win_rate_score >= 72.0 and fail_cnt == 0 and reg_risk == "监管安全" and not has_selling_or_unlock:
+    elif win_rate_score >= min_good_score and fail_cnt == 0 and reg_risk == "监管安全" and not has_selling_or_unlock:
         verdict = "优选可做"
-        pos_cap = "单票 15%–20%（高胜率核心，分批执行）"
+        pos_cap = "单票 15%–20%（高合规核心，分批执行）"
     else:
         verdict = "谨慎试错"
         pos_cap = "单票 ≤ 10%（等分歧确认轻仓试错）"
 
     if veto_reasons:
-        summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】触发硬风控：{'；'.join(veto_reasons)}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】触发硬风控：{'；'.join(veto_reasons)}。"
     elif verdict == "优选可做":
-        summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】监管安全、辨识度强且梯队共振，{pos_cap}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】监管安全、辨识度强且梯队共振，{pos_cap}。"
     else:
         warns = [c.label for c in checks if c.status in ("warn", "fail")][:2]
-        summary = f"【{verdict} · 胜率分 {win_rate_score:.0f}】存在「{'、'.join(warns)}」制约，建议{pos_cap}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】存在「{'、'.join(warns)}」制约，建议{pos_cap}。"
 
     return TradeabilityAssessment(
         win_rate_score=win_rate_score,

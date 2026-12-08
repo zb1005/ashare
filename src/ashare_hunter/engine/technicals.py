@@ -150,6 +150,20 @@ def compute_technical_metrics(
             if chg >= zt_threshold:
                 zt_count_20d += 1
 
+    # 14-day Average True Range (ATR14%) for volatility-adaptive stop-loss sizing
+    trs: list[float] = []
+    atr_bars = daily_bars[-15:]
+    for i in range(1, len(atr_bars)):
+        cur_b = atr_bars[i]
+        prev_c = atr_bars[i - 1].close
+        if cur_b.high > 0 and cur_b.low > 0 and prev_c > 0:
+            tr = max(cur_b.high - cur_b.low, abs(cur_b.high - prev_c), abs(cur_b.low - prev_c))
+            trs.append(tr)
+    if trs and quote.price > 0:
+        atr14_pct = round(((sum(trs) / len(trs)) / quote.price) * 100.0, 2)
+    else:
+        atr14_pct = 6.5 if quote.board.value in ("chinext", "star") else 4.5
+
     return TechnicalMetrics(
         vwap=round(vwap, 2),
         vwap_diff_pct=vwap_diff_pct,
@@ -165,6 +179,7 @@ def compute_technical_metrics(
         ret_5d_pct=ret_5d_pct,
         ret_20d_pct=ret_20d_pct,
         rps_vs_tech_pct=rps_vs_tech_pct,
+        atr14_pct=atr14_pct,
         is_new_high_20d=is_new_high_20d,
         is_new_high_60d=is_new_high_60d,
         zt_count_20d=zt_count_20d,

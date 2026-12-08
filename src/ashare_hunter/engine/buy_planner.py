@@ -56,7 +56,6 @@ def _compute_key_levels(quote: StockQuote, tech: TechnicalMetrics) -> KeyLevels:
     support_ma5 = round(tech.ma5, 2) if tech.ma5 > 0 else round(quote.price * 0.96, 2)
     support_ma10 = round(tech.ma10, 2) if tech.ma10 > 0 else round(quote.price * 0.93, 2)
     resistance = round(max(quote.high, quote.limit_up_price if quote.limit_up_price > 0 else quote.high), 2)
-    # Conservative stop-loss reference: tighter of MA5 * 0.985 or -5% from current price
     stop_ref = round(max(min(support_ma5 * 0.985, quote.price * 0.955), quote.price * 0.92), 2)
     return KeyLevels(
         support_vwap=support_vwap,
@@ -65,6 +64,41 @@ def _compute_key_levels(quote: StockQuote, tech: TechnicalMetrics) -> KeyLevels:
         resistance_high=resistance,
         stop_loss_ref=stop_ref,
     )
+
+
+def _apply_adaptive_stop_loss(decision: TradePlanDecision, quote: StockQuote, tech: TechnicalMetrics) -> TradePlanDecision:
+    """Layer stop-loss by (Strategy Type x ATR14% Volatility) so 20cm isn't whipped out and high relays cut fast."""
+    p = max(quote.price, 0.01)
+    is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
+    atr_pct = tech.atr14_pct if tech.atr14_pct > 0 else (6.5 if is_20cm else 4.5)
+    kl = decision.key_levels
+    strat = decision.buy_strategy
+
+    if strat in ("次日换手接力", "竞价换手接力", "次日弱转强观察", "竞价弱转强", "炸板回封观察", "冲板确认/打板观察"):
+        # Tight structural stop: breaking open/vwap/tight ATR means relay thesis failed
+        width_pct = max(4.5, min(6.5, atr_pct * 0.72)) if is_20cm else max(3.0, min(4.8, atr_pct * 0.65))
+        base_stop = p * (1.0 - width_pct / 100.0)
+        vwap_floor = kl.support_vwap * (0.965 if is_20cm else 0.975) if kl.support_vwap > 0 else base_stop
+        stop_p = round(max(min(base_stop, vwap_floor), p * (0.93 if is_20cm else 0.95)), 2)
+        tag = f"接力紧止损(ATR {atr_pct:.1f}% → -{width_pct:.1f}%)"
+    elif is_20cm and strat in ("20cm弹性先锋", "20cm午盘半路", "竞价抢筹先锋"):
+        # 20cm stocks regularly swing 6-8% intraday; give ATR-calibrated room anchored near MA5/MA10
+        width_pct = max(5.5, min(8.8, atr_pct * 0.95))
+        atr_stop = p * (1.0 - width_pct / 100.0)
+        ma_anchor = kl.support_ma5 * 0.98 if kl.support_ma5 > 0 else atr_stop
+        stop_p = round(max(min(atr_stop, ma_anchor), p * 0.905), 2)
+        tag = f"20cm ATR动态止损(ATR {atr_pct:.1f}% → -{width_pct:.1f}%)"
+    else:
+        # Trend / MA5 dip / Mainboard halfway: anchor below MA5 with 0.85x ATR cushion
+        width_pct = max(4.2, min(7.2, atr_pct * 0.85)) if is_20cm else max(3.8, min(6.2, atr_pct * 0.85))
+        atr_stop = p * (1.0 - width_pct / 100.0)
+        ma_anchor = kl.support_ma5 * 0.985 if kl.support_ma5 > 0 else atr_stop
+        stop_p = round(max(min(atr_stop, ma_anchor), p * (0.915 if is_20cm else 0.93)), 2)
+        tag = f"均线ATR缓冲止损(ATR {atr_pct:.1f}% → -{width_pct:.1f}%)"
+
+    kl.stop_loss_ref = stop_p
+    kl.stop_loss_rule_tag = tag
+    return decision
 
 
 def plan_trade_action(
@@ -79,6 +113,30 @@ def plan_trade_action(
     zb_item: LimitPoolItem | None,
 ) -> TradePlanDecision:
     """Determine buyability, separate unbuyable benchmarks, and generate session-specific trade plans."""
+    decision = _plan_trade_action_core(
+        quote=quote,
+        session=session,
+        config=config,
+        sentiment=sentiment,
+        score=score,
+        tech=tech,
+        zt_item=zt_item,
+        zb_item=zb_item,
+    )
+    return _apply_adaptive_stop_loss(decision, quote, tech)
+
+
+def _plan_trade_action_core(
+    *,
+    quote: StockQuote,
+    session: SessionType,
+    config: StrategyConfig,
+    sentiment: MarketSentiment,
+    score: ScoreBreakdown,
+    tech: TechnicalMetrics,
+    zt_item: LimitPoolItem | None,
+    zb_item: LimitPoolItem | None,
+) -> TradePlanDecision:
     is_auction = session == SessionType.AUCTION
     is_midday = session == SessionType.MIDDAY
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
@@ -715,8 +773,9 @@ def build_execution_playbook(
     tp_rule = (
         f"第一目标 {tp_p:.2f} 元附近分批兑现一半利润；若封死涨停或稳居分时均价上方锁仓博弈溢价，冲高回撤超 3.5% 破均价清仓。"
     )
+    stop_tag_txt = f"【{key_levels.stop_loss_rule_tag}】" if key_levels.stop_loss_rule_tag else ""
     stop_rule = (
-        f"硬止损铁律价 {stop_p:.2f} 元（跌破 MA5/止损锚且 15 分钟反抽无力无条件止损，绝不扛单补仓）。"
+        f"硬止损铁律价 {stop_p:.2f} 元{stop_tag_txt}（有效跌破防守位且 15 分钟反抽无力无条件止损，绝不扛单补仓）。"
     )
 
     return ExecutionPlaybook(

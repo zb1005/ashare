@@ -100,6 +100,8 @@ def build_watch_items_from_report(
     max_benchmarks: int = 3,
     preserve_holdings: dict[str, WatchItem] | None = None,
     keep_manual: bool = True,
+    keep_locked: bool = True,
+    merge_mode: bool = False,
 ) -> list[WatchItem]:
     items: list[WatchItem] = []
     seen: set[str] = set()
@@ -117,9 +119,13 @@ def build_watch_items_from_report(
             is_benchmark=False,
         )
         if cand.code in preserve:
-            w.holding = preserve[cand.code].holding
-            w.cost_price = preserve[cand.code].cost_price
-            w.notes = preserve[cand.code].notes
+            ex = preserve[cand.code]
+            w.holding = ex.holding
+            w.cost_price = ex.cost_price
+            w.locked = ex.locked
+            w.notes = ex.notes
+            if ex.source_session == "manual":
+                w.source_session = "manual"
         items.append(w)
 
     for bm in report.benchmarks[:max_benchmarks]:
@@ -133,14 +139,22 @@ def build_watch_items_from_report(
             source_date=report.trade_date,
             is_benchmark=True,
         )
+        if bm.code in preserve:
+            w.locked = preserve[bm.code].locked
         items.append(w)
 
-    # Preserve user's manually added custom watchlist stocks so importing latest scan never wipes them!
-    if keep_manual:
-        for code, existing in preserve.items():
-            if existing.source_session == "manual" and code not in seen:
-                seen.add(code)
-                items.append(existing)
+    # Preserve manual custom stocks, locked stocks, active holdings (or ALL existing items when merge_mode=True)
+    for code, existing in preserve.items():
+        if code in seen:
+            continue
+        should_keep = (
+            merge_mode
+            or (keep_manual and existing.source_session == "manual")
+            or (keep_locked and (existing.locked or existing.holding))
+        )
+        if should_keep:
+            seen.add(code)
+            items.append(existing)
 
     return items
 
@@ -502,6 +516,8 @@ def _evaluate_watch_stock(
     elapsed_frac: float,
     theme_bm_warn: bool,
     now_str: str,
+    market_breadth_warn: bool = False,
+    is_early_trap_window: bool = False,
 ) -> LiveSignalItem:
     vwap, mom_5m, up_ratio, pb_high, points = _compute_live_intraday(quote, minute_bars)
     eff_open = quote.open_price if quote.open_price > 0 else quote.price
@@ -525,7 +541,11 @@ def _evaluate_watch_stock(
     bm_check = (
         ConditionCheck(label="风向标状态", status="warn", detail=f"{watch.primary_theme_name}风向标开板/走弱，需控仓防分歧")
         if theme_bm_warn
-        else ConditionCheck(label="风向标状态", status="pass", detail="主线情绪正常，无风向标核按钮警报")
+        else (
+            ConditionCheck(label="风向标/大盘", status="warn", detail="双创指数盘中显著走弱，谨防 T+1 午后回落")
+            if market_breadth_warn
+            else ConditionCheck(label="风向标状态", status="pass", detail="主线情绪正常，无风向标核按钮警报")
+        )
     )
 
     pnl_pct: float | None = None
@@ -701,9 +721,14 @@ def _evaluate_watch_stock(
                 guidance = f"观察分时承接：回踩均价 {vwap:.2f} 不破且放量启动（或突破前高 {res_ref:.2f}）时再出手。"
 
     if theme_bm_warn and sig_code == "BUY_NOW":
-        # Downgrade buy urgency slightly if benchmark is cracking
         sig_code, sig_label, urgency = "READY", "买点触发 · 但风向标分歧", "warn"
         guidance = f"【注意风向标分歧】该股自身形态达标，但 {watch.primary_theme_name} 风向标已开板/走弱，建议减半仓位或等板块回流确认再进！"
+    elif is_early_trap_window and sig_code == "BUY_NOW" and (pb_high >= 2.2 or vwap_diff >= 2.5 or market_breadth_warn):
+        sig_code, sig_label, urgency = "READY", "早盘防诱多 · 等9:42确认", "warn"
+        guidance = f"【T+1 早盘防诱多】09:30–09:42 量化脉冲易冲高回落（高点回撤 {pb_high:.1f}% / 偏均价 {vwap_diff:+.1f}%），暂不抢跑，等 9:42 后仍稳住均价 {vwap:.2f} 再下手！"
+    elif market_breadth_warn and sig_code == "BUY_NOW" and vwap_diff < 0.3:
+        sig_code, sig_label, urgency = "READY", "大盘走弱 · 严控仓位", "warn"
+        guidance = f"【大盘实时走弱预警】双创指数盘中跌幅较大，为防 T+1 午后补跌，需放量稳站均价 {vwap:.2f} 上方 +0.3% 再小仓试错。"
 
     if sig_code in ("ABORT", "WAIT"):
         suggested_range = ""
@@ -856,14 +881,278 @@ def _simulate_tick_data(
     return phase, is_trading, frac, indices, quotes, minutes
 
 
+import time as _time
+
+
+def apply_signal_debounce(
+    sig: LiveSignalItem,
+    state_store: dict[str, dict[str, Any]],
+    *,
+    now_ts: float | None = None,
+    lock_ttl_sec: float = 90.0,
+) -> LiveSignalItem:
+    """Anti-flicker hysteresis state machine for live intraday signals.
+
+    Prevents a stock from flapping BUY_NOW <-> WAIT every 10 seconds on +/-0.05% VWAP noise:
+      1. Risk/exit signals (ABORT, AVOID_CHASE, TAKE_PROFIT, HOLD) ALWAYS fire immediately (zero lag!).
+      2. Entry BUY_NOW from WAIT/READY requires 2 consecutive ticks (unless overwhelmingly strong) to avoid 1-tick spikes.
+      3. Once BUY_NOW is confirmed, minor wiggles inside the wider tolerance band (vwap_diff >= -1.0%, pullback < 3.6%)
+         keep BUY_NOW stably locked for up to `lock_ttl_sec` seconds instead of flashing back to WAIT.
+    """
+    ts = _time.monotonic() if now_ts is None else now_ts
+    code = sig.watch.code
+    st = state_store.get(code)
+    raw = sig.signal_code
+
+    # Rule 1: Safety-first immediate override for risk/exit/holding/limit/benchmark signals
+    immediate_codes = {"ABORT", "AVOID_CHASE", "TAKE_PROFIT", "HOLD", "BENCHMARK_OK", "BENCHMARK_WARN"}
+    if raw in immediate_codes:
+        prev_code = st["stable_code"] if st else None
+        cnt = (st["confirmed_ticks"] + 1) if (st and prev_code == raw) else 1
+        state_store[code] = {
+            "stable_code": raw,
+            "stable_label": sig.signal_label,
+            "stable_urgency": sig.urgency,
+            "stable_guidance": sig.guidance,
+            "stable_range": sig.suggested_price_range,
+            "confirmed_ticks": cnt,
+            "locked_until_ts": 0.0,
+            "pending_buy_ticks": 0,
+        }
+        sig.signal_stability_ticks = cnt
+        sig.signal_locked = False
+        sig.stability_note = "风控/持仓信号即时响应" if raw in ("ABORT", "TAKE_PROFIT", "AVOID_CHASE") else ""
+        return sig
+
+    if st is None:
+        # First observation on this ticker
+        if raw == "BUY_NOW":
+            strong_instant = sig.vwap_diff_pct >= 0.6 and sig.up_vol_ratio_pct >= 58.0
+            if strong_instant:
+                state_store[code] = {
+                    "stable_code": "BUY_NOW",
+                    "stable_label": sig.signal_label,
+                    "stable_urgency": sig.urgency,
+                    "stable_guidance": sig.guidance,
+                    "stable_range": sig.suggested_price_range,
+                    "confirmed_ticks": 1,
+                    "locked_until_ts": ts + lock_ttl_sec,
+                    "pending_buy_ticks": 2,
+                }
+                sig.signal_stability_ticks = 1
+                sig.signal_locked = True
+                sig.stability_note = "强势共振直通 · 买点稳态锁定(90s防抖)"
+                return sig
+            # Require 2nd tick confirmation to filter 1-tick spikes
+            state_store[code] = {
+                "stable_code": "READY",
+                "stable_label": "买点初现 · 确认中(1/2)",
+                "stable_urgency": "medium",
+                "stable_guidance": sig.guidance,
+                "stable_range": sig.suggested_price_range,
+                "confirmed_ticks": 1,
+                "locked_until_ts": 0.0,
+                "pending_buy_ticks": 1,
+            }
+            sig.signal_code = "READY"
+            sig.signal_label = "买点初现 · 确认中(1/2)"
+            sig.urgency = "medium"
+            sig.signal_stability_ticks = 1
+            sig.signal_locked = False
+            sig.stability_note = "防单次脉冲误报：连续2次刷新站稳即锁定买点"
+            return sig
+
+        state_store[code] = {
+            "stable_code": raw,
+            "stable_label": sig.signal_label,
+            "stable_urgency": sig.urgency,
+            "stable_guidance": sig.guidance,
+            "stable_range": sig.suggested_price_range,
+            "confirmed_ticks": 1,
+            "locked_until_ts": 0.0,
+            "pending_buy_ticks": 0,
+        }
+        sig.signal_stability_ticks = 1
+        return sig
+
+    prev_code = st["stable_code"]
+
+    # Rule 2: Incoming raw BUY_NOW
+    if raw == "BUY_NOW":
+        if prev_code == "BUY_NOW":
+            cnt = st["confirmed_ticks"] + 1
+            st.update(
+                stable_label=sig.signal_label,
+                stable_urgency=sig.urgency,
+                stable_guidance=sig.guidance,
+                stable_range=sig.suggested_price_range,
+                confirmed_ticks=cnt,
+                locked_until_ts=ts + lock_ttl_sec,
+                pending_buy_ticks=st.get("pending_buy_ticks", 1) + 1,
+            )
+            sig.signal_stability_ticks = cnt
+            sig.signal_locked = True
+            sig.stability_note = f"买点稳态确认（已连续 {cnt} 次达标）"
+            return sig
+
+        pending = st.get("pending_buy_ticks", 0) + 1
+        strong_instant = sig.vwap_diff_pct >= 0.6 and sig.up_vol_ratio_pct >= 58.0
+        if pending >= 2 or strong_instant:
+            st.update(
+                stable_code="BUY_NOW",
+                stable_label=sig.signal_label,
+                stable_urgency=sig.urgency,
+                stable_guidance=sig.guidance,
+                stable_range=sig.suggested_price_range,
+                confirmed_ticks=2 if pending >= 2 else 1,
+                locked_until_ts=ts + lock_ttl_sec,
+                pending_buy_ticks=pending,
+            )
+            sig.signal_stability_ticks = st["confirmed_ticks"]
+            sig.signal_locked = True
+            sig.stability_note = "买点二次确认通过 · 已进入90秒防抖稳态锁定"
+            return sig
+
+        st["pending_buy_ticks"] = pending
+        st["stable_code"] = "READY"
+        st["confirmed_ticks"] = 1
+        sig.signal_code = "READY"
+        sig.signal_label = "买点初现 · 确认中(1/2)"
+        sig.urgency = "medium"
+        sig.signal_stability_ticks = 1
+        sig.signal_locked = False
+        sig.stability_note = "防单次脉冲误报：连续2次刷新站稳即锁定买点"
+        return sig
+
+    # Rule 3: Asymmetric Hysteresis — if previously confirmed BUY_NOW, don't instantly flip back to WAIT on tiny wiggles
+    if prev_code == "BUY_NOW" and raw in ("WAIT", "READY"):
+        still_intact = (
+            ts <= st.get("locked_until_ts", 0.0)
+            and sig.vwap_diff_pct >= -1.0
+            and sig.pullback_from_high_pct < 3.6
+        )
+        if still_intact:
+            cnt = st["confirmed_ticks"] + 1
+            st["confirmed_ticks"] = cnt
+            sig.signal_code = "BUY_NOW"
+            sig.signal_label = st["stable_label"]
+            sig.urgency = st["stable_urgency"]
+            if st.get("stable_range"):
+                sig.suggested_price_range = st["stable_range"]
+            sig.guidance = st["stable_guidance"]
+            sig.signal_stability_ticks = cnt
+            sig.signal_locked = True
+            sig.stability_note = f"防抖稳态锁定中（均价容忍带内波动不误撤，稳态 {cnt} 次）"
+            return sig
+
+    # Standard transition / hold for WAIT or READY
+    cnt = (st["confirmed_ticks"] + 1) if prev_code == raw else 1
+    st.update(
+        stable_code=raw,
+        stable_label=sig.signal_label,
+        stable_urgency=sig.urgency,
+        stable_guidance=sig.guidance,
+        stable_range=sig.suggested_price_range,
+        confirmed_ticks=cnt,
+        locked_until_ts=0.0,
+        pending_buy_ticks=0,
+    )
+    sig.signal_stability_ticks = cnt
+    sig.signal_locked = False
+    if prev_code == "BUY_NOW":
+        sig.stability_note = "已解除买点锁定（脱离支撑带或锁定期满）"
+    return sig
+
+
 class IntradayMonitorService:
-    """Stateful real-time monitor service tracking watchlist stocks and emitting timely alerts."""
+    """Stateful real-time monitor service tracking watchlist stocks with anti-flicker hysteresis & 9:20-9:25 auction trace."""
 
     def __init__(self, config: StrategyConfig, db: HunterDatabase) -> None:
         self.config = config
         self.db = db
         self.provider = LiveMarketDataProvider(config, db=db)
         self._last_signal_code: dict[str, str] = {}
+        self._signal_state: dict[str, dict[str, Any]] = {}
+        self._auction_traces: dict[str, list[dict[str, Any]]] = {}
+        self._auction_trace_date: str = ""
+
+    def reset_state(self) -> None:
+        self._last_signal_code.clear()
+        self._signal_state.clear()
+
+    def _record_and_eval_auction_trajectory(
+        self,
+        sig: LiveSignalItem,
+        *,
+        phase: str,
+        now_cn: datetime,
+        simulate: bool,
+    ) -> None:
+        """Record 09:15-09:26 call-auction trajectory points to detect 9:20+ order pull / ramp patterns."""
+        if phase != "集合竞价":
+            return
+
+        today_str = now_cn.strftime("%Y-%m-%d")
+        if self._auction_trace_date != today_str:
+            self._auction_traces.clear()
+            self._auction_trace_date = today_str
+
+        code = sig.watch.code
+        if simulate:
+            # Synthesize realistic 09:20 -> 09:24 trajectory so users can inspect it off-hours
+            base_pct = sig.open_pct
+            if base_pct >= 1.5:
+                pts = [
+                    {"t": "09:20:05", "p": round(sig.prev_close * (1 + (base_pct - 1.1) / 100.0), 2), "pct": round(base_pct - 1.1, 2)},
+                    {"t": "09:21:30", "p": round(sig.prev_close * (1 + (base_pct - 0.7) / 100.0), 2), "pct": round(base_pct - 0.7, 2)},
+                    {"t": "09:23:00", "p": round(sig.prev_close * (1 + (base_pct - 0.3) / 100.0), 2), "pct": round(base_pct - 0.3, 2)},
+                    {"t": "09:24:30", "p": sig.price, "pct": base_pct},
+                ]
+            elif base_pct <= -1.5:
+                pts = [
+                    {"t": "09:20:05", "p": round(sig.prev_close * (1 + (base_pct + 2.0) / 100.0), 2), "pct": round(base_pct + 2.0, 2)},
+                    {"t": "09:22:00", "p": round(sig.prev_close * (1 + (base_pct + 0.9) / 100.0), 2), "pct": round(base_pct + 0.9, 2)},
+                    {"t": "09:24:30", "p": sig.price, "pct": base_pct},
+                ]
+            else:
+                pts = [
+                    {"t": "09:20:05", "p": round(sig.prev_close * (1 + (base_pct - 0.2) / 100.0), 2), "pct": round(base_pct - 0.2, 2)},
+                    {"t": "09:24:30", "p": sig.price, "pct": base_pct},
+                ]
+        else:
+            pts = self._auction_traces.setdefault(code, [])
+            t_lbl = now_cn.strftime("%H:%M:%S")
+            if not pts or pts[-1]["t"] != t_lbl:
+                pts.append({"t": t_lbl, "p": sig.price, "pct": sig.open_pct})
+                if len(pts) > 40:
+                    del pts[:-40]
+
+        sig.auction_points = list(pts[-12:])
+        if len(pts) < 2:
+            sig.auction_trend = "竞价轨迹采集中（9:20–9:25 自动追踪抢筹/撤单演变）"
+            return
+
+        # Focus on post-09:20 non-cancelable matching points if available
+        post_920 = [x for x in pts if str(x["t"]) >= "09:20:00"] or pts
+        if len(post_920) < 2:
+            post_920 = pts
+        first_pct = float(post_920[0]["pct"])
+        last_pct = float(post_920[-1]["pct"])
+        peak_pct = max(float(x["pct"]) for x in post_920)
+        delta = round(last_pct - first_pct, 2)
+        drop_from_peak = round(peak_pct - last_pct, 2)
+
+        if drop_from_peak >= 1.5:
+            sig.auction_trend = f"⚠️ 9:20后自高点回落 -{drop_from_peak:.1f}%（防撤单砸盘骗线）"
+            if sig.signal_code in ("READY", "BUY_NOW") and not sig.watch.holding:
+                sig.signal_code = "WAIT"
+                sig.signal_label = "竞价回落 · 防撤单骗线"
+                sig.urgency = "warn"
+                sig.guidance = f"【竞价轨迹预警】9:20后竞价涨幅自高点回落 -{drop_from_peak:.1f}%，疑似试盘撤单/兑现，先放弃竞价抢跑，等 9:35 后看真金白银承接！"
+        elif delta >= 0.8 and drop_from_peak <= 0.5:
+            sig.auction_trend = f"🔥 9:20后阶梯抢筹 ({delta:+.1f}%)"
+        else:
+            sig.auction_trend = f"竞价轨迹平稳 ({delta:+.1f}%)"
 
     def tick(
         self,
@@ -874,6 +1163,7 @@ class IntradayMonitorService:
     ) -> MonitorTickReport:
         now_cn = datetime.now(CHINA_TZ)
         now_str = now_cn.strftime("%Y-%m-%d %H:%M:%S")
+        hm = now_cn.hour * 100 + now_cn.minute
         watch_items = self.db.list_watchlist()
         warnings: list[str] = []
 
@@ -886,7 +1176,7 @@ class IntradayMonitorService:
                 is_simulated=simulate,
                 sim_step=sim_step,
                 benchmark_health="无风向标",
-                benchmark_summary="盯盘池为空，请先点击「导入最新选股」或从个股榜单添加关注标的。",
+                benchmark_summary="盯盘池为空，请先点击「导入最新选股」或在下方手动添加自选股。",
                 recent_alerts=self.db.list_alerts(limit=30),
                 stats={"total": 0, "buy_now": 0, "ready": 0, "warn": 0, "abort": 0},
             )
@@ -912,6 +1202,18 @@ class IntradayMonitorService:
             except Exception as exc:
                 warnings.append(f"分时均价拉取失败: {exc}")
 
+        # 0. Evaluate live market breadth / tech index dive warning (T+1 bull-trap defense)
+        cyb_pct = next((ix.pct_chg for ix in indices if ix.code == "sz399006"), 0.0)
+        kc50_pct = next((ix.pct_chg for ix in indices if ix.code == "sh000688"), 0.0)
+        sh_pct = next((ix.pct_chg for ix in indices if ix.code == "sh000001"), 0.0)
+        market_breadth_warn = (cyb_pct <= -1.6 and kc50_pct <= -1.6) or (sh_pct <= -1.2 and (cyb_pct + kc50_pct) / 2.0 <= -1.8)
+        market_breadth_note = (
+            f"⚠️ 双创与大盘盘中显著走弱（创业板 {cyb_pct:+.2f}% / 科创50 {kc50_pct:+.2f}%），已自动提高 T+1 买点确认门槛防午后补跌！"
+            if market_breadth_warn
+            else ""
+        )
+        is_early_trap_window = (not simulate) and is_trading and (930 <= hm <= 942)
+
         # 1. Evaluate benchmarks first so theme-level sentiment warnings flow into target stocks
         bm_watches = [w for w in watch_items if w.is_benchmark]
         target_watches = [w for w in watch_items if not w.is_benchmark]
@@ -923,6 +1225,7 @@ class IntradayMonitorService:
             if not q:
                 continue
             sig = _evaluate_benchmark(bw, q, minutes.get(bw.code, []), now_str)
+            self._record_and_eval_auction_trajectory(sig, phase=phase, now_cn=now_cn, simulate=simulate)
             bm_signals.append(sig)
             if sig.signal_code == "BENCHMARK_WARN" and bw.primary_theme_name:
                 warn_themes.add(bw.primary_theme_name)
@@ -940,7 +1243,7 @@ class IntradayMonitorService:
             bm_health = "分化"
             bm_summary = "风向标分化：" + "、".join(f"{b.watch.name}[{b.signal_label}]" for b in bm_signals)
 
-        # 2. Evaluate target watchlist stocks
+        # 2. Evaluate target watchlist stocks + auction trace + live anti-flicker debounce
         target_signals: list[LiveSignalItem] = []
         for tw in target_watches:
             q = quotes.get(tw.code)
@@ -954,10 +1257,16 @@ class IntradayMonitorService:
                 elapsed_frac=elapsed_frac,
                 theme_bm_warn=(tw.primary_theme_name in warn_themes),
                 now_str=now_str,
+                market_breadth_warn=market_breadth_warn,
+                is_early_trap_window=is_early_trap_window,
             )
+            self._record_and_eval_auction_trajectory(sig, phase=phase, now_cn=now_cn, simulate=simulate)
+            if not simulate:
+                sig = apply_signal_debounce(sig, self._signal_state)
             target_signals.append(sig)
 
-        # Sort targets by action urgency: BUY_NOW -> READY -> TAKE_PROFIT -> HOLD -> AVOID_CHASE -> WAIT -> ABORT
+        # Stable card ordering: group by actionable urgency tier, then locked/holding/manual, then fixed code
+        # (avoids cards jumping positions every 10s when pct_chg ticks by +/-0.05%)
         priority_rank = {
             "BUY_NOW": 0,
             "READY": 1,
@@ -967,7 +1276,14 @@ class IntradayMonitorService:
             "WAIT": 5,
             "ABORT": 6,
         }
-        target_signals.sort(key=lambda s: (priority_rank.get(s.signal_code, 9), -s.pct_chg))
+        target_signals.sort(
+            key=lambda s: (
+                priority_rank.get(s.signal_code, 9),
+                0 if (s.watch.holding or s.watch.locked) else 1,
+                0 if s.watch.source_session == "manual" else 1,
+                s.watch.code,
+            )
+        )
 
         # 3. Detect meaningful state transitions & rapid intraday moves -> emit alerts
         new_alerts: list[MonitorAlert] = []
@@ -1023,6 +1339,8 @@ class IntradayMonitorService:
             indices=indices,
             benchmark_health=bm_health,
             benchmark_summary=bm_summary,
+            market_breadth_warn=market_breadth_warn,
+            market_breadth_note=market_breadth_note,
             items=target_signals,
             benchmarks=bm_signals,
             new_alerts=new_alerts,
