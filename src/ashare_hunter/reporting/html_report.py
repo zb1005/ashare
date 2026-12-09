@@ -109,7 +109,11 @@ def render_html_report(report: ScanReport) -> str:
     horizon = (
         "早盘 9:30–10:00 开盘竞价承接计划"
         if report.session == SessionType.AUCTION
-        else ("下午 13:00–15:00 实操候选" if report.session == SessionType.MIDDAY else "次日竞价 / 盘中交易计划")
+        else (
+            "下午 13:00–15:00 实操候选"
+            if report.session == SessionType.MIDDAY
+            else ("14:30–14:55 尾盘 T+1 确认先手" if report.session == SessionType.TAIL else "次日竞价 / 盘中交易计划")
+        )
     )
 
     indices_html = "".join(

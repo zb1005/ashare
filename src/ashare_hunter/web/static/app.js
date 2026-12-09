@@ -3,7 +3,8 @@
     const cn = new Date(Date.now() + (new Date().getTimezoneOffset() + 480) * 60000);
     const hm = cn.getHours() * 100 + cn.getMinutes();
     if (hm >= 830 && hm <= 932) return "auction";
-    if (hm >= 1100 && hm <= 1315) return "midday";
+    if (hm >= 933 && hm < 1415) return "midday";
+    if (hm >= 1415 && hm < 1458) return "tail";
     return "close";
   }
 
@@ -13,6 +14,7 @@
     selectedThemeId: null,
     searchQuery: "",
     verdictFilter: "all",
+    showEliminated: false,
     strategyFilter: "all",
     sortBy: "winrate",
     report: null,
@@ -24,6 +26,7 @@
   const els = {
     btnAuction: document.getElementById("btn-session-auction"),
     btnMidday: document.getElementById("btn-session-midday"),
+    btnTail: document.getElementById("btn-session-tail"),
     btnClose: document.getElementById("btn-session-close"),
     selectSource: document.getElementById("select-source"),
     chkMain: document.getElementById("chk-main"),
@@ -35,6 +38,8 @@
     statusBar: document.getElementById("status-bar"),
     indexRibbon: document.getElementById("index-ribbon"),
     stockActionGate: document.getElementById("stock-action-gate"),
+    t1WindowStrip: document.getElementById("t1-window-strip"),
+    btnResetFocusLock: document.getElementById("btn-reset-focus-lock"),
     stockCatalystSection: document.getElementById("stock-catalyst-section"),
     stockCatalystMeta: document.getElementById("stock-catalyst-meta"),
     stockCatalystBody: document.getElementById("stock-catalyst-body"),
@@ -49,6 +54,8 @@
     tableFilters: document.getElementById("table-filters"),
     searchInput: document.getElementById("search-input"),
     verdictFilter: document.getElementById("verdict-filter"),
+    chkShowEliminated: document.getElementById("chk-show-eliminated"),
+    lblShowEliminated: document.getElementById("lbl-show-eliminated"),
     strategyFilter: document.getElementById("strategy-filter"),
     sortSelect: document.getElementById("sort-select"),
     drawerBackdrop: document.getElementById("drawer-backdrop"),
@@ -273,6 +280,15 @@
     state.strategyFilter = els.strategyFilter.value;
   }
 
+  function isEliminatedCandidate(c) {
+    const act = c.t1_action || "";
+    const id = c.unified_identity || "";
+    if (act === "🚫 淘汰回避") return true;
+    if (id.startsWith("🚫")) return true;
+    if (!act && (c.tradeability?.verdict === "建议放弃" || (c.theme_position_label || "").includes("后排跟风"))) return true;
+    return false;
+  }
+
   function getActiveList() {
     if (!state.report) return [];
     const r = state.report;
@@ -290,7 +306,20 @@
       );
     }
 
-    if (state.verdictFilter === "good") {
+    // Track how many eliminated/laggard/buzzword stocks exist in this tab and hide them by default!
+    const elimCount = state.activeTab === "benchmarks" ? 0 : list.filter((c) => isEliminatedCandidate(c)).length;
+    if (els.lblShowEliminated) {
+      els.lblShowEliminated.textContent = `显示淘汰/后排杂毛 (${elimCount})`;
+    }
+    if (!state.showEliminated && state.activeTab !== "benchmarks") {
+      list = list.filter((c) => !isEliminatedCandidate(c));
+    }
+
+    if (state.verdictFilter === "attack") {
+      list = list.filter((c) => c.t1_action === "🔥 今日主攻");
+    } else if (state.verdictFilter === "dip") {
+      list = list.filter((c) => c.t1_action === "🎯 等回踩低吸");
+    } else if (state.verdictFilter === "good") {
       list = list.filter((c) => c.tradeability?.verdict === "优选可做");
     } else if (state.verdictFilter === "playable") {
       list = list.filter((c) => ["优选可做", "谨慎试错"].includes(c.tradeability?.verdict));
@@ -310,6 +339,7 @@
 
     const sorted = [...list];
     if (state.sortBy === "winrate") {
+      const actionRank = { "🔥 今日主攻": 3, "🎯 等回踩低吸": 2, "👀 只看不买(风向标)": 1, "🚫 淘汰回避": 0 };
       const tierSmooth = { S级核心焦点: 4.5, A级优选执行: 2.5, B级轻仓试错: 0.0, 情绪风向标: -1.5, 放弃观望: -6.0 };
       const verdictSmooth = { 优选可做: 3.5, 谨慎试错: 0.0, 仅作情绪锚: -1.0, 建议放弃: -12.0 };
       const masterScore = (c) => {
@@ -337,9 +367,12 @@
         );
       };
       sorted.sort((a, b) => {
-        const pa = a.tradeability?.verdict === "建议放弃" ? 0 : 1;
-        const pb = b.tradeability?.verdict === "建议放弃" ? 0 : 1;
-        if (pb !== pa) return pb - pa;
+        const la = a.focus_locked ? 1 : 0;
+        const lb = b.focus_locked ? 1 : 0;
+        if (lb !== la) return lb - la;
+        const aa = actionRank[a.t1_action] ?? (a.tradeability?.verdict === "建议放弃" ? 0 : 2);
+        const ab = actionRank[b.t1_action] ?? (b.tradeability?.verdict === "建议放弃" ? 0 : 2);
+        if (ab !== aa) return ab - aa;
         return masterScore(b) - masterScore(a);
       });
     } else if (state.sortBy === "dragon") {
@@ -371,13 +404,67 @@
     return "safe";
   }
 
+  function renderUnifiedIdentityPill(c) {
+    const id = c.unified_identity || "";
+    if (!id) return renderDragonPositionPill(c);
+    let cls = "front";
+    if (id.includes("主线真龙")) cls = "king";
+    else if (id.includes("20cm")) cls = "elastic";
+    else if (id.includes("容量中军")) cls = "tank";
+    else if (id.includes("风向标")) cls = "watch";
+    else if (id.startsWith("🚫")) cls = "dead";
+    return `<span class="identity-pill ${cls}">${esc(id)}</span>`;
+  }
+
+  function renderT1ActionPill(c) {
+    const act = c.t1_action || "";
+    if (!act) {
+      const v = c.tradeability?.verdict || "谨慎试错";
+      return `<span class="verdict-pill ${verdictPillClass(v)}">${esc(v)}</span>`;
+    }
+    let cls = "dip";
+    if (act.includes("主攻")) cls = "attack";
+    else if (act.includes("只看不买")) cls = "watch";
+    else if (act.includes("淘汰")) cls = "avoid";
+    return `<span class="t1-action-pill ${cls}">${esc(act)}</span>`;
+  }
+
+  async function toggleFocusLock(code, action) {
+    if (!state.report) return;
+    try {
+      const res = await fetch("/api/stock/focus-lock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          report_id: state.report.report_id,
+          code: code || "",
+          action,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (data.report) {
+        applyReport(data.report);
+        const msg =
+          action === "reset"
+            ? "已重置当日核心焦点锁，TOP 3 已按最新分数重新锁定。"
+            : action === "pin"
+            ? `已手动 📌 锁定 ${code} 至当日 TOP 3 核心焦点，盘中刷新不再跳票。`
+            : `已解锁 ${code} 的当日焦点锁定。`;
+        setStatus(msg);
+      }
+    } catch (err) {
+      setStatus(`锁定操作失败：${err.message}`, true);
+    }
+  }
+
   function renderDragonPositionPill(c) {
     const pos = c.theme_position_label || c.tradeability?.theme_position_label || "";
     if (!pos) return "";
     if (pos.startsWith("题材龙一")) {
       return `<span class="pill pill-dragon-king" style="font-size:10px;padding:1px 6px;">👑 ${esc(pos)}</span>`;
     }
-    if (pos.includes("后排跟风")) {
+    if (pos.includes("后排跟风") || pos.includes("蹭概念")) {
       return `<span class="pill pill-dragon-laggard" style="font-size:10px;padding:1px 6px;">${esc(pos)}</span>`;
     }
     return `<span class="pill pill-dragon-front" style="font-size:10px;padding:1px 6px;">${esc(pos)}</span>`;
@@ -417,6 +504,8 @@
   function renderCatalystGradePill(c) {
     const g = c.catalyst_grade || "";
     if (!g) return "";
+    // Avoid duplicate buzzword tag if unified_identity already shows 🚫 蹭概念杂毛
+    if (g === "蹭概念边缘杂毛" && (c.unified_identity || "").includes("蹭概念")) return "";
     let cls = "cat";
     if (g === "正宗核心真龙") cls = "core";
     else if (g === "产业链强受益") cls = "def";
@@ -427,16 +516,20 @@
 
   function renderStockTable(rows) {
     if (!rows.length) {
+      const hint = !state.showEliminated
+        ? "当前筛选条件下无通过硬风控的核心标的（可勾选上方「显示淘汰/后排杂毛」查看被过滤的股票，或切至「ETF 波段」寻找顺风机会）。"
+        : "可以清除主线/行动/策略筛选，或切换「竞价 / 午盘 / 尾盘 14:30 / 收盘」重新扫描。";
       els.workspaceBody.innerHTML = `
         <div class="empty-state">
           <p class="empty-title">当前筛选条件下暂无标的</p>
-          <p class="empty-desc">可以清除主线/胜率/策略筛选，或切换「午盘 11:30 / 收盘 15:00」重新扫描。</p>
+          <p class="empty-desc">${esc(hint)}</p>
         </div>
       `;
       return;
     }
 
     const isMidday = state.report.session === "midday";
+    const isTail = state.report.session === "tail";
     const tbody = rows
       .map((c, idx) => {
         const popStr = c.popularity_rank ? `#${c.popularity_rank}` : "--";
@@ -449,23 +542,21 @@
             ? `休整(近5日${c.max_lbc_5d}板)`
             : c.board_label;
         const tr = c.tradeability || {};
-        const verdictTxt = tr.verdict || "谨慎试错";
         const wrScore = tr.win_rate_score ?? 65;
         const regTxt = tr.regulation_risk || "监管安全";
-        const posPill = renderDragonPositionPill(c);
+        const idPill = renderUnifiedIdentityPill(c);
+        const t1Pill = renderT1ActionPill(c);
         const consPill = renderConsensusPill(c);
         const stagePill = renderLifecyclePill(c);
         const lhbPill = renderLhbPill(c);
         const catPill = renderCatalystGradePill(c);
         const rrVal = c.execution_playbook?.risk_reward_ratio || tr.risk_reward_ratio || 0;
-        const isPersistent = (c.continuity_count || 1) >= 2 || (c.multi_day_days || 1) >= 2;
-        const contPill = c.continuity_tag
-          ? `<span class="pill" style="${
-              isPersistent
-                ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
-                : "background:rgba(148,163,184,0.12);color:var(--muted);"
-            }font-size:10px;padding:1px 5px;">${esc(c.continuity_tag)}</span>`
+        const lockPill = c.focus_locked
+          ? `<span class="lock-badge ${(c.focus_lock_note || "").includes("手动") ? "manual" : ""}">${esc(c.focus_lock_note || "🔒 锁定")}</span>`
           : "";
+        const pinAction = c.focus_locked ? "unpin" : "pin";
+        const pinLabel = c.focus_locked ? "🔓" : "📌";
+        const pinTitle = c.focus_locked ? "从当日 TOP 3 解锁" : "手动锁定至当日 TOP 3 核心焦点";
         return `
         <tr data-code="${esc(c.code)}">
           <td class="num flat">${idx + 1}</td>
@@ -473,7 +564,8 @@
             <div class="stock-cell-name">
               <span>${esc(c.name)}</span>
               <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
-              ${contPill}
+              ${lockPill}
+              ${state.activeTab === "buyable" && !isEliminatedCandidate(c) ? `<button class="btn-ghost btn-row-pin" data-code="${esc(c.code)}" data-action="${pinAction}" title="${esc(pinTitle)}" type="button" style="padding:0 5px;font-size:11px;line-height:1.4;">${pinLabel}</button>` : ""}
             </div>
             <div class="stock-cell-sub">${esc(boardTag)} · ${esc((c.matched_concepts || []).slice(0, 3).join(" / "))}</div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">${stagePill}${lhbPill}${consPill}</div>
@@ -481,24 +573,26 @@
           <td>
             <div>${esc(c.primary_theme_name)}</div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">
-              ${posPill || `<span class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</span>`}
+              ${idPill}
               ${catPill}
             </div>
           </td>
           <td>
-            <div>
-              <span class="verdict-pill ${verdictPillClass(verdictTxt)}">${esc(verdictTxt)}</span>
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+              ${t1Pill}
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
               ${(tr.landmine_flags || []).length && !(c.consensus_tag || "").startsWith("🔥") ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
-            <div class="stock-cell-sub num" title="9维规则合规度分（含龙虎榜/阶段/盈亏比）">
-              合规分 ${Number(wrScore).toFixed(0)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%
+            <div class="stock-cell-sub" style="color:var(--text-secondary);margin-top:2px;">
+              ${esc(c.t1_trigger_summary || "")}
             </div>
-            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">${c.execution_playbook.action_verb ? `【${esc(c.execution_playbook.action_verb)}】` : ""}买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}</div>` : ""}
+            <div class="stock-cell-sub num" title="9维规则合规度分（含龙虎榜/阶段/盈亏比）">
+              合规 ${Number(wrScore).toFixed(0)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""} · 止损 ${Number(c.execution_playbook?.hard_stop_price || c.key_levels?.stop_loss_ref || 0).toFixed(2)}
+            </div>
           </td>
           <td>
-            <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
-            <div style="margin-top:3px;"><span class="pill pill-strat">${esc(c.buy_strategy)}</span></div>
+            <span class="pill pill-strat">${esc(c.buy_strategy)}</span>
+            ${c.t1_next_day_exit ? `<div class="stock-cell-sub" style="margin-top:3px;max-width:190px;white-space:normal;line-height:1.35;">${esc(c.t1_next_day_exit)}</div>` : ""}
           </td>
           <td class="num">
             <div class="${pctClass(c.pct_chg)}" style="font-weight:700;">${Number(c.price).toFixed(2)}</div>
@@ -511,7 +605,7 @@
               ${c.volume_profile?.volume_grade ? `<span class="vol-pill ${["健康放量", "温和放量", "竞价达标"].includes(c.volume_profile.volume_grade) ? "ok" : ["爆量分歧", "天量滞涨", "竞价爆量"].includes(c.volume_profile.volume_grade) ? "warn" : "mid"}">${esc(c.volume_profile.volume_grade)}</span>` : ""}
             </div>
             <div class="stock-cell-sub">
-              ${isMidday ? "折全天 " + Number(c.est_amount_yi).toFixed(1) + "亿" : "换手 " + Number(c.turnover_pct).toFixed(1) + "%"}
+              ${isMidday || isTail ? "折全天 " + Number(c.est_amount_yi).toFixed(1) + "亿" : "换手 " + Number(c.turnover_pct).toFixed(1) + "%"}
               ${c.volume_profile?.vol_ratio_prev1d ? " · 昨" + Number(c.volume_profile.vol_ratio_prev1d).toFixed(2) + "x" : ""}
             </div>
           </td>
@@ -535,10 +629,10 @@
         <thead>
           <tr>
             <th>#</th>
-            <th>标的 / 核心概念</th>
-            <th>主线归属</th>
-            <th>能否做 / 监管红线</th>
-            <th>龙头角色 / 买点策略</th>
+            <th>标的 / 阶段与筹码</th>
+            <th>主线与统一身份</th>
+            <th>T+1 明确指令 / 触发条件</th>
+            <th>买点策略 / 明日退出铁律</th>
             <th>现价 / 涨幅</th>
             <th>分时均线</th>
             <th>成交额 / 量能评级</th>
@@ -551,6 +645,12 @@
     `;
 
     const rowMap = new Map(rows.map((r) => [r.code, r]));
+    els.workspaceBody.querySelectorAll(".btn-row-pin").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleFocusLock(btn.getAttribute("data-code"), btn.getAttribute("data-action"));
+      });
+    });
     els.workspaceBody.querySelectorAll("tbody tr").forEach((tr) => {
       tr.addEventListener("click", () => {
         const cand = rowMap.get(tr.getAttribute("data-code"));
@@ -597,7 +697,7 @@
       state.history = [];
     }
     if (!state.history.length) {
-      els.workspaceBody.innerHTML = '<div class="empty-state"><p class="empty-title">暂无历史扫描存档</p><p class="empty-desc">每次竞价、午盘或收盘扫描都会自动持久化至本地 SQLite 数据库。</p></div>';
+      els.workspaceBody.innerHTML = '<div class="empty-state"><p class="empty-title">暂无历史扫描存档</p><p class="empty-desc">每次竞价、午盘、尾盘或收盘扫描都会自动持久化至本地 SQLite 数据库。</p></div>';
       return;
     }
     els.workspaceBody.innerHTML = `
@@ -611,7 +711,7 @@
               (h) => `
             <tr>
               <td class="num">${esc(h.trade_date)}</td>
-              <td>${h.session === "auction" ? "竞价 9:25" : h.session === "midday" ? "午盘 11:30" : "收盘 15:00"}</td>
+              <td>${h.session === "auction" ? "竞价 9:25" : h.session === "midday" ? "午盘 11:30" : h.session === "tail" ? "尾盘 14:30" : "收盘 15:00"}</td>
               <td>${esc(h.data_source)}</td>
               <td class="num">${Number(h.mood_score).toFixed(1)} · ${esc(h.mood_stage)}</td>
               <td>${esc(h.top_theme)}</td>
@@ -1184,6 +1284,44 @@
     `;
   }
 
+  function renderT1WindowStrip(report) {
+    const el = els.t1WindowStrip;
+    if (!el) return;
+    const hint = report?.t1_window_hint || "";
+    const etfHint = report?.etf_synergy_hint || "";
+    if (!hint && !etfHint) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden");
+    const st = report.stats || {};
+    const statPills = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;" class="num">
+        <span class="t1-action-pill attack">🔥 今日主攻 ${Number(st.t1_attack_count || 0)}</span>
+        <span class="t1-action-pill dip">🎯 等回踩 ${Number(st.t1_dip_count || 0)}</span>
+        <span class="t1-action-pill avoid">🚫 已折叠淘汰 ${Number(st.t1_avoid_count || 0)}</span>
+      </div>
+    `;
+    const etfHtml = etfHint
+      ? `
+        <div class="etf-synergy-row">
+          <span>${esc(etfHint)}</span>
+          <button id="btn-jump-etf-synergy" class="btn-ghost accent" type="button" style="padding:3px 10px;font-size:11.5px;white-space:nowrap;">切换至 ETF 波段 →</button>
+        </div>
+      `
+      : "";
+    el.innerHTML = `
+      <div class="t1-window-row">
+        <span>${esc(hint)}</span>
+        ${statPills}
+      </div>
+      ${etfHtml}
+    `;
+    document.getElementById("btn-jump-etf-synergy")?.addEventListener("click", () => {
+      document.getElementById("btn-mode-etf")?.click();
+    });
+  }
+
   function renderStockCatalystPanel(report) {
     const sec = els.stockCatalystSection;
     const body = els.stockCatalystBody;
@@ -1197,7 +1335,7 @@
     sec.classList.remove("hidden");
     const isLlm = brief.mode === "llm";
     if (meta) {
-      meta.textContent = `${isLlm ? "🧠 大模型主线催化审查" : "⚙️ 跨源要闻与龙虎榜规则基线"}（${brief.model_name || ""} · ${brief.generated_at || ""}）`;
+      meta.textContent = `${isLlm ? "🧠 大模型 T+1 减法裁判" : "⚙️ 跨源要闻与龙虎榜规则裁判"}（${brief.model_name || ""} · ${brief.generated_at || ""}）`;
     }
 
     const sustCls =
@@ -1206,6 +1344,42 @@
         : brief.mainline_sustainability === "阶段事件催化"
         ? "cat"
         : "short";
+
+    const finalPicks = brief.t1_final_picks || [];
+    const skipReasons = brief.t1_skip_reasons || [];
+    const refereeHtml = `
+      <div class="t1-referee-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:12.5px;color:#7dd3fc;">🎯 T+1 减法裁判 · 今日最值得出手的 ${finalPicks.length} 枪（上限 2 枪，宁缺毋滥）</strong>
+          ${brief.t1_next_day_plan ? `<span style="font-size:11px;color:var(--text-secondary);">${esc(brief.t1_next_day_plan)}</span>` : ""}
+        </div>
+        ${
+          finalPicks.length
+            ? `<div class="t1-gun-grid">${finalPicks
+                .map(
+                  (g, i) => `
+              <div class="t1-gun-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                  <strong>第 ${i + 1} 枪：${esc(g.name)} <span class="num flat" style="font-size:11px;">${esc(g.code)}</span></strong>
+                  <span class="t1-action-pill attack">${esc(g.action || "🔥 今日主攻")}</span>
+                </div>
+                <div style="color:var(--text);margin-bottom:3px;"><strong>买区：</strong><span class="num up">${esc(g.buy_zone || "--")}</span> · ${esc(g.reason || "")}</div>
+                <div style="color:#fecaca;font-size:11.5px;"><strong>明日退出：</strong>${esc(g.next_day_exit || "")}</div>
+              </div>
+            `
+                )
+                .join("")}</div>`
+            : `<div style="margin-top:6px;font-size:12px;color:#fde68a;">今日主攻枪 = 0：无同时满足「非红灯 + 优选可做 + 正宗前排」的高胜率目标，建议耐心等回踩买区或切 ETF 波段！</div>`
+        }
+        ${
+          skipReasons.length
+            ? `<div class="t1-skip-list"><strong style="color:var(--muted);">宁可错过理由：</strong>${skipReasons
+                .map((r) => `<span class="t1-skip-chip">${esc(r)}</span>`)
+                .join("")}</div>`
+            : ""
+        }
+      </div>
+    `;
 
     const newsHtml = (brief.news_headlines || []).length
       ? `
@@ -1234,6 +1408,7 @@
         <span class="macro-sust-pill ${sustCls}">主线持续性定调：${esc(brief.mainline_sustainability || "结构轮动")}</span>
         <span style="font-size:13px;color:var(--text);">${esc(brief.market_catalyst_verdict || "")}</span>
       </div>
+      ${refereeHtml}
       ${risksHtml}
       ${newsHtml}
       ${warnHtml}
@@ -1250,59 +1425,53 @@
     const isRedGate = gate.gate_color === "red";
     const playable = (report.buyable_picks || []).filter(
       (c) =>
+        !isEliminatedCandidate(c) &&
+        (c.t1_action || "") !== "👀 只看不买(风向标)" &&
         (c.tradeability?.verdict || "") !== "建议放弃" &&
         (c.execution_playbook?.priority_tier || "") !== "真龙观察(不追)"
     );
-    const goodPicks = playable.filter((c) => c.tradeability?.verdict === "优选可做");
+    const attackPicks = playable.filter((c) => c.t1_action === "🔥 今日主攻");
 
     // Gate 1 Red-Light Protection: NEVER force weak stocks into Focus Cards on a red-light crash day!
-    if (isRedGate && !goodPicks.length) {
+    if (isRedGate && !attackPicks.length) {
       sec.classList.remove("hidden");
       if (meta) {
-        meta.textContent = `🔴 行情红灯保护生效 · 优选可做 0 只 · 总仓上限 ${Number(gate.max_total_position_pct || 0)}%`;
+        meta.textContent = `🔴 行情红灯保护生效 · 今日主攻 0 只 · 总仓上限 ${Number(gate.max_total_position_pct || 0)}%`;
       }
       grid.innerHTML = `
         <div class="red-gate-empty-card">
-          <h3>🔴 今日行情总闸亮红灯：优选可做 0 只，建议空仓防守（绝不矮子拔将军硬追！）</h3>
-          <p>${esc(gate.execution_rule || "当前处于退潮/冰点或高标核按钮负反馈周期，下方主表仅保留观察/极轻仓参考标的，请管住手等待情绪出清后再出手。")}</p>
+          <h3>🔴 今日行情总闸亮红灯：今日主攻 0 只，建议空仓防守（绝不矮子拔将军硬追！）</h3>
+          <p>${esc(gate.execution_rule || "当前处于退潮/冰点或高标核按钮负反馈周期，请管住手等待情绪出清后再出手。")}</p>
         </div>
       `;
       return;
     }
 
-    const top3 = playable.slice(0, 3);
+    const lockedPool = playable.filter((c) => c.focus_locked);
+    const top3 = (lockedPool.length ? lockedPool : playable).slice(0, 3);
     if (!top3.length) {
       sec.classList.add("hidden");
       return;
     }
 
-    const sCnt = playable.filter((c) => c.execution_playbook?.priority_tier === "S级核心焦点").length;
-    const aCnt = playable.filter((c) => c.execution_playbook?.priority_tier === "A级优选执行").length;
+    const dipCnt = playable.filter((c) => c.t1_action === "🎯 等回踩低吸").length;
     if (meta) {
-      meta.textContent = `S级核心 ${sCnt} 只 · A级优选 ${aCnt} 只 · 精选优先度由高到低`;
+      meta.textContent = `🔥 今日主攻 ${attackPicks.length} 只 · 🎯 等回踩低吸 ${dipCnt} 只 · 已锁定 ${top3.length} 只当日核心`;
     }
 
-    const tierCls = (tier) => {
-      if (tier === "S级核心焦点") return { card: "tier-s", badge: "s" };
-      if (tier === "A级优选执行") return { card: "tier-a", badge: "a" };
-      return { card: "", badge: "b" };
+    const cardCls = (c) => {
+      if (c.t1_action === "🔥 今日主攻") return "tier-s";
+      if (c.tradeability?.verdict === "优选可做") return "tier-a";
+      return "";
     };
 
     grid.innerHTML = top3
       .map((c, idx) => {
         const pb = c.execution_playbook || {};
         const tr = c.tradeability || {};
-        const tc = tierCls(pb.priority_tier);
         const lm = tr.landmine_flags || [];
-        const isPersistent = (c.continuity_count || 1) >= 2 || (c.multi_day_days || 1) >= 2;
-        const contBadge = c.continuity_tag
-          ? `<span class="pill" style="${
-              isPersistent
-                ? "background:rgba(20,184,166,0.16);color:#2dd4bf;border:1px solid rgba(20,184,166,0.32);"
-                : "background:rgba(148,163,184,0.12);color:var(--muted);"
-            }font-size:10px;padding:1px 6px;">${esc(c.continuity_tag)}</span>`
-          : "";
-        const posBadge = renderDragonPositionPill(c);
+        const idBadge = renderUnifiedIdentityPill(c);
+        const t1Badge = renderT1ActionPill(c);
         const consBadge = renderConsensusPill(c);
         const stageBadge = renderLifecyclePill(c);
         const lhbBadge = renderLhbPill(c);
@@ -1310,38 +1479,46 @@
         const rrVal = pb.risk_reward_ratio || tr.risk_reward_ratio || 0;
         const passedDragon = (c.consensus_tag || "").startsWith("🔥");
         const peakTxt = (c.max_lbc_5d || 0) >= 2 ? ` · 近5日${c.max_lbc_5d}板` : "";
+        const isManual = (c.focus_lock_note || "").includes("手动");
+        const lockBadge = c.focus_locked
+          ? `<span class="lock-badge ${isManual ? "manual" : ""}">${esc(c.focus_lock_note || "🔒 当日焦点锁定")}</span>`
+          : "";
         return `
-          <div class="focus-card ${tc.card}" data-focus-code="${esc(c.code)}">
+          <div class="focus-card ${cardCls(c)}" data-focus-code="${esc(c.code)}">
             <div class="focus-card-head">
               <div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.action_verb || pb.priority_tier || "核心候选")}</span>
-                  <strong style="font-size:15px;">${esc(c.name)}</strong>
+                  ${t1Badge}
+                  <strong style="font-size:15px;">#${idx + 1} ${esc(c.name)}</strong>
                   <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
-                  ${posBadge}
+                  ${idBadge}
+                  ${lockBadge}
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;">
                   ${stageBadge}
                   ${lhbBadge}
                   ${catBadge}
                   ${consBadge}
-                  ${contBadge}
                 </div>
                 <div class="stock-cell-sub" style="margin-top:3px;">
-                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}${esc(peakTxt)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""}
+                  ${esc(c.primary_theme_name)} · ${esc(c.buy_strategy)}${esc(peakTxt)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""}
                 </div>
               </div>
               <div class="num" style="text-align:right;">
                 <div class="${pctClass(c.pct_chg)}" style="font-weight:700;font-size:14px;">${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)})</div>
-                <div class="stock-cell-sub" title="底蕴分=慢变量跨日龙头地位分；合规分=9维风控分">底蕴 <b style="color:#2dd4bf;">${Number(c.score?.dragon_status_score || 0).toFixed(0)}</b> · 合规 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
+                <div class="stock-cell-sub" title="底蕴分=慢变量跨日龙头地位分；合规分=9维风控分">底蕴 <b style="color:#2dd4bf;">${Number(c.score?.dragon_status_score || 0).toFixed(0)}</b> · 合规 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b></div>
               </div>
             </div>
 
-            ${c.catalyst_thesis ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:6px;padding:6px 9px;margin-bottom:8px;"><strong>逻辑审查：</strong>${esc(c.catalyst_thesis)}</div>` : ""}
+            ${c.t1_trigger_summary ? `<div style="font-size:12px;color:#7dd3fc;background:rgba(14,165,233,0.10);border:1px solid rgba(56,189,248,0.28);border-radius:6px;padding:6px 9px;margin-bottom:7px;"><strong>买点触发：</strong>${esc(c.t1_trigger_summary)}</div>` : ""}
 
             <div class="focus-price-strip num">
               <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)}~${Number(pb.buy_zone_high || 0).toFixed(2)}</strong></div>
               <div><label>第一止盈 (1:${Number(rrVal || 0).toFixed(1)})</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)}</strong></div>
               <div><label>${esc(c.key_levels?.stop_loss_rule_tag ? c.key_levels.stop_loss_rule_tag.split("(")[0] : "硬止损价")}</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)}</strong></div>
             </div>
+
+            ${c.t1_next_day_exit ? `<div class="t1-exit-box"><strong>T+1 明日退出铁律：</strong>${esc(c.t1_next_day_exit)}</div>` : ""}
 
             <div class="branch-list">
               <div class="branch-row strong"><span class="branch-tag">强势</span><span>${esc(pb.open_strong_branch || c.action_plan)}</span></div>
@@ -1361,8 +1538,9 @@
             </div>
 
             <div class="focus-card-actions">
-              <button class="btn-ghost btn-focus-detail" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">9维体检 &amp; 龙虎榜/公告</button>
-              <button class="btn-ghost accent btn-focus-watch" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">+ 送入盘中盯盘</button>
+              <button class="btn-ghost btn-focus-pin" data-code="${esc(c.code)}" data-action="${isManual ? "unpin" : "pin"}" type="button" style="padding:4px 9px;font-size:12px;">${isManual ? "🔓 取消钉选" : "📌 手动钉选"}</button>
+              <button class="btn-ghost btn-focus-detail" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">9维体检 &amp; 龙虎榜</button>
+              <button class="btn-ghost accent btn-focus-watch" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">+ 送入盯盘</button>
             </div>
           </div>
         `;
@@ -1372,6 +1550,12 @@
     sec.classList.remove("hidden");
 
     const map = new Map(top3.map((x) => [x.code, x]));
+    grid.querySelectorAll(".btn-focus-pin").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleFocusLock(btn.getAttribute("data-code"), btn.getAttribute("data-action"));
+      });
+    });
     grid.querySelectorAll(".btn-focus-detail").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -1410,7 +1594,8 @@
     syncSessionButtons();
     window.__activeStockReportId = report.report_id;
 
-    els.cntBuyable.textContent = (report.buyable_picks || []).length;
+    const cleanBuyable = (report.buyable_picks || []).filter((c) => !isEliminatedCandidate(c)).length;
+    els.cntBuyable.textContent = cleanBuyable;
     els.cntPopularity.textContent = (report.popularity_leaders || []).length;
     els.cntRally.textContent = (report.rally_leaders || []).length;
     els.cntBenchmarks.textContent = (report.benchmarks || []).length;
@@ -1423,6 +1608,7 @@
 
     renderIndices(report.indices);
     renderActionGate(report);
+    renderT1WindowStrip(report);
     renderSentiment(report);
     renderThemes(report.themes);
     renderNotes(report.summary_notes);
@@ -1434,7 +1620,7 @@
 
   async function runStockAiCatalyst(forceRefresh = true) {
     if (!state.report) {
-      setStatus("请先执行一次个股扫描，再触发 AI 主线催化与真龙纯度审查。", true);
+      setStatus("请先执行一次个股扫描，再触发 AI T+1 减法裁判。", true);
       return;
     }
     if (state.aiCatalystLoading) return;
@@ -1442,9 +1628,9 @@
     const origTxt = els.btnRunStockAiCatalyst ? els.btnRunStockAiCatalyst.textContent : "";
     if (els.btnRunStockAiCatalyst) {
       els.btnRunStockAiCatalyst.disabled = true;
-      els.btnRunStockAiCatalyst.textContent = "🧠 审查中...";
+      els.btnRunStockAiCatalyst.textContent = "🧠 裁判中...";
     }
-    setStatus("正在结合最新财经要闻、龙虎榜席位与龙头阶段，调用 AI 审查主线催化级别与真龙纯度...");
+    setStatus("正在结合最新财经要闻、龙虎榜席位与 T+1 赔率结构，调用 AI 执行每日 0–2 枪减法裁判...");
     try {
       const resp = await fetch("/api/stock/ai-catalyst", {
         method: "POST",
@@ -1460,22 +1646,22 @@
       const brief = data.brief || data.report?.dragon_brief;
       if (brief && brief.mode === "llm") {
         setStatus(
-          `AI 催化与真龙纯度审查完成（${brief.model_name || "LLM"}${data.cached ? " · 复用缓存" : ""}）：主线持续性【${brief.mainline_sustainability}】，完成 ${(brief.stock_verdicts || []).length} 只前排龙头纯度定级。`
+          `AI T+1 减法裁判完成（${brief.model_name || "LLM"}${data.cached ? " · 复用缓存" : ""}）：主线持续性【${brief.mainline_sustainability}】，精选出 ${(brief.t1_final_picks || []).length} 枪主攻。`
         );
       } else if (!data.active_llm) {
         setStatus(
-          "已刷新【实时要闻 + 龙虎榜 + 规则引擎】基线。如需大模型深度鉴别正宗真龙 vs 蹭概念杂毛，请点击「配置模型」接入 DeepSeek / 通义千问或本地 Ollama。"
+          "已刷新【实时要闻 + 龙虎榜 + T+1 规则裁判】基线。如需大模型深度做减法，请点击「配置模型」接入 DeepSeek / 通义千问或本地 Ollama。"
         );
       } else if (brief?.warning_note) {
-        setStatus(`AI 催化审查已降级至规则引擎：${brief.warning_note}`, true);
+        setStatus(`AI 裁判已降级至规则引擎：${brief.warning_note}`, true);
       }
     } catch (err) {
-      setStatus(`AI 催化审查失败：${err.message}`, true);
+      setStatus(`AI T+1 裁判失败：${err.message}`, true);
     } finally {
       state.aiCatalystLoading = false;
       if (els.btnRunStockAiCatalyst) {
         els.btnRunStockAiCatalyst.disabled = false;
-        els.btnRunStockAiCatalyst.textContent = origTxt || "🧠 AI 催化与真龙审查";
+        els.btnRunStockAiCatalyst.textContent = origTxt || "🧠 AI T+1 减法裁判";
       }
     }
   }
@@ -1483,6 +1669,7 @@
   function syncSessionButtons() {
     els.btnAuction?.classList.toggle("active", state.session === "auction");
     els.btnMidday.classList.toggle("active", state.session === "midday");
+    els.btnTail?.classList.toggle("active", state.session === "tail");
     els.btnClose.classList.toggle("active", state.session === "close");
   }
 
@@ -1503,8 +1690,10 @@
     setStatus(
       src === "live"
         ? state.session === "auction"
-          ? "正在采集盘前/9:25 集合竞价定价、昨板高标核按钮、龙虎榜席位、官方公告排雷与 45 日 K 线，约需 8-14 秒..."
-          : "正在并行采集东财五池 / 龙虎榜席位排雷 / 官方交易所公告全文 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 8-14 秒..."
+          ? "正在采集盘前/9:25 集合竞价定价、昨板高标核按钮、龙虎榜席位、官方公告排雷与 65 日 K 线，约需 8-14 秒..."
+          : state.session === "tail"
+          ? "正在执行 14:30 T+1 黄金尾盘确认扫描：核验全天均线承接、剔除尾盘偷袭诱多并结合 65 日筹码压力与龙虎榜..."
+          : "正在并行采集东财五池 / 龙虎榜席位排雷 / 官方交易所公告全文 / F10概念 / 腾讯+新浪双源分时与 65 日 K 线，约需 8-14 秒..."
         : "正在运行离线模拟科技主线扫描..."
     );
 
@@ -1531,7 +1720,7 @@
       const st = data.report.stats || {};
       const gateLv = data.report.sentiment?.action_gate?.gate_level || "精选试错";
       setStatus(
-        `扫描完成（${data.report.trade_date} ${data.report.session_label} · 总闸【${gateLv}】）：召回 ${st.recalled_total || 0} 只 → 9维体检+龙虎榜(${st.lhb_matched_count || 0}只上榜) → 优选可做 ${st.high_winrate_count || 0} 只 / 谨慎试错 ${st.caution_count || 0} 只。`
+        `扫描完成（${data.report.trade_date} ${data.report.session_label} · 总闸【${gateLv}】）：🔥今日主攻 ${st.t1_attack_count || 0} 只 · 🎯等回踩 ${st.t1_dip_count || 0} 只 · 已自动折叠淘汰/杂毛 ${st.t1_avoid_count || 0} 只。`
       );
       if (src === "live" && state.aiActive) {
         runStockAiCatalyst(false);
@@ -1545,12 +1734,103 @@
     }
   }
 
-  // Optional AI LLM Settings Modal
+  // Optional AI LLM Settings Modal (with Per-Provider Profile Memory & Auto-Save!)
   let aiPresets = {};
+  let aiProfiles = {};
+  let aiAutoSaveTimer = null;
+  let aiCurrentProvider = "deepseek";
+  let aiModalHydrating = false;
+
   function syncAiDot(active) {
     state.aiActive = Boolean(active);
     const dot = document.getElementById("ai-status-dot");
     if (dot) dot.classList.toggle("active", state.aiActive);
+  }
+
+  function applyProviderProfileToInputs(prov) {
+    const prof = aiProfiles[prov] || {};
+    const preset = aiPresets[prov] || {};
+    const elUrl = document.getElementById("ai-base-url");
+    const elMod = document.getElementById("ai-model");
+    const elKey = document.getElementById("ai-api-key");
+    const elSt = document.getElementById("ai-key-status");
+    if (elUrl) elUrl.value = prof.base_url || preset.base_url || "";
+    if (elMod) elMod.value = prof.model || preset.model || "";
+    if (elKey) elKey.value = "";
+    if (elSt) {
+      if (prov === "ollama") {
+        elSt.textContent = "本地 Ollama 零费用离线运行，API Key 可留空";
+      } else if (prof.has_api_key) {
+        elSt.textContent = `✓ 已自动记住 ${prov} 本地密钥（${prof.api_key_masked}），留空即自动沿用`;
+      } else {
+        elSt.textContent = `当前 ${prov} 尚未保存密钥（输入后自动保存，不填则降级内置规则引擎）`;
+      }
+    }
+  }
+
+  async function saveAiConfigRequest({ silent = false, providerOverride = null, clearKey = false } = {}) {
+    const msg = document.getElementById("ai-modal-msg");
+    const prov = providerOverride || document.getElementById("ai-provider")?.value || "deepseek";
+    const keyInput = document.getElementById("ai-api-key");
+    const payload = {
+      enabled: Boolean(document.getElementById("ai-enabled")?.checked),
+      provider: prov,
+      base_url: document.getElementById("ai-base-url")?.value || "",
+      model: document.getElementById("ai-model")?.value || "",
+      api_key: clearKey ? "" : (keyInput?.value || ""),
+      clear_api_key: Boolean(clearKey),
+    };
+    try {
+      const res = await fetch("/api/ai/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      aiPresets = d.presets || aiPresets;
+      aiProfiles = d.profiles || aiProfiles;
+      aiCurrentProvider = d.provider || prov;
+      syncAiDot(d.active_llm);
+      if (keyInput && payload.api_key) keyInput.value = "";
+      const elSt = document.getElementById("ai-key-status");
+      if (elSt && !providerOverride) {
+        if (d.provider === "ollama") {
+          elSt.textContent = "本地 Ollama 零费用离线运行，API Key 可留空";
+        } else if (d.has_api_key) {
+          elSt.textContent = `✓ 已自动保存 ${d.provider} 本地密钥（${d.api_key_masked}），留空即自动沿用`;
+        } else {
+          elSt.textContent = `当前 ${d.provider} 尚未保存密钥（不填则自动使用零费用内置规则引擎）`;
+        }
+      }
+      if (msg) {
+        const nowHm = new Date().toTimeString().slice(0, 8);
+        if (clearKey) {
+          msg.textContent = `✓ 已清除 ${d.provider} 密钥并自动保存（${nowHm}）。`;
+        } else if (silent) {
+          msg.textContent = d.active_llm
+            ? `✓ 已自动保存至本地（${d.provider} / ${d.model} · ${nowHm}）`
+            : `✓ 配置已自动保存（当前为内置规则模式 · ${nowHm}）`;
+        } else {
+          msg.textContent = d.active_llm
+            ? `✓ 保存成功并已生效！已接入 ${d.provider} / ${d.model}，切换其他服务商也会记住此配置。`
+            : "✓ 已保存配置（当前将使用内置公告排雷与规则引擎，零费用）。";
+        }
+      }
+      return d;
+    } catch (err) {
+      if (msg) msg.textContent = `保存失败：${err.message}`;
+      return null;
+    }
+  }
+
+  function scheduleAiAutoSave() {
+    if (aiModalHydrating) return;
+    if (aiAutoSaveTimer) clearTimeout(aiAutoSaveTimer);
+    aiAutoSaveTimer = setTimeout(() => {
+      aiAutoSaveTimer = null;
+      saveAiConfigRequest({ silent: true });
+    }, 450);
   }
 
   async function loadAiConfig(populateModal = false) {
@@ -1558,23 +1838,19 @@
       const res = await fetch("/api/ai/config");
       const cfg = await res.json();
       aiPresets = cfg.presets || {};
+      aiProfiles = cfg.profiles || {};
+      aiCurrentProvider = cfg.provider || "deepseek";
       syncAiDot(cfg.active_llm);
       if (populateModal) {
-        const elEn = document.getElementById("ai-enabled");
-        const elProv = document.getElementById("ai-provider");
-        const elUrl = document.getElementById("ai-base-url");
-        const elMod = document.getElementById("ai-model");
-        const elKey = document.getElementById("ai-api-key");
-        const elSt = document.getElementById("ai-key-status");
-        if (elEn) elEn.checked = Boolean(cfg.enabled);
-        if (elProv) elProv.value = cfg.provider || "deepseek";
-        if (elUrl) elUrl.value = cfg.base_url || "";
-        if (elMod) elMod.value = cfg.model || "";
-        if (elKey) elKey.value = "";
-        if (elSt) {
-          elSt.textContent = cfg.has_api_key
-            ? `已保存本地密钥（${cfg.api_key_masked}），留空则保持不变`
-            : "当前未配置密钥（将自动使用零费用内置公告正文排雷引擎）";
+        aiModalHydrating = true;
+        try {
+          const elEn = document.getElementById("ai-enabled");
+          const elProv = document.getElementById("ai-provider");
+          if (elEn) elEn.checked = Boolean(cfg.enabled);
+          if (elProv) elProv.value = aiCurrentProvider;
+          applyProviderProfileToInputs(aiCurrentProvider);
+        } finally {
+          aiModalHydrating = false;
         }
       }
     } catch {
@@ -1590,7 +1866,12 @@
     mb?.classList.remove("hidden");
   }
 
-  function closeAiModal() {
+  async function closeAiModal() {
+    if (aiAutoSaveTimer) {
+      clearTimeout(aiAutoSaveTimer);
+      aiAutoSaveTimer = null;
+      await saveAiConfigRequest({ silent: true });
+    }
     document.getElementById("ai-modal-backdrop")?.classList.add("hidden");
   }
 
@@ -1599,60 +1880,44 @@
   document.getElementById("ai-modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target.id === "ai-modal-backdrop") closeAiModal();
   });
-  document.getElementById("ai-provider")?.addEventListener("change", (e) => {
-    const p = aiPresets[e.target.value];
-    if (p) {
-      const elUrl = document.getElementById("ai-base-url");
-      const elMod = document.getElementById("ai-model");
-      if (elUrl) elUrl.value = p.base_url;
-      if (elMod) elMod.value = p.model;
+  document.getElementById("ai-provider")?.addEventListener("change", async (e) => {
+    const nextProv = e.target.value;
+    // Persist any unsaved edits on the previous provider before switching!
+    if (aiAutoSaveTimer) {
+      clearTimeout(aiAutoSaveTimer);
+      aiAutoSaveTimer = null;
     }
+    if (aiCurrentProvider && aiCurrentProvider !== nextProv) {
+      await saveAiConfigRequest({ silent: true, providerOverride: aiCurrentProvider });
+    }
+    aiModalHydrating = true;
+    try {
+      applyProviderProfileToInputs(nextProv);
+      aiCurrentProvider = nextProv;
+    } finally {
+      aiModalHydrating = false;
+    }
+    // Persist the newly selected active provider immediately
+    await saveAiConfigRequest({ silent: true });
+  });
+  ["ai-enabled", "ai-base-url", "ai-model", "ai-api-key"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener(id === "ai-enabled" ? "change" : "input", scheduleAiAutoSave);
   });
   document.getElementById("btn-ai-clear-key")?.addEventListener("click", async () => {
-    const res = await fetch("/api/ai/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        enabled: false,
-        provider: document.getElementById("ai-provider")?.value || "deepseek",
-        base_url: document.getElementById("ai-base-url")?.value || "",
-        model: document.getElementById("ai-model")?.value || "",
-        clear_api_key: true,
-      }),
-    });
-    if (res.ok) {
-      await loadAiConfig(true);
-      const msg = document.getElementById("ai-modal-msg");
-      if (msg) msg.textContent = "已清除密钥并切回内置公告正文排雷引擎。";
+    if (aiAutoSaveTimer) {
+      clearTimeout(aiAutoSaveTimer);
+      aiAutoSaveTimer = null;
     }
+    await saveAiConfigRequest({ clearKey: true });
   });
   document.getElementById("btn-ai-save")?.addEventListener("click", async () => {
-    const msg = document.getElementById("ai-modal-msg");
-    const payload = {
-      enabled: Boolean(document.getElementById("ai-enabled")?.checked),
-      provider: document.getElementById("ai-provider")?.value || "deepseek",
-      base_url: document.getElementById("ai-base-url")?.value || "",
-      model: document.getElementById("ai-model")?.value || "",
-      api_key: document.getElementById("ai-api-key")?.value || "",
-    };
-    try {
-      const res = await fetch("/api/ai/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const d = await res.json();
-      syncAiDot(d.active_llm);
-      if (msg) {
-        msg.textContent = d.active_llm
-          ? `保存成功！已接入 ${d.provider} / ${d.model}，打开任意个股抽屉即可使用 AI 深读公告原文。`
-          : "已保存配置（当前将使用内置公告正文排雷引擎，零费用）。";
-      }
-      await loadAiConfig(true);
-    } catch (err) {
-      if (msg) msg.textContent = `保存失败：${err.message}`;
+    if (aiAutoSaveTimer) {
+      clearTimeout(aiAutoSaveTimer);
+      aiAutoSaveTimer = null;
     }
+    await saveAiConfigRequest({ silent: false });
   });
 
   // Wire events
@@ -1664,6 +1929,10 @@
     state.session = "midday";
     syncSessionButtons();
   });
+  els.btnTail?.addEventListener("click", () => {
+    state.session = "tail";
+    syncSessionButtons();
+  });
   els.btnClose.addEventListener("click", () => {
     state.session = "close";
     syncSessionButtons();
@@ -1671,6 +1940,7 @@
   els.btnScan.addEventListener("click", runScan);
   els.btnRunStockAiCatalyst?.addEventListener("click", () => runStockAiCatalyst(true));
   els.btnStockCatalystConfig?.addEventListener("click", openAiModal);
+  els.btnResetFocusLock?.addEventListener("click", () => toggleFocusLock("", "reset"));
   els.btnClearTheme.addEventListener("click", () => {
     state.selectedThemeId = null;
     if (state.report) renderThemes(state.report.themes);
@@ -1687,6 +1957,10 @@
   });
   els.verdictFilter?.addEventListener("change", (e) => {
     state.verdictFilter = e.target.value;
+    renderWorkspace();
+  });
+  els.chkShowEliminated?.addEventListener("change", (e) => {
+    state.showEliminated = Boolean(e.target.checked);
     renderWorkspace();
   });
   els.strategyFilter.addEventListener("change", (e) => {

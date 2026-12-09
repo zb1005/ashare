@@ -138,6 +138,8 @@ def _build_rule_dragon_brief(
         is_dragon1 = c.theme_position_label.startswith("题材龙一")
         is_laggard = "后排跟风" in c.theme_position_label
 
+        has_boilerplate_clarify = "官方撇清/业务占比极小" in c.tradeability.landmine_flags
+
         if _is_hard_blocked_stock(c) or c.tradeability.consensus_status == "💀 渡劫失败(利空兑现)":
             grade = "逻辑证伪警示"
             cat_lv = "利空/证伪风险"
@@ -152,32 +154,51 @@ def _build_rule_dragon_brief(
                 )
             )
             falsi = "待风险出清、充分换手回调并重新获得主力资金净买入后再观察。"
-        elif is_non_tech_ind or ("官方撇清/业务占比极小" in c.tradeability.landmine_flags):
+        elif is_non_tech_ind and not lhb_good:
             grade = "蹭概念边缘杂毛"
             cat_lv = "纯资金情绪轮动"
             delta = -5.0
-            why = f"主营所属行业（{c.industry or '非核心科技'}）或公告提示与主线关联度偏弱，属情绪映射/蹭概念特征。"
+            why = f"主营所属行业（{c.industry or '非核心科技'}）与主线偏离较远且无机构锁仓背书，属典型情绪映射/蹭概念特征。"
             falsi = "一旦板块前排龙一分歧或炸板，此类边缘跟风股将率先掉队核按钮。"
+        elif has_boilerplate_clarify and not is_dragon1 and not lhb_good:
+            # Routine abnormal-fluctuation clarification on non-core stock -> demote to emotion relay or buzzword if laggard
+            if is_laggard:
+                grade = "蹭概念边缘杂毛"
+                delta = -4.5
+                why = "公告澄清相关业务占比极小且同题材身位落于后排，仅属边缘情绪映射，不值得消耗 T+1 仓位。"
+                falsi = "主线稍有分歧即易率先掉队，严禁追高。"
+            else:
+                grade = "情绪接力博弈"
+                delta = -1.5
+                why = "含例行异动公告撇清提示，虽暂具资金活跃度但偏情绪博弈属性，需谨防澄清兑现，严控仓位。"
+                falsi = f"若次日低开核按钮或放量破止损锚 {c.key_levels.stop_loss_ref:.2f} 元，立刻离场。"
+            cat_lv = "纯资金情绪轮动"
         elif is_dragon1 and not is_laggard and (matched_n or lhb_good or c.consensus_tag.startswith("🔥")):
             grade = "正宗核心真龙"
             cat_lv = "国家级/产业重磅" if matched_n else "行业事件催化"
             delta = 5.0 if (matched_n and lhb_good) else 3.5
             news_clue = f"；实时催化呼应《{matched_n[0]['title'][:24]}》" if matched_n else ""
             lhb_clue = f"；{lhb.seat_verdict}" if lhb_good and lhb else ""
-            why = f"身居{c.primary_theme_name}【{c.theme_position_label}】且处「{c.lifecycle_stage or '主升'}」{lhb_clue}{news_clue}，资金与逻辑共识度最高。"
+            clarify_note = "（已消化例行异动澄清）" if has_boilerplate_clarify else ""
+            why = f"身居{c.primary_theme_name}【{c.theme_position_label}】且处「{c.lifecycle_stage or '主升'}」{lhb_clue}{news_clue}{clarify_note}，资金与逻辑共识度最高。"
             falsi = f"若放量跌破止损锚 {c.key_levels.stop_loss_ref:.2f} 元或次日竞价低开核按钮，则真龙逻辑证伪。"
-        elif not is_laggard and (c.theme_position_label.startswith("核心前排") or matched_n):
-            grade = "产业链强受益"
+        elif not is_laggard and (c.theme_position_label.startswith(("题材龙一", "核心前排")) or matched_n):
+            grade = "产业链强受益" if not has_boilerplate_clarify else "情绪接力博弈"
             cat_lv = "行业事件催化" if matched_n else "纯资金情绪轮动"
-            delta = 2.0 if matched_n else 0.0
+            delta = (2.0 if matched_n else 0.0) if not has_boilerplate_clarify else -0.5
             news_clue = f"（关联要闻：{matched_n[0]['title'][:26]}）" if matched_n else ""
-            why = f"属{c.primary_theme_name}核心前排（{c.lifecycle_stage or '换手发酵'}）{news_clue}，需紧盯龙一强弱节奏。"
+            clarify_clue = "（含例行异动公告提示，重资金承接与纪律）" if has_boilerplate_clarify else ""
+            why = f"属{c.primary_theme_name}核心前排（{c.lifecycle_stage or '换手发酵'}）{news_clue}{clarify_clue}，需紧盯龙一强弱节奏。"
             falsi = f"若同题材龙一封单撤单/炸板跳水，或自身破分时均线反抽无力则果断放弃。"
         else:
-            grade = "情绪接力博弈" if not is_laggard else "蹭概念边缘杂毛"
+            grade = "情绪接力博弈"
             cat_lv = "纯资金情绪轮动"
             delta = -4.0 if is_laggard else 0.0
-            why = "以短线资金情绪套利为主，缺乏独立硬催化，胜率高度依赖大盘情绪与龙一脸色。"
+            why = (
+                "属同主线后排跟风梯队，资金与辨识度弱于前排龙一，T+1 容错率偏低。"
+                if is_laggard
+                else "以短线资金情绪套利为主，缺乏独立硬催化，胜率高度依赖大盘情绪与龙一脸色。"
+            )
             falsi = "大盘炸板率上升或板块分歧时切忌接盘，严格止损。"
 
         verdicts.append(
@@ -192,6 +213,54 @@ def _build_rule_dragon_brief(
             )
         )
 
+    # 4. T+1 Final Subtraction Referee (strictly 0–2 guns worth firing!)
+    v_by_code = {v.code: v for v in verdicts}
+    t1_final_picks: list[dict[str, str]] = []
+    t1_skip_reasons: list[str] = []
+
+    if gate.gate_color == "red":
+        t1_skip_reasons.append(f"行情总闸亮红灯（{gate.gate_level}）：今日强制 0 枪空仓防守，宁可错过、绝不逆势硬买！")
+    else:
+        for c in report.buyable_picks:
+            v = v_by_code.get(c.code)
+            grade = v.authenticity_grade if v else ""
+            if (
+                len(t1_final_picks) < 2
+                and not _is_hard_blocked_stock(c)
+                and grade not in ("蹭概念边缘杂毛", "逻辑证伪警示")
+                and "后排跟风" not in c.theme_position_label
+                and c.tradeability.verdict == "优选可做"
+            ):
+                pb = c.execution_playbook
+                t1_final_picks.append(
+                    {
+                        "code": c.code,
+                        "name": c.name,
+                        "action": c.t1_action or "🔥 今日主攻",
+                        "buy_zone": f"{pb.buy_zone_low:.2f}~{pb.buy_zone_high:.2f}元",
+                        "reason": f"{c.unified_identity or c.theme_position_label} · {grade or '核心主线'} · 胜率{c.tradeability.win_rate_score:.0f}分 · 盈亏比1:{pb.risk_reward_ratio:.1f}",
+                        "next_day_exit": c.t1_next_day_exit or f"止损锚 {pb.hard_stop_price:.2f}元 / 目标 {pb.take_profit_price:.2f}元",
+                    }
+                )
+            elif len(t1_skip_reasons) < 4:
+                if _is_hard_blocked_stock(c):
+                    t1_skip_reasons.append(f"{c.name}：触发风控/加速鱼尾/席位排雷，宁可错过不接最后一棒。")
+                elif "后排跟风" in c.theme_position_label or grade == "蹭概念边缘杂毛":
+                    t1_skip_reasons.append(f"{c.name}：身位靠后或偏蹭概念映射，T+1 容错率太低，直接淘汰。")
+                elif c.tradeability.verdict != "优选可做":
+                    t1_skip_reasons.append(f"{c.name}：当前尚在试错区（{c.tradeability.win_rate_score:.0f}分），等回踩买区 {c.execution_playbook.buy_zone_low:.2f} 元再看，不主动追高。")
+
+    if not t1_final_picks and gate.gate_color != "red":
+        t1_skip_reasons.insert(
+            0,
+            "今日无同时满足「非红灯总闸 + 优选可做 + 前排正宗」的必出手主攻枪，建议耐心等回踩低吸或切至 ETF 波段寻找更稳主线。",
+        )
+
+    t1_next_day_plan = (
+        "T+1 铁律：买入前先定死卖点——① 次日 09:30–10:00 冲高至第一目标位或拉升无量滞涨先兑现一半锁定先手利润；"
+        "② 次日若低开跌破止损锚且 15 分钟反抽不过分时均价，无条件认错离场，绝不把短线做成被动长线！"
+    )
+
     return StockDragonBrief(
         trade_date=report.trade_date,
         generated_at=now_str,
@@ -202,6 +271,9 @@ def _build_rule_dragon_brief(
         key_risks=key_risks[:4],
         stock_verdicts=verdicts,
         news_headlines=news_dicts[:10],
+        t1_final_picks=t1_final_picks,
+        t1_skip_reasons=t1_skip_reasons[:4],
+        t1_next_day_plan=t1_next_day_plan,
         warning_note=warning_note,
     )
 
@@ -251,25 +323,30 @@ def analyze_stock_dragon_catalysts(
     for c in review_pool:
         lhb_txt = c.dragon_tiger.seat_verdict if c.dragon_tiger else "近期未上龙虎榜"
         stock_lines.append(
-            f"- {c.code} {c.name}（行业:{c.industry or '未知'} | 主线:{c.primary_theme_name} | 身位:{c.theme_position_label or '普通'}）: "
+            f"- {c.code} {c.name}（行业:{c.industry or '未知'} | 主线:{c.primary_theme_name} | 统一身份:{c.unified_identity or c.theme_position_label or '普通'}）: "
             f"今日{c.pct_chg:+.2f}% / {c.limit_up_days}连板(5日最高{c.max_lbc_5d}板) / 成交{c.amount_yi:.1f}亿 / 换手{c.turnover_pct:.1f}% | "
             f"阶段:{c.lifecycle_stage or '常规'} | 龙虎榜:{lhb_txt} | 监管:{c.tradeability.regulation_risk}(暗雷:{','.join(c.tradeability.landmine_flags) or '无'}) | "
-            f"量化结论:{c.tradeability.verdict}(分{c.tradeability.win_rate_score:.0f}, 盈亏比1:{c.execution_playbook.risk_reward_ratio:.1f}) | "
+            f"量化结论:{c.tradeability.verdict}(分{c.tradeability.win_rate_score:.0f}, T+1动作:{c.t1_action or '-'}, 买区:{c.execution_playbook.buy_zone_low:.2f}~{c.execution_playbook.buy_zone_high:.2f}, 盈亏比1:{c.execution_playbook.risk_reward_ratio:.1f}) | "
             f"F10核心逻辑:{(c.core_logic or '')[:80]}"
         )
     stocks_block = "\n".join(stock_lines)
 
     system_prompt = (
-        "你是A股顶级短线游资与产业基本面双修的首席策略审查官。你的核心职责是帮交易员提高胜率、严防踩坑：\n"
+        "你是A股顶级短线游资与产业基本面双修的首席 T+1 减法裁判官。A股实行 T+1（今天买了明天才能卖），每一次出手都极其宝贵。\n"
+        "你的核心职责是做「极致减法」、帮交易员提高胜率、严防踩坑：\n"
         "1. 严格区分「国家级/产业重磅真催化」vs「一日游电风扇/小作文情绪套利」；\n"
-        "2. 严格区分「正宗核心真龙」vs「蹭概念边缘杂毛」（主营无关、仅蹭标签的股必须大胆定级为蹭概念边缘杂毛并扣分！）；\n"
+        "2. 严格区分「正宗核心真龙」vs「蹭概念边缘杂毛」（注意：A股连板龙头的例行异动公告几乎都会写“主营未变/业务占比小”，不要把有机构共振或真实产业链地位的龙一误判成杂毛，但主营完全无关的伪概念股必须大胆淘汰！）；\n"
         "3. 绝对风控铁律：凡是量化已判「建议放弃」「红线警戒」「拉萨散户接盘警示」「机构大举净卖出」「一致加速鱼尾(只持不追)」「高位派发」的股票，"
-        "你只能给 '逻辑证伪警示' 或 '蹭概念边缘杂毛'，且 logic_score_delta 必须 <= 0，绝不可鼓动追高！\n"
+        "你只能给 '逻辑证伪警示' 或 '蹭概念边缘杂毛'，且 logic_score_delta 必须 <= 0，绝不可放进 t1_final_picks！行情总闸红灯时 t1_final_picks 必须为空数组 []！\n"
+        "4. t1_final_picks 最多只选 0~2 只今天最值得扣动扳机的股票（宁缺毋滥，没有好买点就返回 []），并在 t1_skip_reasons 中写明为什么其余标的宁可错过。\n"
         "严禁编造未提供的事实！只输出一个合法 JSON 对象，含以下键：\n"
-        "1. market_catalyst_verdict: 字符串(2句话，明确回答今天这波行情值不值得追、核心催化成色如何)\n"
+        "1. market_catalyst_verdict: 字符串(2句话，明确回答今天这波行情值不值得出手、核心催化成色如何)\n"
         "2. mainline_sustainability: 必须为 '中期强主线'|'阶段事件催化'|'一日游电风扇'|'退潮防守' 之一\n"
         "3. key_risks: 字符串数组(2-3条，当下最要命的吃面风险点)\n"
-        "4. stock_verdicts: 数组(覆盖上面列出的股票代码)，每条含 {"
+        "4. t1_final_picks: 数组(0~2条)，每条含 {code, name, action('🔥 今日主攻'|'🎯 等回踩低吸'), buy_zone, reason(1句话讲透为什么它是今天最值得出手的1枪), next_day_exit(1句话写死明天怎么卖/怎么止损)}\n"
+        "5. t1_skip_reasons: 字符串数组(2-3条，明确解释为什么其他候选宁可错过不乱出手)\n"
+        "6. t1_next_day_plan: 字符串(1-2句话，T+1次日早盘兑现与止损总纲)\n"
+        "7. stock_verdicts: 数组(覆盖上面列出的股票代码)，每条含 {"
         "code, name, "
         "authenticity_grade('正宗核心真龙'|'产业链强受益'|'情绪接力博弈'|'蹭概念边缘杂毛'|'逻辑证伪警示'), "
         "catalyst_level('国家级/产业重磅'|'行业事件催化'|'纯资金情绪轮动'|'利空/证伪风险'), "
@@ -294,7 +371,7 @@ def analyze_stock_dragon_catalysts(
             json={
                 "model": llm_cfg.resolved_model(),
                 "temperature": 0.2,
-                "max_tokens": 2000,
+                "max_tokens": 2200,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -352,6 +429,31 @@ def analyze_stock_dragon_catalysts(
             if rb_v.code not in seen_v:
                 verdicts.append(rb_v)
 
+        # Sanitize T+1 Final Referee picks (hard guardrail: max 2, never hard-blocked, empty on Red Gate)
+        t1_final_picks: list[dict[str, str]] = []
+        if gate.gate_color != "red":
+            for rp in (parsed.get("t1_final_picks") or []):
+                if not isinstance(rp, dict) or len(t1_final_picks) >= 2:
+                    continue
+                p_code = re.sub(r"[^0-9]", "", str(rp.get("code") or ""))[-6:]
+                c_ref = cand_map.get(p_code)
+                if c_ref is None or _is_hard_blocked_stock(c_ref) or not c_ref.buyable:
+                    continue
+                t1_final_picks.append(
+                    {
+                        "code": p_code,
+                        "name": str(rp.get("name") or c_ref.name).strip(),
+                        "action": str(rp.get("action") or c_ref.t1_action or "🔥 今日主攻").strip()[:20],
+                        "buy_zone": str(rp.get("buy_zone") or f"{c_ref.execution_playbook.buy_zone_low:.2f}~{c_ref.execution_playbook.buy_zone_high:.2f}元").strip()[:40],
+                        "reason": str(rp.get("reason") or "").strip()[:140],
+                        "next_day_exit": str(rp.get("next_day_exit") or c_ref.t1_next_day_exit or "").strip()[:140],
+                    }
+                )
+        t1_skip_reasons = [
+            str(x).strip()[:140] for x in (parsed.get("t1_skip_reasons") or []) if str(x).strip()
+        ][:4] or rule_brief.t1_skip_reasons
+        t1_next_day_plan = str(parsed.get("t1_next_day_plan") or rule_brief.t1_next_day_plan).strip()[:240]
+
         sust = str(parsed.get("mainline_sustainability") or rule_brief.mainline_sustainability).strip()
         if sust not in ("中期强主线", "阶段事件催化", "一日游电风扇", "退潮防守"):
             sust = rule_brief.mainline_sustainability
@@ -369,6 +471,9 @@ def analyze_stock_dragon_catalysts(
             key_risks=key_risks,
             stock_verdicts=verdicts,
             news_headlines=news_dicts[:10],
+            t1_final_picks=t1_final_picks,
+            t1_skip_reasons=t1_skip_reasons,
+            t1_next_day_plan=t1_next_day_plan,
         )
     except Exception as exc:
         rule_brief.warning_note = (
@@ -399,13 +504,23 @@ def apply_dragon_brief_to_report(report: ScanReport, brief: StockDragonBrief) ->
                 if is_red_gate and adj > 0:
                     adj = 0.0
                 c.tradeability.win_rate_score = round(max(0.0, min(100.0, c.tradeability.win_rate_score + adj)), 1)
-                # If flagged as buzzword collector or falsified logic, cap at B级轻仓试错 / 谨慎试错!
+                # Single Source of Truth: if flagged as buzzword collector or falsified logic, demote cleanly across all tags!
                 if v.authenticity_grade in ("蹭概念边缘杂毛", "逻辑证伪警示"):
                     if c.tradeability.verdict == "优选可做":
                         c.tradeability.verdict = "谨慎试错"
                         c.tradeability.position_cap = "单票 ≤ 10%（逻辑纯度偏弱，严控仓位）"
                     if c.execution_playbook.priority_tier in ("S级核心焦点", "A级优选执行"):
                         c.execution_playbook.priority_tier = "B级轻仓试错"
+                    if v.authenticity_grade == "蹭概念边缘杂毛":
+                        c.unified_identity = "🚫 蹭概念杂毛"
+                        c.leader_role = "蹭概念杂毛"
+                        c.theme_position_label = "蹭概念(淘汰)"
+                        c.tradeability.theme_position_label = "蹭概念(淘汰)"
+                        c.t1_action = "🚫 淘汰回避"
+                        c.t1_trigger_summary = "逻辑纯度偏弱/蹭概念，宁可错过不浪费 T+1 仓位"
+                    elif v.authenticity_grade == "逻辑证伪警示":
+                        c.t1_action = "🚫 淘汰回避"
+                        c.t1_trigger_summary = "触发逻辑证伪/风控红线，直接回避"
 
     _apply_list(report.buyable_picks)
     _apply_list(report.popularity_leaders)

@@ -170,7 +170,66 @@ class HunterDatabase:
                     payload_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS daily_focus_locks (
+                    lock_key TEXT PRIMARY KEY,
+                    trade_date TEXT NOT NULL,
+                    data_source TEXT NOT NULL,
+                    codes_json TEXT NOT NULL,
+                    manual_codes_json TEXT NOT NULL,
+                    notes_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
+            )
+
+    def get_daily_focus_lock(self, trade_date: str, data_source: str = "live") -> dict[str, Any]:
+        key = f"{data_source}:{trade_date}"
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT codes_json, manual_codes_json, notes_json FROM daily_focus_locks WHERE lock_key = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return {"codes": [], "manual_codes": [], "notes": {}}
+            try:
+                return {
+                    "codes": list(json.loads(row["codes_json"]) or []),
+                    "manual_codes": list(json.loads(row["manual_codes_json"]) or []),
+                    "notes": dict(json.loads(row["notes_json"]) or {}),
+                }
+            except Exception:
+                return {"codes": [], "manual_codes": [], "notes": {}}
+
+    def save_daily_focus_lock(
+        self,
+        trade_date: str,
+        data_source: str,
+        codes: list[str],
+        manual_codes: list[str],
+        notes: dict[str, str],
+    ) -> None:
+        key = f"{data_source}:{trade_date}"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_focus_locks (lock_key, trade_date, data_source, codes_json, manual_codes_json, notes_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(lock_key) DO UPDATE SET
+                    codes_json = excluded.codes_json,
+                    manual_codes_json = excluded.manual_codes_json,
+                    notes_json = excluded.notes_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    key,
+                    trade_date,
+                    data_source,
+                    json.dumps(codes, ensure_ascii=False),
+                    json.dumps(manual_codes, ensure_ascii=False),
+                    json.dumps(notes, ensure_ascii=False),
+                    int(time.time()),
+                ),
             )
 
     def get_cached_lhb(self, code: str, trade_date: str, ttl_hours: int = 12) -> dict[str, Any] | None:

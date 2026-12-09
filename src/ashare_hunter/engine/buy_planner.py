@@ -111,6 +111,7 @@ def plan_trade_action(
     tech: TechnicalMetrics,
     zt_item: LimitPoolItem | None,
     zb_item: LimitPoolItem | None,
+    amount_scale_factor: float | None = None,
 ) -> TradePlanDecision:
     """Determine buyability, separate unbuyable benchmarks, and generate session-specific trade plans."""
     decision = _plan_trade_action_core(
@@ -122,6 +123,7 @@ def plan_trade_action(
         tech=tech,
         zt_item=zt_item,
         zb_item=zb_item,
+        amount_scale_factor=amount_scale_factor,
     )
     return _apply_adaptive_stop_loss(decision, quote, tech)
 
@@ -136,15 +138,22 @@ def _plan_trade_action_core(
     tech: TechnicalMetrics,
     zt_item: LimitPoolItem | None,
     zb_item: LimitPoolItem | None,
+    amount_scale_factor: float | None = None,
 ) -> TradePlanDecision:
     is_auction = session == SessionType.AUCTION
     is_midday = session == SessionType.MIDDAY
+    is_tail = session == SessionType.TAIL
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
-    scale = (
+    default_scale = (
         config.sessions.auction.amount_scale_factor
         if is_auction
-        else (config.sessions.midday.amount_scale_factor if is_midday else config.sessions.close.amount_scale_factor)
+        else (
+            config.sessions.midday.amount_scale_factor
+            if is_midday
+            else (config.sessions.tail.amount_scale_factor if is_tail else config.sessions.close.amount_scale_factor)
+        )
     )
+    scale = amount_scale_factor if (amount_scale_factor is not None and amount_scale_factor > 0) else default_scale
     est_amount_yi = round(quote.amount_yi * scale, 2)
     est_turnover = round(quote.turnover_pct * scale, 2)
     seal_amt = max(zt_item.seal_amount_yi if zt_item else 0.0, quote.bid1_seal_yi)
@@ -314,7 +323,11 @@ def _plan_trade_action_core(
     # ------------------------------------------------------------------
     # Rule 2: Deep intraday decline filter (不接下跌飞刀)
     # ------------------------------------------------------------------
-    min_dip = config.sessions.midday.trend_dip_pct_min if is_midday else config.sessions.close.trend_dip_pct_min
+    min_dip = (
+        config.sessions.midday.trend_dip_pct_min
+        if is_midday
+        else (config.sessions.tail.trend_dip_pct_min if is_tail else config.sessions.close.trend_dip_pct_min)
+    )
     if quote.pct_chg < min_dip:
         role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
         return TradePlanDecision(
@@ -427,6 +440,90 @@ def _plan_trade_action_core(
             unbuyable_reason="上午弹性与分时承接未达午盘介入标准",
             buy_strategy="观察跟踪",
             action_plan="暂列观察池，待放量站上分时均线后再评估。",
+            key_levels=key_levels,
+            extra_risk_flags=extra_risks,
+        )
+
+    # ==================================================================
+    # SESSION T: 尾盘确认 (14:30 T+1 -> 规避全天日内波动，锁定确定性先手)
+    # ==================================================================
+    if is_tail:
+        tcfg = config.sessions.tail
+        if quote.is_limit_up or zt_item is not None:
+            lbc = zt_item.limit_up_days if zt_item else 1
+            return TradePlanDecision(
+                leader_role="板块风向标",
+                buyable=False,
+                unbuyable_reason=f"尾盘已封涨停（{lbc}板，封单 {seal_amt:.2f} 亿），14:30 后难直接买入，作主线情绪锚定",
+                buy_strategy="情绪风向标",
+                action_plan="盯防 14:45–15:00 封单是否稳固；若封死无漏单，代表该主线隔夜发酵概率高，次日早盘再看接力或切同主线未封核心。",
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        # Reject classic A-share late-day ambush traps (全天弱势潜水，最后30分钟偷袭急拉诱多)
+        if tech.late_momentum_pct >= 4.5 and tech.above_vwap_ratio < 0.50:
+            role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+            extra_risks.append(
+                f"尾盘偷袭诱多警报（近30分钟急拉 {tech.late_momentum_pct:+.1f}%，但全天仅 {tech.above_vwap_ratio * 100:.0f}% 在均线上方）"
+            )
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=False,
+                unbuyable_reason=(
+                    f"全天水下弱势（均线上方占比仅 {tech.above_vwap_ratio * 100:.0f}%），尾盘突击拉升 {tech.late_momentum_pct:+.1f}% 属典型诱多偷袭，严防次日低开核按钮"
+                ),
+                buy_strategy="尾盘偷袭诱多避雷",
+                action_plan="坚决放弃追买！A股尾盘偷袭股次日低开兑现概率极高，切忌充当接盘侠。",
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        # Golden T+1 Tail Confirmation: endured full-day trading, holds VWAP & MA5 with low pullback
+        max_tail_pct = 13.5 if is_20cm else 7.8
+        if (
+            tcfg.trend_dip_pct_min <= quote.pct_chg <= max_tail_pct
+            and tech.vwap_diff_pct >= -0.8
+            and tech.above_vwap_ratio >= 0.55
+            and tech.pullback_from_high_pct <= tcfg.max_pullback_from_high
+        ):
+            role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+            strat = "尾盘T+1确认" if quote.pct_chg >= 1.5 else "尾盘分歧低吸"
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy=strat,
+                action_plan=(
+                    f"历经全天博弈仍牢牢站稳分时均线 {key_levels.support_vwap:.2f}（均线上方占比 {tech.above_vwap_ratio * 100:.0f}%，回撤仅 {tech.pullback_from_high_pct:.1f}%）。"
+                    f"14:30–14:55 若回踩均价线不破且非突发偷袭，可拿 T+1 先手轻/中仓，次日早盘冲高兑现或破 {key_levels.stop_loss_ref:.2f} 止损。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if zb_item is not None and quote.pct_chg >= 2.0 and tech.vwap_diff_pct >= -1.0:
+            role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="尾盘炸板承接观察",
+                action_plan=(
+                    f"今日冲板分歧换手，尾盘稳在 {quote.price:.2f}（均价 {key_levels.support_vwap:.2f}）。"
+                    f"仅在 14:45 前缩量站稳均价上方且板块不跳水时小仓博弈次日弱转强，破均价直接放弃。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+        return TradePlanDecision(
+            leader_role=role,
+            buyable=False,
+            unbuyable_reason="尾盘分时承接或涨幅位置未达 14:30 T+1 确认标准",
+            buy_strategy="观察跟踪",
+            action_plan="暂不拿隔夜先手，待收盘后结合龙虎榜与次日竞价再评估。",
             key_levels=key_levels,
             extra_risk_flags=extra_risks,
         )
@@ -590,6 +687,13 @@ def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfil
             f"下午关注封单或分时均线处承接量能变化，避免无量空涨与放量破位。"
         )
 
+    if session == SessionType.TAIL:
+        return (
+            f"14:30 尾盘确认：截至目前成交 {vp.today_amount_yi:.2f} 亿（折全天约 {vp.est_full_day_amount_yi:.1f} 亿，"
+            f"昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿，进攻量占比 {vp.up_vol_ratio_pct:.0f}%，评级：{vp.volume_grade}）。"
+            f"T+1 尾盘纪律：14:30–14:55 保持温和换手、无异常放量砸盘即可拿先手；若最后 15 分钟突然爆量冲高回落破均价，则放弃隔夜。"
+        )
+
     # Full-day CLOSE -> Next trading day concrete anchors (9:25 auction + 10:00 first 30m)
     if buy_strategy == "次日换手接力":
         return (
@@ -640,6 +744,7 @@ def build_execution_playbook(
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
     is_auction = session == SessionType.AUCTION
     is_midday = session == SessionType.MIDDAY
+    is_tail = session == SessionType.TAIL
     vwap = key_levels.support_vwap if key_levels.support_vwap > 0 else round(p * 0.985, 2)
     ma5 = key_levels.support_ma5 if key_levels.support_ma5 > 0 else round(p * 0.96, 2)
     stop_p = key_levels.stop_loss_ref if key_levels.stop_loss_ref > 0 else round(p * 0.95, 2)
@@ -678,8 +783,10 @@ def build_execution_playbook(
         action_verb = "真龙观察(不追)"
     elif tier == "放弃观望":
         action_verb = "空仓回避"
-    elif buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸"):
+    elif buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸", "尾盘分歧低吸"):
         action_verb = "核心低吸"
+    elif buy_strategy in ("尾盘T+1确认", "尾盘炸板承接观察"):
+        action_verb = "尾盘确认"
     elif buy_strategy in ("次日换手接力", "竞价换手接力", "次日弱转强观察", "竞价弱转强", "炸板回封观察"):
         action_verb = "分歧接力"
     else:
@@ -752,6 +859,19 @@ def build_execution_playbook(
             open_abort = (
                 f"若 9:30 开盘放巨量核按钮下杀并有效跌破 {stop_p:.2f} 元 → 破位走弱，严禁抄底补仓！"
             )
+    elif is_tail:
+        buy_lo = round(max(vwap * 0.994, p * 0.985), 2)
+        buy_hi = round(p * (1.015 if is_20cm else 1.010), 2)
+        tp_p = round(p * (1.11 if is_20cm else 1.07), 2)
+        open_strong = (
+            f"14:30–14:55 全天站稳分时均价 {vwap:.2f} 元且无尾盘偷袭急拉 → 在 {buy_lo:.2f}~{buy_hi:.2f} 元从容拿 T+1 确定性先手！"
+        )
+        open_normal = (
+            f"14:40 前若温和回踩分时均价 {vwap:.2f} 元不破且主线龙一封单稳固 → 逢回踩分批低吸拿先手。"
+        )
+        open_abort = (
+            f"14:30 后放巨量砸破分时均价 {vwap:.2f} 元或主线核心突然炸板跳水 → 立刻放弃隔夜，绝不赌尾盘！"
+        )
     elif is_midday:
         buy_lo = round(max(vwap * 0.995, p * 0.98), 2)
         buy_hi = round(p * (1.025 if is_20cm else 1.018), 2)

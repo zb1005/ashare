@@ -144,7 +144,7 @@ def detect_divergence_to_consensus(
                 continue
             # Notice published today after close (or future date relative to bars) hasn't been traded yet
             if days_ago <= 0:
-                is_tested = session in (SessionType.AUCTION, SessionType.MIDDAY)
+                is_tested = session in (SessionType.AUCTION, SessionType.MIDDAY, SessionType.TAIL)
             else:
                 is_tested = True
         else:

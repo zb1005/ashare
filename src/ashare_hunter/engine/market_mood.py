@@ -294,7 +294,7 @@ def evaluate_market_sentiment(snapshot: MarketSnapshot) -> MarketSentiment:
     else:
         regulation_env = "中性可控"
 
-    # Two-market liquidity watermark (auction vs midday vs full-day thresholds)
+    # Two-market liquidity watermark (auction vs midday vs tail vs full-day thresholds)
     if snapshot.session == SessionType.AUCTION:
         if market_amount_yi <= 0:
             liquidity_regime = "盘前未撮合"
@@ -308,13 +308,19 @@ def evaluate_market_sentiment(snapshot: MarketSnapshot) -> MarketSentiment:
         liquidity_regime = "常规均衡"
     elif snapshot.session == SessionType.MIDDAY:
         liquidity_regime = "充裕增量" if market_amount_yi >= 9500.0 else ("缩量轮动" if market_amount_yi < 6500.0 else "常规均衡")
+    elif snapshot.session == SessionType.TAIL:
+        liquidity_regime = "充裕增量" if market_amount_yi >= 13500.0 else ("缩量轮动" if market_amount_yi < 9000.0 else "常规均衡")
     else:
         liquidity_regime = "充裕增量" if market_amount_yi >= 15000.0 else ("缩量轮动" if market_amount_yi < 10000.0 else "常规均衡")
 
     session_tag = (
         "竞价"
         if snapshot.session == SessionType.AUCTION
-        else ("午盘" if snapshot.session == SessionType.MIDDAY else "全天")
+        else (
+            "午盘"
+            if snapshot.session == SessionType.MIDDAY
+            else ("尾盘" if snapshot.session == SessionType.TAIL else "全天")
+        )
     )
     nuc_part = f" · 高标核按钮 {nuclear_count} 家" if nuclear_count > 0 else ""
     summary = (

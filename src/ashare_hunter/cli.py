@@ -29,8 +29,11 @@ def _auto_detect_session() -> SessionType:
     hm = now.hour * 100 + now.minute
     if 830 <= hm < 932:
         return SessionType.AUCTION
-    # 09:32-14:45 China time defaults to midday analysis; 14:45+ defaults to close review
-    return SessionType.MIDDAY if 932 <= hm < 1445 else SessionType.CLOSE
+    if 932 <= hm < 1415:
+        return SessionType.MIDDAY
+    if 1415 <= hm < 1458:
+        return SessionType.TAIL
+    return SessionType.CLOSE
 
 
 def _print_console_summary(report: ScanReport) -> None:

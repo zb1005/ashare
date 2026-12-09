@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261208v15" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208v16" />
 </head>
 <body>
   <div class="app-shell">
@@ -16,7 +16,7 @@
           <div class="brand-mark" aria-hidden="true">龙</div>
           <div>
             <h1 class="brand-title">A股龙头 · 盯盘 · ETF · 国家队</h1>
-            <p class="brand-sub" id="brand-subtitle">竞价/午盘/收盘选龙 → 盘中实时盯盘(含自选) → 规模第一/自选 ETF → 国家队宽基动向</p>
+            <p class="brand-sub" id="brand-subtitle">竞价/午盘/尾盘T+1/收盘选龙 → 盘中实时盯盘(含自选) → 规模第一/自选 ETF → 国家队宽基动向</p>
           </div>
         </div>
 
@@ -33,6 +33,7 @@
         <div class="segmented" role="group" aria-label="扫描时段">
           <button id="btn-session-auction" class="seg-btn" data-session="auction" type="button" title="盘前/9:25 集合竞价定价与昨板承接扫描">竞价 9:25</button>
           <button id="btn-session-midday" class="seg-btn" data-session="midday" type="button">午盘 11:30</button>
+          <button id="btn-session-tail" class="seg-btn" data-session="tail" type="button" title="14:30 T+1 黄金尾盘确认：剔除尾盘偷袭诱多，锁定全天站稳均线的确定性先手">尾盘 14:30</button>
           <button id="btn-session-close" class="seg-btn active" data-session="close" type="button">收盘 15:00</button>
         </div>
 
@@ -53,7 +54,7 @@
 
         <div class="export-actions">
           <button id="btn-send-to-monitor" class="btn-ghost accent" type="button" disabled>一键送入盯盘</button>
-          <button id="btn-ai-settings" class="btn-ghost" type="button" title="可选配置 DeepSeek / 通义千问 / Ollama 增强公告语义深读；不配则默认使用零费用内置公告正文排雷引擎"><span id="ai-status-dot" class="ai-dot"></span> AI 排雷</button>
+          <button id="btn-ai-settings" class="btn-ghost" type="button" title="可选配置 DeepSeek / 通义千问 / Ollama 增强公告语义深读与T+1减法裁判；自动保存各服务商配置"><span id="ai-status-dot" class="ai-dot"></span> AI 配置</button>
           <button id="btn-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
           <button id="btn-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
@@ -128,6 +129,9 @@
         <!-- Gate 1: Top-Level Market Go / No-Go Action Gate Banner -->
         <section id="stock-action-gate" class="action-gate-banner hidden" aria-label="短线行情总闸"></section>
 
+        <!-- A-Share T+1 Time-Window Discipline & Stock<->ETF Synergy Strip -->
+        <section id="t1-window-strip" class="t1-window-strip hidden" aria-label="T+1 时段纪律与跨市场联动"></section>
+
         <section class="overview-grid">
           <div class="panel sentiment-panel">
             <div class="panel-header">
@@ -152,16 +156,16 @@
 
         <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
 
-        <!-- Gate 3: Hybrid Stock Catalyst & Dragon Authenticity Strategist -->
-        <section id="stock-catalyst-section" class="panel etf-macro-panel hidden" aria-label="AI 主线催化与真龙纯度审查">
+        <!-- Gate 3: Hybrid Stock Catalyst, Dragon Authenticity & T+1 Final Referee -->
+        <section id="stock-catalyst-section" class="panel etf-macro-panel hidden" aria-label="T+1 减法裁判与主线催化审查">
           <div class="panel-header" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
             <div>
-              <h2>实时主线催化级别 × 真龙纯度审查（防蹭概念/一日游电风扇）</h2>
-              <span id="stock-catalyst-meta" class="meta-stamp">结合实时财经要闻、龙虎榜席位结构、龙头阶段与可选大模型审查，甄别正宗真龙 vs 蹭概念杂毛</span>
+              <h2>T+1 减法裁判 × 实时主线催化与真龙纯度审查（每日仅 0–2 枪）</h2>
+              <span id="stock-catalyst-meta" class="meta-stamp">结合实时财经要闻、龙虎榜席位结构、65日筹码压力与可选大模型裁判，明确今天最值得出手的 0–2 枪及淘汰理由</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <button id="btn-run-stock-ai-catalyst" class="btn-ghost accent" type="button" style="padding:5px 11px;font-size:12px;">
-                🧠 AI 催化与真龙审查
+                🧠 AI T+1 减法裁判
               </button>
               <button id="btn-stock-catalyst-config" class="btn-ghost" type="button" style="padding:5px 10px;font-size:12px;">
                 配置模型
@@ -171,13 +175,16 @@
           <div id="stock-catalyst-body"></div>
         </section>
 
-        <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="今日高胜率核心焦点精确执行卡">
-          <div class="panel-header" style="margin-bottom:12px;">
+        <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="当日锁定 TOP 3 核心焦点执行卡">
+          <div class="panel-header" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;">
             <div>
-              <h2>今日高胜率核心焦点 · 精确执行卡（三道闸门精选）</h2>
-              <span class="meta-stamp">融合行情总闸 + 9维胜率/龙虎榜/生命周期/真实盈亏比 + 公告排雷；亮红灯时坚决提示空仓防守</span>
+              <h2>当日锁定 TOP 3 核心焦点 · T+1 精确执行卡（防盘中跳票）</h2>
+              <span class="meta-stamp">同一交易日锁定核心 TOP 3（除非跌破位/硬风控或被新龙领先 +10 分强势接棒才换血），支持手动 📌 钉选</span>
             </div>
-            <span id="focus-picks-meta" class="meta-stamp"></span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="focus-picks-meta" class="meta-stamp"></span>
+              <button id="btn-reset-focus-lock" class="btn-ghost" type="button" style="padding:3px 9px;font-size:11px;" title="清空当日焦点锁，按最新分数重新选出 TOP 3">重置锁定</button>
+            </div>
           </div>
           <div id="focus-picks-grid" class="focus-picks-grid"></div>
         </section>
@@ -210,16 +217,21 @@
 
             <div class="filter-tools" id="table-filters">
               <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
-              <select id="verdict-filter" class="ctrl-select compact" aria-label="按风控结论筛选">
-                <option value="all">全部可做性结论</option>
+              <select id="verdict-filter" class="ctrl-select compact" aria-label="按 T+1 行动筛选">
+                <option value="all">全部有效标的</option>
+                <option value="attack">仅看 🔥 今日主攻</option>
+                <option value="dip">仅看 🎯 等回踩低吸</option>
                 <option value="good">仅看优选可做</option>
-                <option value="playable">优选可做 + 谨慎试错</option>
               </select>
+              <label class="chk-pill" title="默认隐藏后排跟风、蹭概念杂毛与触发硬风控的淘汰标的，勾选后可展开查看">
+                <input id="chk-show-eliminated" type="checkbox" />
+                <span id="lbl-show-eliminated">显示淘汰/后排杂毛 (0)</span>
+              </label>
               <select id="strategy-filter" class="ctrl-select compact" aria-label="按策略筛选">
                 <option value="all">全部买点策略</option>
               </select>
               <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
-                <option value="winrate">按稳态主榜(底蕴+合规+综合)</option>
+                <option value="winrate">按当日锁定+稳态主榜</option>
                 <option value="dragon">按龙头底蕴分(慢变量稳态)</option>
                 <option value="composite">按双轨综合分</option>
                 <option value="popularity">按人气分</option>
@@ -233,7 +245,7 @@
           <div id="workspace-body" class="workspace-body">
             <div class="empty-state">
               <p class="empty-title">尚未加载复盘数据</p>
-              <p class="empty-desc">选择「竞价 9:25」、「午盘 11:30」或「收盘 15:00」，点击「立即扫描」即可从多源实盘接口检索 AI、国产替代、华为生态人气龙与领涨龙。</p>
+              <p class="empty-desc">选择「竞价 9:25」、「午盘 11:30」、「尾盘 14:30」或「收盘 15:00」，点击「立即扫描」即可检索科技主线核心标的。</p>
             </div>
           </div>
         </section>
@@ -559,12 +571,12 @@
   </aside>
 
   <!-- Optional AI LLM Settings Modal -->
-  <div id="ai-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="AI 公告排雷大模型配置">
+  <div id="ai-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="AI 大模型投研大脑配置">
     <div class="modal-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <div>
-          <h2 style="margin:0;font-size:16px;">AI 大模型投研大脑配置（个股公告排雷 + ETF 宏观主逻辑）</h2>
-          <span class="meta-stamp">接入 DeepSeek / 通义千问 / Kimi / 本地 Ollama 后，既能深读个股公告排雷，又能结合实时要闻与跨资产风偏研判 ETF 市场主逻辑；不配密钥时自动降级零费用内置引擎，量化止损与 IOPV 红线始终硬控</span>
+          <h2 style="margin:0;font-size:16px;">AI 大模型投研大脑配置（自动保存 · 多服务商独立记忆）</h2>
+          <span class="meta-stamp">接入 DeepSeek / 通义千问 / Kimi / 本地 Ollama 后，驱动个股 T+1 减法裁判、公告深读与 ETF 宏观主逻辑；每个服务商的 URL、模型和密钥均独立持久化到本地 SQLite，修改即自动保存，切换服务商不丢失！</span>
         </div>
         <button id="btn-ai-close" class="btn-icon" type="button" aria-label="关闭弹窗">✕</button>
       </div>
@@ -572,12 +584,12 @@
       <div class="modal-field">
         <label class="chk-pill" style="display:inline-flex;padding:5px 10px;">
           <input id="ai-enabled" type="checkbox" />
-          <span>启用大模型增强（个股公告排雷 + ETF 宏观主逻辑与波段逻辑评级）</span>
+          <span>启用大模型增强（个股 T+1 减法裁判 + 公告排雷 + ETF 宏观主逻辑）</span>
         </label>
       </div>
 
       <div class="modal-field">
-        <label for="ai-provider">模型服务商预设（支持任意 OpenAI 兼容接口）</label>
+        <label for="ai-provider">模型服务商预设（切换时自动恢复该服务商上次保存的配置与密钥）</label>
         <select id="ai-provider" class="modal-input">
           <option value="deepseek">DeepSeek (deepseek-chat · 推荐高性价比)</option>
           <option value="qwen">阿里通义千问 DashScope (qwen-plus)</option>
@@ -599,7 +611,7 @@
       </div>
 
       <div class="modal-field">
-        <label for="ai-api-key">API Key（仅保存在本地 SQLite，本地 Ollama 可留空）</label>
+        <label for="ai-api-key">API Key（按服务商独立保存在本地 SQLite，留空保留已存密钥，本地 Ollama 可留空）</label>
         <input id="ai-api-key" class="modal-input" type="password" placeholder="sk-..." autocomplete="off" />
         <div id="ai-key-status" class="meta-stamp" style="margin-top:4px;"></div>
       </div>
@@ -607,15 +619,15 @@
       <div id="ai-modal-msg" style="font-size:12px;color:var(--amber);min-height:18px;margin-bottom:8px;"></div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-        <button id="btn-ai-clear-key" class="btn-ghost" type="button">清除密钥 / 切回规则模式</button>
-        <button id="btn-ai-save" class="btn-primary" type="button">保存配置</button>
+        <button id="btn-ai-clear-key" class="btn-ghost" type="button">清除当前服务商密钥</button>
+        <button id="btn-ai-save" class="btn-primary" type="button">立即保存并生效</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261208v15"></script>
-  <script src="/static/etf.js?v=20261208v15"></script>
-  <script src="/static/national_team.js?v=20261208v15"></script>
-  <script src="/static/monitor.js?v=20261208v15"></script>
+  <script src="/static/app.js?v=20261208v16"></script>
+  <script src="/static/etf.js?v=20261208v16"></script>
+  <script src="/static/national_team.js?v=20261208v16"></script>
+  <script src="/static/monitor.js?v=20261208v16"></script>
 </body>
 </html>

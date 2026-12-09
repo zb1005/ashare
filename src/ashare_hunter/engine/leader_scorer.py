@@ -55,6 +55,7 @@ def score_candidate(
     max_lbc_5d: int = 0,
     zt_days_5d: int = 0,
     multi_day_days: int = 1,
+    amount_scale_factor: float | None = None,
 ) -> tuple[ScoreBreakdown, list[str], list[str]]:
     """Compute Slow-Variable Dragon Identity + Dual-Track Popularity/Rally scores (0-100) plus reasons & risks."""
     reasons: list[str] = []
@@ -64,9 +65,13 @@ def score_candidate(
     sess_cfg = (
         config.sessions.auction
         if session == SessionType.AUCTION
-        else (config.sessions.midday if is_midday else config.sessions.close)
+        else (
+            config.sessions.midday
+            if is_midday
+            else (config.sessions.tail if session == SessionType.TAIL else config.sessions.close)
+        )
     )
-    scale = sess_cfg.amount_scale_factor
+    scale = amount_scale_factor if (amount_scale_factor is not None and amount_scale_factor > 0) else sess_cfg.amount_scale_factor
     est_amount_yi = round(quote.amount_yi * scale, 2)
     est_turnover = round(quote.turnover_pct * scale, 2)
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)

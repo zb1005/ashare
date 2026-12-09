@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 class SessionType(str, Enum):
     AUCTION = "auction"
     MIDDAY = "midday"
+    TAIL = "tail"
     CLOSE = "close"
 
 
@@ -257,6 +258,9 @@ class StockDragonBrief(BaseModel):
     key_risks: list[str] = Field(default_factory=list)
     stock_verdicts: list[DragonCatalystVerdict] = Field(default_factory=list)
     news_headlines: list[dict[str, str]] = Field(default_factory=list)
+    t1_final_picks: list[dict[str, str]] = Field(default_factory=list)  # 今日最值得出手的 0–2 枪（T+1减法裁判）
+    t1_skip_reasons: list[str] = Field(default_factory=list)            # 为什么其余标的宁可错过（明确淘汰理由）
+    t1_next_day_plan: str = ""                                          # T+1 明日兑现与止损总纲
     warning_note: str = ""
 
 
@@ -522,6 +526,14 @@ class StockCandidate(BaseModel):
     zt_days_5d: int = 0             # 近5个交易日涨停天数
     multi_day_days: int = 1         # 近5个交易日跨日留存天数
 
+    # Unified Single-Source-of-Truth T+1 Identity & Daily Focus Lock
+    unified_identity: str = ""      # 👑 主线真龙 / ⚡ 20cm弹性核心 / 🛡️ 容量中军 / 👀 情绪风向标 / 👀 前排备选 / 🚫 后排跟风 / 🚫 蹭概念杂毛
+    t1_action: str = ""             # 🔥 今日主攻 / 🎯 等回踩低吸 / 👀 只看不买(风向标) / 🚫 淘汰回避
+    t1_trigger_summary: str = ""    # 一句话买点触发价/距离/条件（不再全是"谨慎试错"）
+    t1_next_day_exit: str = ""      # T+1 明日兑现与硬止损铁律（买入前就写清明天怎么卖）
+    focus_locked: bool = False      # 是否被纳入当日核心焦点锁（防盘中刷新TOP3跳来跳去）
+    focus_lock_note: str = ""       # 如 "📌 手动锁定" / "🔒 当日焦点锁定" / "🚀 强势接棒(+12分)"
+
 
 class LadderTier(BaseModel):
     boards: int
@@ -547,3 +559,6 @@ class ScanReport(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     stats: dict[str, Any] = Field(default_factory=dict)
     dragon_brief: StockDragonBrief | None = None
+    t1_window_hint: str = ""        # A股 T+1 时段纪律提示（09:30防冲动 / 14:30黄金尾盘确认等）
+    etf_synergy_hint: str = ""      # 当个股主攻=0时联动展示ETF波段可做机会提示
+    locked_focus_codes: list[str] = Field(default_factory=list)  # 当日核心锁定TOP3代码列表

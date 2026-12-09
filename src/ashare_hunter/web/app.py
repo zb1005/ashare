@@ -23,7 +23,11 @@ from ashare_hunter.ai.stock_catalyst_analyst import (
 from ashare_hunter.config import LlmConfig, StrategyConfig, load_config
 from ashare_hunter.data.live_provider import LiveMarketDataProvider
 from ashare_hunter.data.mock_provider import MockMarketDataProvider
-from ashare_hunter.engine.scanner import TechLeaderScanner
+from ashare_hunter.engine.scanner import (
+    TechLeaderScanner,
+    apply_daily_focus_lock_to_report,
+    reconcile_unified_identity_and_t1_action,
+)
 from ashare_hunter.etf.models import EtfWatchlistItem, load_etf_config
 from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
 from ashare_hunter.etf.reporting import (
@@ -178,6 +182,12 @@ class StockCatalystAuditRequest(BaseModel):
     force_refresh: bool = False
 
 
+class StockFocusLockRequest(BaseModel):
+    report_id: str | None = None
+    code: str = ""
+    action: str = "pin"  # "pin" | "unpin" | "reset"
+
+
 def create_app(config: StrategyConfig | None = None) -> FastAPI:
     cfg = config or load_config()
     db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
@@ -185,7 +195,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
     app = FastAPI(
         title="A股科技主线龙头复盘终端",
         version="0.1.0",
-        description="午盘 (11:30) / 全天收盘 (15:00) AI · 国产替代 · 华为科技龙头选股系统",
+        description="竞价 (9:25) / 午盘 (11:30) / 尾盘 (14:30 T+1) / 收盘 (15:00) AI · 国产替代 · 华为科技龙头选股系统",
     )
 
     if STATIC_DIR.exists():
@@ -217,6 +227,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             "sessions": {
                 "auction": cfg.sessions.auction.label,
                 "midday": cfg.sessions.midday.label,
+                "tail": cfg.sessions.tail.label,
                 "close": cfg.sessions.close.label,
             },
             "scheduler": cfg.scheduler.model_dump(),
@@ -720,8 +731,12 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         )
 
     # ------------------------------------------------------------------
-    # Hybrid Notice-Body & Optional LLM Deep Analyst API
+    # Hybrid Notice-Body & Optional LLM Deep Analyst API (with Per-Provider Profile Persistence)
     # ------------------------------------------------------------------
+    def _load_llm_profiles() -> dict[str, dict[str, Any]]:
+        raw = db.get_setting("llm_profiles")
+        return dict(raw) if isinstance(raw, dict) else {}
+
     def _resolve_llm_config() -> LlmConfig:
         base = cfg.llm.model_copy()
         saved = db.get_setting("llm_config")
@@ -730,11 +745,41 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
                 base = LlmConfig.model_validate(saved)
             except Exception:
                 pass
+        # Backfill api_key from per-provider profile if missing in active record
+        profiles = _load_llm_profiles()
+        prov = (base.provider or "deepseek").strip().lower()
+        if not base.api_key and isinstance(profiles.get(prov), dict):
+            prof_key = str(profiles[prov].get("api_key") or "").strip()
+            if prof_key:
+                base.api_key = prof_key
         return base
 
     def _public_llm_payload(llm_cfg: LlmConfig) -> dict[str, Any]:
         resolved_key = llm_cfg.resolved_api_key()
         active_llm = bool(llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama"))
+        profiles_raw = _load_llm_profiles()
+        public_profiles: dict[str, dict[str, Any]] = {}
+        all_provs = list(dict.fromkeys(list(LLM_PRESETS.keys()) + list(profiles_raw.keys()) + [llm_cfg.provider]))
+        for prov in all_provs:
+            preset = LLM_PRESETS.get(prov) or {}
+            saved_p = profiles_raw.get(prov) if isinstance(profiles_raw.get(prov), dict) else {}
+            if prov == llm_cfg.provider and not saved_p:
+                p_url = llm_cfg.resolved_base_url()
+                p_model = llm_cfg.resolved_model()
+                p_key = llm_cfg.api_key
+                p_timeout = llm_cfg.timeout_sec
+            else:
+                p_url = str(saved_p.get("base_url") or preset.get("base_url") or "")
+                p_model = str(saved_p.get("model") or preset.get("model") or "")
+                p_key = str(saved_p.get("api_key") or "")
+                p_timeout = int(saved_p.get("timeout_sec") or llm_cfg.timeout_sec or 25)
+            public_profiles[prov] = {
+                "base_url": p_url,
+                "model": p_model,
+                "has_api_key": bool(p_key),
+                "api_key_masked": mask_api_key(p_key),
+                "timeout_sec": p_timeout,
+            }
         return {
             "enabled": llm_cfg.enabled,
             "active_llm": active_llm,
@@ -745,6 +790,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             "api_key_masked": mask_api_key(resolved_key),
             "timeout_sec": llm_cfg.timeout_sec,
             "presets": LLM_PRESETS,
+            "profiles": public_profiles,
         }
 
     @app.get("/api/ai/config")
@@ -754,21 +800,51 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
     @app.post("/api/ai/config")
     def update_ai_config(req: LlmConfigUpdateRequest) -> dict[str, Any]:
         prev = _resolve_llm_config()
+        profiles = _load_llm_profiles()
+        prev_prov = (prev.provider or "deepseek").strip().lower()
+        target_prov = (req.provider or "deepseek").strip().lower()
+
+        # Preserve previous provider's existing profile if not yet recorded in llm_profiles
+        if prev_prov and prev_prov not in profiles and (prev.api_key or prev.base_url or prev.model):
+            profiles[prev_prov] = {
+                "base_url": prev.base_url,
+                "model": prev.model,
+                "api_key": prev.api_key,
+                "timeout_sec": prev.timeout_sec,
+            }
+
+        target_saved = profiles.get(target_prov) if isinstance(profiles.get(target_prov), dict) else {}
         if req.clear_api_key:
             new_key = ""
         elif req.api_key.strip():
             new_key = req.api_key.strip()
-        else:
+        elif target_saved.get("api_key"):
+            new_key = str(target_saved.get("api_key") or "").strip()
+        elif target_prov == prev_prov:
             new_key = prev.api_key
+        else:
+            new_key = ""
+
+        preset = LLM_PRESETS.get(target_prov) or {}
+        clean_url = (req.base_url or target_saved.get("base_url") or preset.get("base_url") or "https://api.deepseek.com/v1").strip().rstrip("/")
+        clean_model = (req.model or target_saved.get("model") or preset.get("model") or "deepseek-chat").strip()
+        clean_timeout = max(8, min(req.timeout_sec, 60))
 
         updated = LlmConfig(
             enabled=req.enabled,
-            provider=(req.provider or "deepseek").strip().lower(),
-            base_url=(req.base_url or "https://api.deepseek.com/v1").strip().rstrip("/"),
-            model=(req.model or "deepseek-chat").strip(),
+            provider=target_prov,
+            base_url=clean_url,
+            model=clean_model,
             api_key=new_key,
-            timeout_sec=max(8, min(req.timeout_sec, 60)),
+            timeout_sec=clean_timeout,
         )
+        profiles[target_prov] = {
+            "base_url": clean_url,
+            "model": clean_model,
+            "api_key": new_key,
+            "timeout_sec": clean_timeout,
+        }
+        db.set_setting("llm_profiles", profiles)
         db.set_setting("llm_config", updated.model_dump())
         return _public_llm_payload(updated)
 
@@ -900,12 +976,59 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
 
         brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=llm_cfg)
         apply_dragon_brief_to_report(report, brief)
+        reconcile_unified_identity_and_t1_action(report)
+        apply_daily_focus_lock_to_report(report, db, save_lock=True)
         db.save_report(report)
         return {
             "brief": brief.model_dump(),
             "report": report.model_dump(),
             "active_llm": active_llm,
             "cached": False,
+        }
+
+    @app.post("/api/stock/focus-lock")
+    def update_stock_focus_lock(req: StockFocusLockRequest) -> dict[str, Any]:
+        report = db.get_report(req.report_id) if req.report_id else db.get_latest_report()
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到个股扫描报告，请先执行一次个股扫描")
+
+        action = (req.action or "pin").strip().lower()
+        clean_code = re.sub(r"[^0-9]", "", req.code or "")[-6:]
+        lock_state = db.get_daily_focus_lock(report.trade_date, report.data_source)
+        prev_codes: list[str] = list(lock_state.get("codes") or [])
+        manual_codes: list[str] = list(lock_state.get("manual_codes") or [])
+        notes: dict[str, str] = dict(lock_state.get("notes") or {})
+
+        if action == "reset":
+            prev_codes = []
+            manual_codes = []
+            notes = {}
+        elif action == "pin":
+            if len(clean_code) != 6:
+                raise HTTPException(status_code=400, detail="请提供有效的 6 位股票代码")
+            if clean_code not in {c.code for c in report.buyable_picks}:
+                raise HTTPException(status_code=404, detail=f"当前扫描报告候选池中未找到 {clean_code}")
+            manual_codes = [clean_code] + [x for x in manual_codes if x != clean_code]
+            manual_codes = manual_codes[:3]
+            if clean_code not in prev_codes:
+                prev_codes = [clean_code] + prev_codes
+        elif action == "unpin":
+            if len(clean_code) != 6:
+                raise HTTPException(status_code=400, detail="请提供有效的 6 位股票代码")
+            manual_codes = [x for x in manual_codes if x != clean_code]
+            prev_codes = [x for x in prev_codes if x != clean_code]
+            notes.pop(clean_code, None)
+        else:
+            raise HTTPException(status_code=400, detail="action 必须为 pin / unpin / reset")
+
+        db.save_daily_focus_lock(report.trade_date, report.data_source, prev_codes, manual_codes, notes)
+        apply_daily_focus_lock_to_report(report, db, save_lock=True)
+        db.save_report(report)
+        updated_lock = db.get_daily_focus_lock(report.trade_date, report.data_source)
+        return {
+            "report": report.model_dump(),
+            "locked_focus_codes": report.locked_focus_codes,
+            "manual_codes": updated_lock.get("manual_codes") or [],
         }
 
     return app

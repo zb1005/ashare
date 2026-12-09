@@ -10,7 +10,11 @@ from ashare_hunter.data.base import DataProvider
 from ashare_hunter.engine.buy_planner import build_execution_playbook, build_volume_guide, plan_trade_action
 from ashare_hunter.engine.leader_scorer import score_candidate
 from ashare_hunter.engine.market_mood import build_market_action_gate, evaluate_market_sentiment
-from ashare_hunter.engine.technicals import compute_technical_metrics, compute_volume_profile
+from ashare_hunter.engine.technicals import (
+    compute_technical_metrics,
+    compute_volume_profile,
+    estimate_stock_intraday_vol_scale,
+)
 from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
 from ashare_hunter.engine.tradeability import assess_tradeability
 from ashare_hunter.models import (
@@ -217,8 +221,342 @@ def assign_theme_echelon(
     return result
 
 
+def build_t1_window_hint(session: SessionType, gate_color: str, attack_count: int) -> str:
+    """Return concrete A-share T+1 time-window discipline guidance."""
+    now_hm = datetime.now(CHINA_TZ).hour * 100 + datetime.now(CHINA_TZ).minute
+    if gate_color == "red":
+        return "🔴 行情总闸亮红灯 · T+1 严守空仓防守：今天任何买入都要明天才能卖，宁可踏空也绝不逆势硬接飞刀！"
+    if session == SessionType.AUCTION:
+        return "⏰ 集合竞价窗口（09:15–09:30）：9:25 核验竞价额是否达标；9:30–10:00 是全天假突破最多时段，切忌开盘3分钟冲动满仓追尖峰！"
+    if session == SessionType.TAIL:
+        return (
+            f"🌇 14:30 T+1 黄金尾盘确认窗口（当前主攻 {attack_count} 只）：全天筹码已充分博弈，只拿「全天站稳均价+无尾盘偷袭」的确定性先手，规避全天日内回撤！"
+        )
+    if session == SessionType.MIDDAY:
+        if 930 <= now_hm < 1005:
+            return "⚠️ 09:30–10:00 早盘防冲动窗：A股 T+1 容错率最低的30分钟！先看 10:00 后主线真龙是否稳住分时均线，严禁追早盘情绪尖峰。"
+        if 1415 <= now_hm < 1458:
+            return "🌇 已进入 14:15–14:55 尾盘黄金确认区：建议切换左上角「尾盘 14:30」一键过滤尾盘偷袭诱多、锁定最稳 T+1 先手！"
+        return (
+            f"☀️ 盘中博弈窗口（当前主攻 {attack_count} 只）：A股 T+1 每笔买入都锁仓至明日——只对【🔥今日主攻】出手，【🎯等回踩低吸】必须等价格回到买区！"
+        )
+    return (
+        f"🌙 收盘深度复盘（已定次日主攻 {attack_count} 只）：买入前先看清「买区+明日卖点+硬止损」，次日早盘对照竞价锚执行，绝不盘中临时追杂毛。"
+    )
+
+
+def _format_t1_trigger_and_exit(c: StockCandidate) -> tuple[str, str]:
+    """Generate crisp, actionable T+1 buy trigger summary and next-day exit discipline."""
+    pb = c.execution_playbook
+    p = max(c.price, 0.01)
+    lo, hi = pb.buy_zone_low, pb.buy_zone_high
+    stop_p = pb.hard_stop_price if pb.hard_stop_price > 0 else c.key_levels.stop_loss_ref
+    tp_p = pb.take_profit_price if pb.take_profit_price > 0 else c.key_levels.resistance_high
+
+    if c.t1_action == "🚫 淘汰回避":
+        if c.unified_identity == "🚫 蹭概念杂毛":
+            trig = "蹭概念/逻辑纯度偏弱，直接淘汰不消耗 T+1 仓位"
+        elif c.unified_identity == "🚫 后排跟风":
+            trig = "同题材身位靠后（后排跟风），宁等龙一分歧不追后排"
+        elif c.tradeability.regulation_risk == "红线警戒":
+            trig = f"触及交易所监管红线警戒（10日偏离 {c.tradeability.dev_10d_pct:+.1f}%），严防停牌/压盘直接回避"
+        elif c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴"):
+            trig = f"龙虎榜席位排雷（{c.dragon_tiger.seat_verdict}），防次日核按钮直接回避"
+        elif c.lifecycle_stage.startswith("💀"):
+            trig = f"进入{c.lifecycle_stage}，筹码松动退潮直接回避"
+        elif c.catalyst_grade == "逻辑证伪警示":
+            trig = f"逻辑证伪/硬风控警示：{c.catalyst_thesis or '不具备安全 T+1 赔率'}"
+        else:
+            trig = c.unbuyable_reason or "触发硬风控/赔率不达标，直接回避"
+        exit_rule = f"不建议新开仓；若已持有，反抽无力或跌破 {stop_p:.2f} 元果断止损离场"
+        return trig[:95], exit_rule
+
+    if c.t1_action == "👀 只看不买(风向标)":
+        if c.is_limit_up:
+            trig = f"已封板（封单 {c.seal_amount_yi:.2f} 亿），作同主线强弱情绪锚，不追板"
+        elif c.lifecycle_stage.startswith("⚡ 一致加速鱼尾"):
+            trig = f"一致加速鱼尾只持不追，耐心等 1–3 日回踩 MA5 ({c.key_levels.support_ma5:.2f}) 再评估"
+        else:
+            trig = c.unbuyable_reason or f"暂作主线风向标观察，待回踩 {lo:.2f}~{hi:.2f} 元重新确认"
+        exit_rule = f"持仓者沿分时均线/MA5 锁盈，跌破 {stop_p:.2f} 元清仓；空仓者只看不追"
+        return trig[:95], exit_rule
+
+    # Actionable picks: 🔥 今日主攻 or 🎯 等回踩低吸
+    if lo > 0 and hi >= lo:
+        if lo <= p <= hi:
+            trig = f"现价 {p:.2f} 已落入买区 {lo:.2f}~{hi:.2f}（盈亏比 1:{pb.risk_reward_ratio:.1f}），放量站稳均价可出手"
+        elif p > hi:
+            dist_pct = ((hi - p) / p) * 100.0
+            trig = f"距买区上沿 {hi:.2f} 偏高 {abs(dist_pct):.1f}%（低吸区 {lo:.2f}~{hi:.2f}），不追高、等回踩再吸"
+        else:
+            dist_pct = ((lo - p) / p) * 100.0
+            trig = f"现价低于买区 {dist_pct:.1f}%（企稳区 {lo:.2f}~{hi:.2f}），等放量翻上分时均线 {c.key_levels.support_vwap:.2f} 再确认"
+    else:
+        trig = f"关注分时均价 {c.key_levels.support_vwap:.2f} / MA5 {c.key_levels.support_ma5:.2f} 承接"
+
+    exit_rule = f"明日冲高 {tp_p:.2f} 元兑现一半；次日低开破 {stop_p:.2f} 元反抽无力无条件止损"
+    return trig[:100], exit_rule
+
+
+def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
+    """Single-Source-of-Truth reconciliation pass eliminating all contradictory tags and setting 4-tier T+1 actions."""
+    gate = report.sentiment.action_gate
+    is_red_gate = gate.gate_color == "red"
+    attack_assigned = 0
+
+    def _reconcile_one(c: StockCandidate, allow_attack: bool) -> None:
+        nonlocal attack_assigned
+        lhb_bad = bool(c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴"))
+        is_climax_tail = c.lifecycle_stage.startswith("⚡ 一致加速鱼尾")
+        is_distributing = c.lifecycle_stage.startswith("💀 高位派发")
+        is_buzzword = (c.catalyst_grade == "蹭概念边缘杂毛") or (c.theme_position_label == "蹭概念(淘汰)")
+        is_falsified = c.catalyst_grade == "逻辑证伪警示"
+        is_laggard = "后排跟风" in (c.theme_position_label or "")
+        is_benchmark = (
+            c.leader_role == "板块风向标"
+            or c.execution_playbook.priority_tier in ("情绪风向标", "真龙观察(不追)")
+            or (c.is_limit_up and not c.buyable)
+        )
+
+        # 1. Unified Single Identity (eliminates 后排跟风+领涨龙 and 核心前排+蹭概念 contradictions)
+        if is_buzzword:
+            c.unified_identity = "🚫 蹭概念杂毛"
+            c.leader_role = "蹭概念杂毛"
+            c.theme_position_label = "蹭概念(淘汰)"
+            c.tradeability.theme_position_label = "蹭概念(淘汰)"
+        elif is_laggard:
+            c.unified_identity = "🚫 后排跟风"
+            c.leader_role = "后排跟风"
+        elif is_benchmark:
+            c.unified_identity = "👀 情绪风向标"
+            if c.leader_role not in ("板块风向标",):
+                c.leader_role = "板块风向标"
+        elif c.theme_position_label.startswith("题材龙一·20cm") or (
+            c.board in (BoardType.CHINEXT, BoardType.STAR) and c.theme_position_label.startswith("题材龙一")
+        ):
+            c.unified_identity = "⚡ 20cm弹性核心"
+        elif c.theme_position_label.startswith("题材龙一·容量") or (
+            c.leader_role == "趋势中军" and c.float_mv_yi >= 300.0
+        ):
+            c.unified_identity = "🛡️ 容量中军"
+        elif c.theme_position_label.startswith("题材龙一"):
+            c.unified_identity = "👑 主线真龙"
+        elif c.board in (BoardType.CHINEXT, BoardType.STAR) and c.score.rally_score >= 68.0:
+            c.unified_identity = "⚡ 20cm弹性核心"
+        else:
+            c.unified_identity = "👀 前排备选"
+
+        # 2. Mutually Exclusive 4-Tier T+1 Action (🔥 今日主攻 strictly 0-2 scarce picks!)
+        if is_buzzword or is_falsified or is_laggard or is_distributing:
+            c.t1_action = "🚫 淘汰回避"
+        elif is_benchmark or not c.buyable or is_climax_tail:
+            if c.tradeability.verdict == "建议放弃" and not is_benchmark and not is_climax_tail:
+                c.t1_action = "🚫 淘汰回避"
+            else:
+                c.t1_action = "👀 只看不买(风向标)"
+        elif c.tradeability.verdict == "建议放弃" or c.execution_playbook.priority_tier == "放弃观望" or lhb_bad:
+            c.t1_action = "🚫 淘汰回避"
+        elif (
+            allow_attack
+            and not is_red_gate
+            and attack_assigned < 2
+            and c.tradeability.verdict == "优选可做"
+            and c.execution_playbook.priority_tier in ("S级核心焦点", "A级优选执行")
+        ):
+            c.t1_action = "🔥 今日主攻"
+            attack_assigned += 1
+        elif (
+            allow_attack
+            and not is_red_gate
+            and attack_assigned < 2
+            and report.session == SessionType.TAIL
+            and c.buy_strategy == "尾盘T+1确认"
+            and c.tradeability.win_rate_score >= 68.0
+            and c.unified_identity in ("👑 主线真龙", "⚡ 20cm弹性核心", "🛡️ 容量中军")
+        ):
+            c.t1_action = "🔥 今日主攻"
+            attack_assigned += 1
+        else:
+            c.t1_action = "🎯 等回踩低吸"
+
+        c.t1_trigger_summary, c.t1_next_day_exit = _format_t1_trigger_and_exit(c)
+
+    # Reconcile buyable_picks in priority order first so 🔥 今日主攻 goes to the top 0-2 picks
+    by_code: dict[str, StockCandidate] = {}
+    for c in report.buyable_picks:
+        _reconcile_one(c, allow_attack=True)
+        by_code[c.code] = c
+
+    # Mirror reconciled identity/action to benchmarks & sub-lists
+    for c in report.benchmarks:
+        if c.code in by_code:
+            src = by_code[c.code]
+            c.unified_identity = src.unified_identity
+            c.leader_role = src.leader_role
+            c.theme_position_label = src.theme_position_label
+            c.tradeability.theme_position_label = src.tradeability.theme_position_label
+            c.t1_action = src.t1_action
+            c.t1_trigger_summary = src.t1_trigger_summary
+            c.t1_next_day_exit = src.t1_next_day_exit
+        else:
+            _reconcile_one(c, allow_attack=False)
+            by_code[c.code] = c
+
+    for pool in (report.popularity_leaders, report.rally_leaders):
+        for c in pool:
+            src = by_code.get(c.code)
+            if src is not None:
+                c.unified_identity = src.unified_identity
+                c.leader_role = src.leader_role
+                c.theme_position_label = src.theme_position_label
+                c.tradeability.theme_position_label = src.tradeability.theme_position_label
+                c.t1_action = src.t1_action
+                c.t1_trigger_summary = src.t1_trigger_summary
+                c.t1_next_day_exit = src.t1_next_day_exit
+            else:
+                _reconcile_one(c, allow_attack=False)
+
+    # Update report stats & T+1 window hint
+    report.stats["t1_attack_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🔥 今日主攻")
+    report.stats["t1_dip_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🎯 等回踩低吸")
+    report.stats["t1_watch_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "👀 只看不买(风向标)")
+    report.stats["t1_avoid_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🚫 淘汰回避")
+    report.t1_window_hint = build_t1_window_hint(
+        report.session, gate.gate_color, report.stats["t1_attack_count"]
+    )
+    return report
+
+
+def apply_daily_focus_lock_to_report(
+    report: ScanReport,
+    db: HunterDatabase | None,
+    master_scores: dict[str, float] | None = None,
+    *,
+    save_lock: bool = True,
+) -> ScanReport:
+    """Keep TOP 3 Focus Cards rock-steady across intraday rescans using SQLite daily_focus_locks.
+
+    Rules:
+      1. Manual pinned codes (`📌 手动锁定`) always stay in TOP 3 if present in the report.
+      2. Previously auto-locked incumbents stay pinned in TOP 3 UNLESS:
+         - They are broken/hard-vetoed (`🚫 淘汰回避` / `建议放弃` / intraday plunge <= -5.5%), OR
+         - A non-locked clean challenger beats the incumbent's master score by >= +10.0 points (`🚀 强势接棒`).
+      3. Remaining TOP 3 slots are filled with highest-ranked clean picks (`🔥 今日主攻` first, then `🎯 等回踩低吸`).
+    """
+    if not report.buyable_picks:
+        report.locked_focus_codes = []
+        return report
+
+    def _score_of(c: StockCandidate) -> float:
+        if master_scores and c.code in master_scores:
+            return master_scores[c.code]
+        return (
+            c.score.dragon_status_score * 0.38
+            + c.score.composite_score * 0.32
+            + c.tradeability.win_rate_score * 0.30
+        )
+
+    def _is_clean_focus(c: StockCandidate) -> bool:
+        return (
+            c.t1_action in ("🔥 今日主攻", "🎯 等回踩低吸")
+            and c.tradeability.verdict != "建议放弃"
+            and c.pct_chg > -5.5
+        )
+
+    lock_state = (
+        db.get_daily_focus_lock(report.trade_date, report.data_source)
+        if db is not None
+        else {"codes": [], "manual_codes": [], "notes": {}}
+    )
+    prev_codes: list[str] = list(lock_state.get("codes") or [])
+    manual_codes: list[str] = list(lock_state.get("manual_codes") or [])
+
+    pick_map = {c.code: c for c in report.buyable_picks}
+    # Clear old flags before recalculating
+    for c in report.buyable_picks:
+        c.focus_locked = False
+        c.focus_lock_note = ""
+
+    # Sort clean candidates so 🔥 今日主攻 ranks ahead of 🎯 等回踩低吸
+    action_rank = {"🔥 今日主攻": 3, "🎯 等回踩低吸": 2, "👀 只看不买(风向标)": 1, "🚫 淘汰回避": 0}
+    ordered_pool = sorted(
+        report.buyable_picks,
+        key=lambda c: (action_rank.get(c.t1_action, 0), _score_of(c)),
+        reverse=True,
+    )
+
+    locked: list[str] = []
+    notes: dict[str, str] = {}
+
+    # 1. Manual pins always take priority (up to 3)
+    for code in manual_codes:
+        if code in pick_map and code not in locked and len(locked) < 3:
+            locked.append(code)
+            notes[code] = "📌 手动锁定"
+
+    # 2. Evaluate auto-locked incumbents from earlier scans today
+    incumbents = [
+        code for code in prev_codes
+        if code in pick_map and code not in locked and _is_clean_focus(pick_map[code])
+    ]
+    challengers = [
+        c for c in ordered_pool
+        if c.code not in locked and c.code not in incumbents and _is_clean_focus(c)
+    ]
+
+    for code in incumbents:
+        if len(locked) >= 3:
+            break
+        inc = pick_map[code]
+        inc_score = _score_of(inc)
+        # Check if a challenger decisively overtakes by >= +10.0 pts (or upgrades to 🔥 今日主攻 while incumbent is not)
+        takeover = None
+        for ch in challengers:
+            ch_score = _score_of(ch)
+            decisive_gap = (ch_score >= inc_score + 10.0) or (
+                ch.t1_action == "🔥 今日主攻" and inc.t1_action != "🔥 今日主攻" and ch_score >= inc_score + 5.0
+            )
+            if decisive_gap:
+                takeover = (ch, ch_score - inc_score)
+                break
+        if takeover is not None:
+            ch, gap = takeover
+            challengers = [x for x in challengers if x.code != ch.code]
+            locked.append(ch.code)
+            notes[ch.code] = f"🚀 强势接棒(+{gap:.0f}分)"
+        else:
+            locked.append(code)
+            notes[code] = "🔒 当日焦点锁定"
+
+    # 3. Fill remaining TOP 3 slots with best clean candidates
+    for c in ordered_pool:
+        if len(locked) >= 3:
+            break
+        if c.code not in locked and _is_clean_focus(c):
+            locked.append(c.code)
+            notes[c.code] = "🔒 当日焦点锁定"
+
+    # Reorder report.buyable_picks so locked TOP 3 sit cleanly at the front, followed by remaining ordered_pool
+    locked_cands: list[StockCandidate] = []
+    for code in locked:
+        c = pick_map[code]
+        c.focus_locked = True
+        c.focus_lock_note = notes.get(code, "🔒 当日焦点锁定")
+        locked_cands.append(c)
+
+    rest_cands = [c for c in ordered_pool if c.code not in set(locked)]
+    report.buyable_picks = locked_cands + rest_cands
+    report.locked_focus_codes = locked
+
+    if save_lock and db is not None:
+        clean_manual = [code for code in manual_codes if code in pick_map]
+        db.save_daily_focus_lock(report.trade_date, report.data_source, locked, clean_manual, notes)
+
+    return report
+
+
 class TechLeaderScanner:
-    """Orchestrates the full midday (11:30) and close (15:00) A-share tech leader discovery pipeline."""
+    """Orchestrates the full auction (9:25), midday (11:30), tail (14:30), and close (15:00) A-share tech leader pipeline."""
 
     def __init__(
         self,
@@ -278,7 +616,11 @@ class TechLeaderScanner:
             ):
                 return True
             return False
-        sess_cfg = self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close
+        sess_cfg = (
+            self.config.sessions.midday
+            if session == SessionType.MIDDAY
+            else (self.config.sessions.tail if session == SessionType.TAIL else self.config.sessions.close)
+        )
         est_amount = quote.amount_yi * sess_cfg.amount_scale_factor
         # Keep one-word limit-ups even if morning amount is small so they appear as Benchmarks
         if not quote.is_one_word_limit_up:
@@ -562,7 +904,7 @@ class TechLeaderScanner:
 
         with ThreadPoolExecutor(max_workers=5) as ex:
             fut_min = ex.submit(self.provider.fetch_minute_bars, selected_for_tech)
-            fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 45)
+            fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 65)
             fut_idx = ex.submit(self.provider.fetch_index_daily_bars, 35)
             fut_not = ex.submit(self.provider.fetch_regulatory_notices, selected_for_tech[:40], 21)
             fut_lhb = ex.submit(self.provider.fetch_dragon_tiger_list, selected_for_tech[:45], snapshot.trade_date)
@@ -587,7 +929,11 @@ class TechLeaderScanner:
         sess_cfg = (
             self.config.sessions.auction
             if session == SessionType.AUCTION
-            else (self.config.sessions.midday if session == SessionType.MIDDAY else self.config.sessions.close)
+            else (
+                self.config.sessions.midday
+                if session == SessionType.MIDDAY
+                else (self.config.sessions.tail if session == SessionType.TAIL else self.config.sessions.close)
+            )
         )
         scale = sess_cfg.amount_scale_factor
 
@@ -621,22 +967,31 @@ class TechLeaderScanner:
             zt_item = zt_map.get(code)
             zb_item = zb_map.get(code)
             qs_item = qs_map.get(code)
+            m_bars = minute_map.get(code, [])
+            d_bars = daily_map.get(code, [])
+
+            eff_scale = (
+                estimate_stock_intraday_vol_scale(q, m_bars, session, default_scale=scale)
+                if snapshot.data_source == "live"
+                else scale
+            )
 
             tech = compute_technical_metrics(
                 quote=q,
-                minute_bars=minute_map.get(code, []),
-                daily_bars=daily_map.get(code, []),
+                minute_bars=m_bars,
+                daily_bars=d_bars,
                 session=session,
                 tech_benchmark_pct=tech_benchmark_pct,
+                amount_scale_factor=eff_scale,
             )
 
             vol_profile = compute_volume_profile(
                 quote=q,
-                minute_bars=minute_map.get(code, []),
-                daily_bars=daily_map.get(code, []),
+                minute_bars=m_bars,
+                daily_bars=d_bars,
                 session=session,
                 tech=tech,
-                amount_scale_factor=scale,
+                amount_scale_factor=eff_scale,
             )
 
             zt5 = recent_zt_5d.get(code) or {}
@@ -659,6 +1014,7 @@ class TechLeaderScanner:
                 max_lbc_5d=max_lbc_5d,
                 zt_days_5d=zt_days_5d,
                 multi_day_days=md_days,
+                amount_scale_factor=eff_scale,
             )
 
             plan = plan_trade_action(
@@ -670,6 +1026,7 @@ class TechLeaderScanner:
                 tech=tech,
                 zt_item=zt_item,
                 zb_item=zb_item,
+                amount_scale_factor=eff_scale,
             )
             vol_profile.volume_guide = build_volume_guide(session, plan.buy_strategy, vol_profile)
 
@@ -689,7 +1046,7 @@ class TechLeaderScanner:
                     "risk_flags": risk_flags,
                     "plan": plan,
                     "vol_profile": vol_profile,
-                    "est_amount_yi": round(q.amount_yi * scale, 2),
+                    "est_amount_yi": round(q.amount_yi * eff_scale, 2),
                     "avg_5d_amount_yi": vol_profile.avg_5d_amount_yi,
                     "max_lbc_5d": max_lbc_5d,
                     "zt_days_5d": zt_days_5d,
@@ -1013,6 +1370,59 @@ class TechLeaderScanner:
         except Exception:
             pass
 
+        # 12. Single-Source-of-Truth Reconciliation (zero contradictory tags + 4-tier T+1 actions)
+        reconcile_unified_identity_and_t1_action(report)
+
+        # 13. Daily Core Focus Lock (prevents TOP 3 Focus Cards from jittering on every refresh)
+        master_score_map = {c.code: _master_rank_key(c)[1] for c in report.buyable_picks}
+        apply_daily_focus_lock_to_report(
+            report,
+            self.db,
+            master_scores=master_score_map,
+            save_lock=save_to_db,
+        )
+
+        # Sync T+1 referee picks with final reconciled unified_identity & t1_action
+        if report.dragon_brief is not None:
+            reconciled_guns: list[dict[str, str]] = []
+            for c in report.buyable_picks:
+                if c.t1_action == "🔥 今日主攻" and len(reconciled_guns) < 2:
+                    pb = c.execution_playbook
+                    reconciled_guns.append(
+                        {
+                            "code": c.code,
+                            "name": c.name,
+                            "action": c.t1_action,
+                            "buy_zone": f"{pb.buy_zone_low:.2f}~{pb.buy_zone_high:.2f}元",
+                            "reason": f"{c.unified_identity} · {c.catalyst_grade or '主线核心'} · 胜率{c.tradeability.win_rate_score:.0f}分 · 盈亏比1:{pb.risk_reward_ratio:.1f}",
+                            "next_day_exit": c.t1_next_day_exit,
+                        }
+                    )
+            report.dragon_brief.t1_final_picks = reconciled_guns
+
+        # 14. Stock <-> ETF Synergy Redirect when 0 primary stock guns exist
+        if report.stats.get("t1_attack_count", 0) == 0:
+            etf_hint = ""
+            if self.db is not None:
+                try:
+                    latest_etf = self.db.get_latest_etf_report()
+                    if latest_etf is not None:
+                        etf_picks = list(latest_etf.right_buy_picks[:2]) + list(latest_etf.left_buy_picks[:1])
+                        if etf_picks:
+                            names = "、".join(f"{e.name}({e.code}·{e.signal_label})" for e in etf_picks[:3])
+                            etf_hint = (
+                                f"💡 今日个股「🔥 今日主攻」为 0（宁缺毋滥，不强行在个股里硬买）："
+                                f"已为您联动最新 ETF 波段机会 → {names}，可一键切换至「ETF 波段」做低回撤顺风趋势！"
+                            )
+                except Exception:
+                    pass
+            if not etf_hint:
+                etf_hint = (
+                    "💡 今日个股「🔥 今日主攻」为 0（T+1 胜率不足宁可空仓）："
+                    "可耐心等【🎯 等回踩低吸】核心回到买区，或一键切换至「ETF 波段」寻找全市场顺风宽基/行业波段机会。"
+                )
+            report.etf_synergy_hint = etf_hint
+
         if save_to_db and self.db is not None:
             self.db.save_report(report)
 
@@ -1073,7 +1483,11 @@ class TechLeaderScanner:
                 horizon = (
                     "09:30 开盘前15分钟"
                     if session == SessionType.AUCTION
-                    else ("下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中")
+                    else (
+                        "下午 13:00-15:00"
+                        if session == SessionType.MIDDAY
+                        else ("14:30-14:55 尾盘确认" if session == SessionType.TAIL else "次日竞价/盘中")
+                    )
                 )
                 notes.append(
                     f"9维胜率与真龙身位赛马（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"

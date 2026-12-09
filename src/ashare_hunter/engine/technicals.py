@@ -10,12 +10,86 @@ from ashare_hunter.models import (
 )
 
 
+def estimate_stock_intraday_vol_scale(
+    quote: StockQuote,
+    minute_bars: list[MinuteBar],
+    session: SessionType,
+    default_scale: float = 1.0,
+) -> float:
+    """Estimate full-day volume multiplier along the A-share intraday U-shaped volume curve.
+
+    Only applies dynamic scaling during active live intraday trading (09:31–14:57) when minute bars
+    or live timestamp indicate an in-progress session; post-close and offline/mock runs keep default_scale.
+    """
+    if session == SessionType.AUCTION:
+        return default_scale
+
+    # Determine latest intraday HHMM from minute bars or quote timestamp
+    hhmm = ""
+    if minute_bars:
+        last_t = (minute_bars[-1].time or "").replace(":", "")[:4]
+        if last_t.isdigit() and len(last_t) == 4:
+            hhmm = last_t
+    if not hhmm and quote.timestamp and len(quote.timestamp) >= 12:
+        cand = quote.timestamp[8:12]
+        if cand.isdigit():
+            hhmm = cand
+
+    if not hhmm:
+        return default_scale
+
+    t = int(hhmm)
+    # Full-day already closed (>= 14:58) -> exact 1.0x (unless midday mode explicitly slices morning)
+    if t >= 1458:
+        return 1.70 if session == SessionType.MIDDAY else 1.0
+    if t <= 930:
+        return default_scale
+
+    # Compute elapsed trading minutes (0..240)
+    hh, mm = t // 100, t % 100
+    if t <= 1130:
+        elapsed = max(1, (hh - 9) * 60 + (mm - 30))
+    elif t < 1300:
+        elapsed = 120
+    else:
+        elapsed = 120 + max(0, (hh - 13) * 60 + mm)
+    elapsed = min(240, max(1, elapsed))
+
+    # Empirical A-share cumulative intraday volume curve (U-shaped: heavy open 30m + tail 30m)
+    # Breakpoints: (elapsed_min, cum_volume_fraction)
+    curve = (
+        (0, 0.00),
+        (15, 0.14),
+        (30, 0.26),
+        (60, 0.40),
+        (90, 0.50),
+        (120, 0.58),   # 11:30 midday ≈ 58% -> ~1.72x
+        (150, 0.68),   # 13:30
+        (180, 0.77),   # 14:00
+        (210, 0.88),   # 14:30 -> ~1.14x
+        (225, 0.94),   # 14:45 -> ~1.06x
+        (240, 1.00),   # 15:00 -> 1.00x
+    )
+    frac = 1.0
+    for i in range(1, len(curve)):
+        m0, f0 = curve[i - 1]
+        m1, f1 = curve[i]
+        if elapsed <= m1:
+            ratio = (elapsed - m0) / max(m1 - m0, 1)
+            frac = f0 + (f1 - f0) * ratio
+            break
+    if frac <= 0.05:
+        return default_scale
+    return round(min(10.0, max(1.0, 1.0 / frac)), 2)
+
+
 def compute_technical_metrics(
     quote: StockQuote,
     minute_bars: list[MinuteBar],
     daily_bars: list[DailyBar],
     session: SessionType,
     tech_benchmark_pct: float = 0.0,
+    amount_scale_factor: float | None = None,
 ) -> TechnicalMetrics:
     """Compute intraday VWAP structure and daily moving-average/breakout/volume factors."""
     # ------------------------------------------------------------------
@@ -110,8 +184,11 @@ def compute_technical_metrics(
     bias_ma5_pct = round(((quote.price - ma5) / ma5) * 100.0, 2) if ma5 > 0 else 0.0
     is_ma_bullish = bool(ma5 > 0 and ma10 > 0 and ma20 > 0 and quote.price >= ma5 >= ma10 >= ma20 * 0.985)
 
-    # Volume ratio vs prior 5 days (scaled if midday)
-    scale = 1.70 if session == SessionType.MIDDAY else 1.0
+    # Volume ratio vs prior 5 days (uses dynamic intraday U-curve scale if supplied)
+    if amount_scale_factor is not None and amount_scale_factor > 0:
+        scale = amount_scale_factor
+    else:
+        scale = 1.70 if session == SessionType.MIDDAY else (1.12 if session == SessionType.TAIL else 1.0)
     if len(vols) >= 6:
         avg_prev_5 = sum(vols[-6:-1]) / 5.0
         cur_vol = (quote.volume_hands or vols[-1]) * scale
