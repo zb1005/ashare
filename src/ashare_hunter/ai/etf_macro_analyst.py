@@ -7,7 +7,11 @@ from typing import Any
 
 import requests
 
-from ashare_hunter.ai.llm_analyst import _extract_json_object
+from ashare_hunter.ai.llm_analyst import (
+    _extract_json_object,
+    build_llm_chat_payload,
+    parse_llm_json_response,
+)
 from ashare_hunter.config import LlmConfig
 from ashare_hunter.etf.models import (
     EtfCandidate,
@@ -497,26 +501,20 @@ def analyze_etf_macro_and_logic(
         f"【三、核心候选 ETF 量价与机构份额明细】\n{etfs_block}"
     )
 
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    endpoint = f"{llm_cfg.resolved_base_url()}/chat/completions"
-    payload: dict[str, Any] = {
-        "model": llm_cfg.resolved_model(),
-        "temperature": 0.2,
-        "max_tokens": 2200,
-        "messages": [
+    endpoint, headers, payload, timeout = build_llm_chat_payload(
+        llm_cfg,
+        [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-    }
+        max_tokens=2400,
+        temperature=0.2,
+        json_mode=True,
+    )
 
     try:
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=max(llm_cfg.timeout_sec, 20))
-        resp.raise_for_status()
-        content = (((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
-        parsed = _extract_json_object(content)
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        parsed = parse_llm_json_response(resp)
 
         # Parse narratives
         raw_narrs = parsed.get("main_narratives") or []
@@ -731,27 +729,19 @@ def analyze_single_etf_logic(
         "tactical_advice(1-2句话给出结合逻辑与量化价位的明确执行建议)。"
     )
 
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint, headers, payload, timeout = build_llm_chat_payload(
+        llm_cfg,
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": prompt_user},
+        ],
+        max_tokens=1200,
+        temperature=0.2,
+        json_mode=True,
+    )
     try:
-        resp = requests.post(
-            f"{llm_cfg.resolved_base_url()}/chat/completions",
-            headers=headers,
-            json={
-                "model": llm_cfg.resolved_model(),
-                "temperature": 0.2,
-                "max_tokens": 900,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": prompt_user},
-                ],
-            },
-            timeout=max(llm_cfg.timeout_sec, 15),
-        )
-        resp.raise_for_status()
-        content = (((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
-        parsed = _extract_json_object(content)
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        parsed = parse_llm_json_response(resp)
         lg = str(parsed.get("logic_grade") or rule_grade).strip()
         if lg not in _ALLOWED_LOGIC_GRADES:
             lg = rule_grade

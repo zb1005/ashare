@@ -336,3 +336,58 @@ def test_ai_config_persists_per_provider_profiles_and_focus_lock_api(tmp_path: P
     u_resp = client.post("/api/stock/focus-lock", json={"report_id": rep["report_id"], "code": target_code, "action": "unpin"})
     assert u_resp.status_code == 200
     assert target_code not in u_resp.json()["manual_codes"]
+
+
+def test_deepseek_flash_payload_disables_thinking_and_cleans_url(tmp_path: Path, monkeypatch) -> None:
+    """DeepSeek V4.1 Flash defaults to thinking mode; payload must set reasoning_effort='none', json_object & clean URL."""
+    from ashare_hunter.ai.llm_analyst import build_llm_chat_payload, parse_llm_json_response
+
+    cfg_llm = LlmConfig(
+        enabled=True,
+        provider="deepseek",
+        base_url="https://api.deepseek.com/v1/chat/completions",
+        model="deepseek-flash",
+        api_key="sk-test-flash",
+    )
+    endpoint, headers, payload, timeout = build_llm_chat_payload(
+        cfg_llm,
+        [{"role": "user", "content": "return json"}],
+        max_tokens=1200,
+    )
+    assert endpoint == "https://api.deepseek.com/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer sk-test-flash"
+    assert payload["model"] == "deepseek-flash"
+    assert payload["reasoning_effort"] == "none"
+    assert payload["response_format"] == {"type": "json_object"}
+    assert payload["max_tokens"] >= 4096
+    assert timeout >= 40
+
+    # Verify /api/ai/test endpoint returns clear ok=True when mocked API returns JSON
+    class _FakeResp:
+        status_code = 200
+        text = '{"choices":[{"message":{"content":"{\\"status\\":\\"ok\\"}"}}]}'
+        def raise_for_status(self) -> None:
+            return None
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": '{"status":"ok"}'}, "finish_reason": "stop"}]}
+
+    import requests as _req
+    monkeypatch.setattr(_req, "post", lambda *a, **kw: _FakeResp())
+
+    cfg = load_config()
+    cfg.app.db_path = str(tmp_path / "ai_test.db")
+    app = create_app(cfg)
+    client = TestClient(app)
+    client.post("/api/ai/config", json={
+        "enabled": True,
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-flash",
+        "api_key": "sk-test-flash",
+    })
+    t_resp = client.post("/api/ai/test")
+    assert t_resp.status_code == 200
+    td = t_resp.json()
+    assert td["ok"] is True
+    assert td["model"] == "deepseek-flash"
+

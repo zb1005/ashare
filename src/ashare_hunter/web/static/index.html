@@ -591,7 +591,7 @@
       <div class="modal-field">
         <label for="ai-provider">模型服务商预设（切换时自动恢复该服务商上次保存的配置与密钥）</label>
         <select id="ai-provider" class="modal-input">
-          <option value="deepseek">DeepSeek (deepseek-chat · 推荐高性价比)</option>
+          <option value="deepseek">DeepSeek V4.1 Flash (deepseek-flash · 官方推荐)</option>
           <option value="qwen">阿里通义千问 DashScope (qwen-plus)</option>
           <option value="moonshot">月之暗面 Kimi (moonshot-v1-8k)</option>
           <option value="openai">OpenAI (gpt-4o-mini)</option>
@@ -601,13 +601,13 @@
       </div>
 
       <div class="modal-field">
-        <label for="ai-base-url">API Base URL</label>
+        <label for="ai-base-url">API Base URL（程序自动拼接 /chat/completions）</label>
         <input id="ai-base-url" class="modal-input" type="text" placeholder="https://api.deepseek.com/v1" />
       </div>
 
       <div class="modal-field">
         <label for="ai-model">模型名称 (Model)</label>
-        <input id="ai-model" class="modal-input" type="text" placeholder="deepseek-chat" />
+        <input id="ai-model" class="modal-input" type="text" placeholder="deepseek-flash" />
       </div>
 
       <div class="modal-field">
@@ -618,16 +618,19 @@
 
       <div id="ai-modal-msg" style="font-size:12px;color:var(--amber);min-height:18px;margin-bottom:8px;"></div>
 
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <button id="btn-ai-clear-key" class="btn-ghost" type="button">清除当前服务商密钥</button>
-        <button id="btn-ai-save" class="btn-primary" type="button">立即保存并生效</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btn-ai-test" class="btn-ghost accent" type="button">测试连接</button>
+          <button id="btn-ai-save" class="btn-primary" type="button">立即保存并生效</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261208v16"></script>
-  <script src="/static/etf.js?v=20261208v16"></script>
-  <script src="/static/national_team.js?v=20261208v16"></script>
-  <script src="/static/monitor.js?v=20261208v16"></script>
+  <script src="/static/app.js?v=20261208v17"></script>
+  <script src="/static/etf.js?v=20261208v17"></script>
+  <script src="/static/national_team.js?v=20261208v17"></script>
+  <script src="/static/monitor.js?v=20261208v17"></script>
 </body>
 </html>

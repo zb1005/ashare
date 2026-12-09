@@ -7,7 +7,11 @@ from typing import Any
 import requests
 
 from ashare_hunter.ai.etf_macro_analyst import fetch_market_macro_news
-from ashare_hunter.ai.llm_analyst import _extract_json_object
+from ashare_hunter.ai.llm_analyst import (
+    _extract_json_object,
+    build_llm_chat_payload,
+    parse_llm_json_response,
+)
 from ashare_hunter.config import LlmConfig
 from ashare_hunter.engine.theme_radar import NON_TECH_PRIMARY_INDUSTRIES
 from ashare_hunter.models import (
@@ -360,28 +364,25 @@ def analyze_stock_dragon_catalysts(
         f"【三、核心候选龙头明细】\n{stocks_block}"
     )
 
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint, headers, payload, timeout = build_llm_chat_payload(
+        llm_cfg,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        max_tokens=2400,
+        temperature=0.2,
+        json_mode=True,
+    )
 
     try:
         resp = requests.post(
-            f"{llm_cfg.resolved_base_url()}/chat/completions",
+            endpoint,
             headers=headers,
-            json={
-                "model": llm_cfg.resolved_model(),
-                "temperature": 0.2,
-                "max_tokens": 2200,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            },
-            timeout=max(llm_cfg.timeout_sec, 20),
+            json=payload,
+            timeout=timeout,
         )
-        resp.raise_for_status()
-        content = (((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
-        parsed = _extract_json_object(content)
+        parsed = parse_llm_json_response(resp)
 
         cand_map = {c.code: c for c in (list(report.buyable_picks) + list(report.benchmarks))}
         verdicts: list[DragonCatalystVerdict] = []

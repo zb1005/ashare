@@ -169,18 +169,21 @@ class LlmConfig(BaseModel):
     enabled: bool = False
     provider: str = "deepseek"         # deepseek | qwen | moonshot | openai | ollama | custom
     base_url: str = "https://api.deepseek.com/v1"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-flash"
     api_key: str = ""
-    timeout_sec: int = 25
+    timeout_sec: int = 35
 
     def resolved_api_key(self) -> str:
         return self.api_key or os.getenv("ASHARE_LLM_API_KEY", "")
 
     def resolved_base_url(self) -> str:
-        return (self.base_url or os.getenv("ASHARE_LLM_BASE_URL", "") or "https://api.deepseek.com/v1").rstrip("/")
+        raw = (self.base_url or os.getenv("ASHARE_LLM_BASE_URL", "") or "https://api.deepseek.com/v1").strip().rstrip("/")
+        if raw.lower().endswith("/chat/completions"):
+            raw = raw[: -len("/chat/completions")].rstrip("/")
+        return raw
 
     def resolved_model(self) -> str:
-        return self.model or os.getenv("ASHARE_LLM_MODEL", "") or "deepseek-chat"
+        return (self.model or os.getenv("ASHARE_LLM_MODEL", "") or "deepseek-flash").strip()
 
 
 class StrategyConfig(BaseModel):

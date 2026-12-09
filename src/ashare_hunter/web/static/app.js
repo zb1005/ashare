@@ -1912,6 +1912,36 @@
     }
     await saveAiConfigRequest({ clearKey: true });
   });
+  document.getElementById("btn-ai-test")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-ai-test");
+    const msg = document.getElementById("ai-modal-msg");
+    if (aiAutoSaveTimer) {
+      clearTimeout(aiAutoSaveTimer);
+      aiAutoSaveTimer = null;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "测试中...";
+    }
+    if (msg) msg.textContent = "正在自动保存并向模型接口发送结构化 JSON 连通性测试...";
+    try {
+      await saveAiConfigRequest({ silent: true });
+      const res = await fetch("/api/ai/test", { method: "POST" });
+      const d = await res.json();
+      if (d.ok) {
+        if (msg) msg.textContent = `✅ 连接成功！${d.provider} / ${d.model} 响应正常（耗时 ${d.elapsed_sec}s · JSON 模式通过）。`;
+      } else {
+        if (msg) msg.textContent = `❌ 连接失败：${d.error || "未知错误"}`;
+      }
+    } catch (err) {
+      if (msg) msg.textContent = `❌ 测试异常：${err.message}`;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "测试连接";
+      }
+    }
+  });
   document.getElementById("btn-ai-save")?.addEventListener("click", async () => {
     if (aiAutoSaveTimer) {
       clearTimeout(aiAutoSaveTimer);

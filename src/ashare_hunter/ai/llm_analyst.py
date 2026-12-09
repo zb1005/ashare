@@ -14,9 +14,9 @@ CHINA_TZ = timezone(timedelta(hours=8))
 
 LLM_PRESETS: dict[str, dict[str, str]] = {
     "deepseek": {
-        "label": "DeepSeek (高性价比推荐)",
+        "label": "DeepSeek V4.1 Flash (deepseek-flash · 官方推荐)",
         "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
     },
     "qwen": {
         "label": "阿里通义千问 (DashScope)",
@@ -39,6 +39,90 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "model": "qwen2.5:14b",
     },
 }
+
+
+def build_llm_chat_payload(
+    llm_cfg: LlmConfig,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int = 2200,
+    temperature: float = 0.2,
+    json_mode: bool = True,
+) -> tuple[str, dict[str, str], dict[str, Any], int]:
+    """Build OpenAI-compatible chat completion request tuned for DeepSeek V4.1 Flash (thinking-off JSON mode)."""
+    base_url = llm_cfg.resolved_base_url()
+    endpoint = f"{base_url}/chat/completions"
+    model = llm_cfg.resolved_model()
+    api_key = llm_cfg.resolved_api_key()
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    low_model = model.lower()
+    is_deepseek_v4 = (
+        "deepseek.com" in base_url.lower()
+        or low_model.startswith(("deepseek-flash", "deepseek-v4"))
+    )
+    eff_max_tokens = max(max_tokens, 4096) if is_deepseek_v4 else max_tokens
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": eff_max_tokens,
+        "messages": messages,
+    }
+    if is_deepseek_v4:
+        # DeepSeek V4.1 Flash / V4 Pro enables thinking mode by default, which can consume all max_tokens
+        # in reasoning_content and leave message.content empty (causing JSONDecodeError char 0).
+        payload["reasoning_effort"] = "none"
+    if json_mode and llm_cfg.provider in ("deepseek", "qwen", "moonshot", "openai"):
+        payload["response_format"] = {"type": "json_object"}
+
+    timeout = max(llm_cfg.timeout_sec, 40)
+    return endpoint, headers, payload, timeout
+
+
+def parse_llm_json_response(resp: requests.Response) -> dict[str, Any]:
+    """Validate HTTP status, decode chat-completion JSON, and extract structured JSON object with clear errors."""
+    status = int(getattr(resp, "status_code", 200) or 200)
+    if status >= 400:
+        err_msg = ""
+        try:
+            err_body = resp.json()
+            if isinstance(err_body, dict):
+                err_obj = err_body.get("error")
+                if isinstance(err_obj, dict):
+                    err_msg = str(err_obj.get("message") or err_obj.get("type") or "")
+                elif err_obj:
+                    err_msg = str(err_obj)
+                elif err_body.get("message"):
+                    err_msg = str(err_body.get("message"))
+        except Exception:
+            err_msg = str(getattr(resp, "text", "") or "")[:120]
+        raise RuntimeError(f"HTTP {status}: {err_msg or getattr(resp, 'reason', 'API Error')}")
+    if hasattr(resp, "raise_for_status"):
+        resp.raise_for_status()
+
+    try:
+        data = resp.json()
+    except Exception as exc:
+        preview = str(getattr(resp, "text", "") or "").strip()[:80].replace("\n", " ")
+        raise ValueError(
+            f"接口返回非 JSON 内容（请检查 API Base URL 是否为 https://api.deepseek.com/v1；返回片段：{preview or '空响应'}）"
+        ) from exc
+
+    choice = (data.get("choices") or [{}])[0] if isinstance(data, dict) else {}
+    msg = choice.get("message") or {}
+    content = (msg.get("content") or "").strip()
+    finish_reason = choice.get("finish_reason") or ""
+    if not content:
+        has_reasoning = bool(msg.get("reasoning_content"))
+        if has_reasoning:
+            raise ValueError(f"模型思考内容占满输出导致正文为空（finish_reason={finish_reason}），请升级或关闭思考模式")
+        raise ValueError(f"模型返回正文为空（finish_reason={finish_reason or 'unknown'}）")
+
+    return _extract_json_object(content)
 
 
 def mask_api_key(api_key: str) -> str:
@@ -367,27 +451,20 @@ def analyze_stock_deep(
     )
     user_prompt = f"【量化与执行基准（不可篡改）】\n{quant_summary}\n\n【F10主营与核心概念】\n{highlights_txt}\n\n【近30日交易所官方公告原文】\n{notices_prompt}"
 
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    endpoint = f"{llm_cfg.resolved_base_url()}/chat/completions"
-    payload: dict[str, Any] = {
-        "model": llm_cfg.resolved_model(),
-        "temperature": 0.15,
-        "max_tokens": 900,
-        "messages": [
+    endpoint, headers, payload, timeout = build_llm_chat_payload(
+        llm_cfg,
+        [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-    }
+        max_tokens=1200,
+        temperature=0.15,
+        json_mode=True,
+    )
 
     try:
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=max(llm_cfg.timeout_sec, 10))
-        resp.raise_for_status()
-        data = resp.json()
-        content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
-        parsed = _extract_json_object(content)
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        parsed = parse_llm_json_response(resp)
 
         # Merge deterministic landmine flags so LLM can never accidentally omit a hard insider-selling/halt flag
         merged_flags = list(dict.fromkeys(list(rule_audit.landmine_flags) + [str(x) for x in (parsed.get("landmine_flags") or []) if str(x).strip()]))

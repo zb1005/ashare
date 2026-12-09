@@ -15,7 +15,13 @@ from ashare_hunter.ai.etf_macro_analyst import (
     analyze_single_etf_logic,
     apply_macro_brief_to_report,
 )
-from ashare_hunter.ai.llm_analyst import LLM_PRESETS, analyze_stock_deep, mask_api_key
+from ashare_hunter.ai.llm_analyst import (
+    LLM_PRESETS,
+    analyze_stock_deep,
+    build_llm_chat_payload,
+    mask_api_key,
+    parse_llm_json_response,
+)
 from ashare_hunter.ai.stock_catalyst_analyst import (
     analyze_stock_dragon_catalysts,
     apply_dragon_brief_to_report,
@@ -165,10 +171,10 @@ class LlmConfigUpdateRequest(BaseModel):
     enabled: bool = False
     provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com/v1"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-flash"
     api_key: str = ""
     clear_api_key: bool = False
-    timeout_sec: int = 25
+    timeout_sec: int = 35
 
 
 class DeepAuditRequest(BaseModel):
@@ -827,7 +833,9 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
 
         preset = LLM_PRESETS.get(target_prov) or {}
         clean_url = (req.base_url or target_saved.get("base_url") or preset.get("base_url") or "https://api.deepseek.com/v1").strip().rstrip("/")
-        clean_model = (req.model or target_saved.get("model") or preset.get("model") or "deepseek-chat").strip()
+        if clean_url.lower().endswith("/chat/completions"):
+            clean_url = clean_url[: -len("/chat/completions")].rstrip("/")
+        clean_model = (req.model or target_saved.get("model") or preset.get("model") or "deepseek-flash").strip()
         clean_timeout = max(8, min(req.timeout_sec, 60))
 
         updated = LlmConfig(
@@ -847,6 +855,50 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         db.set_setting("llm_profiles", profiles)
         db.set_setting("llm_config", updated.model_dump())
         return _public_llm_payload(updated)
+
+    @app.post("/api/ai/test")
+    def test_ai_connection() -> dict[str, Any]:
+        import time as _time
+        import requests as _req
+
+        llm_cfg = _resolve_llm_config()
+        api_key = llm_cfg.resolved_api_key()
+        if not api_key and llm_cfg.provider != "ollama":
+            return {"ok": False, "error": f"当前服务商（{llm_cfg.provider}）尚未配置 API Key，请先填写 sk- 密钥"}
+
+        endpoint, headers, payload, timeout = build_llm_chat_payload(
+            llm_cfg,
+            [
+                {"role": "system", "content": "只输出合法 JSON 对象：{\"status\":\"ok\"}"},
+                {"role": "user", "content": "ping"},
+            ],
+            max_tokens=256,
+            temperature=0.0,
+            json_mode=True,
+        )
+        t0 = _time.monotonic()
+        try:
+            resp = _req.post(endpoint, headers=headers, json=payload, timeout=min(timeout, 30))
+            parsed = parse_llm_json_response(resp)
+            elapsed = round(_time.monotonic() - t0, 2)
+            return {
+                "ok": True,
+                "provider": llm_cfg.provider,
+                "model": llm_cfg.resolved_model(),
+                "endpoint": endpoint,
+                "elapsed_sec": elapsed,
+                "reply": parsed,
+            }
+        except Exception as exc:
+            elapsed = round(_time.monotonic() - t0, 2)
+            return {
+                "ok": False,
+                "provider": llm_cfg.provider,
+                "model": llm_cfg.resolved_model(),
+                "endpoint": endpoint,
+                "elapsed_sec": elapsed,
+                "error": f"{exc.__class__.__name__}: {str(exc)[:180]}",
+            }
 
     @app.post("/api/ai/analyze-stock")
     def analyze_stock_endpoint(req: DeepAuditRequest) -> dict[str, Any]:
