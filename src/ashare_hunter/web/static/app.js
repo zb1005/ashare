@@ -265,7 +265,11 @@
             ${t.avg_ret_20d_pct ? `<span class="num flat" style="font-size:10px;">20日 ${fmtSigned(t.avg_ret_20d_pct, 1)}</span>` : ""}
           </div>
           ${t.macro_tailwind_reason ? `<div class="theme-macro-note" title="${esc(t.macro_tailwind_reason)}">${esc(t.macro_tailwind_reason)}</div>` : ""}
-          <div class="theme-tile-reps">${esc((t.top_stocks || []).slice(0, 3).join(" / ") || "暂无活跃标的")}</div>
+          ${
+            (t.core_dragon_names || []).length
+              ? `<div class="theme-codragon-strip" title="该题材多日共识共进真龙梯队（通常2–4只共同领涨）">👑 共进真龙(<b>${Number(t.co_dragon_count || t.core_dragon_names.length)}只</b>${Number(t.buyable_dragon_count || 0) > 0 ? ` · <b>${Number(t.buyable_dragon_count)}只可买</b>` : ""})：${esc(t.core_dragon_names.slice(0, 4).join(" / "))}</div>`
+              : `<div class="theme-tile-reps">${esc((t.top_stocks || []).slice(0, 3).join(" / ") || "暂无活跃标的")}</div>`
+          }
         </button>
       `;
       })
@@ -473,7 +477,7 @@
     const id = c.unified_identity || "";
     if (!id) return renderDragonPositionPill(c);
     let cls = "front";
-    if (id.includes("主线真龙")) cls = "king";
+    if (id.includes("主线真龙") || id.includes("主线共进龙")) cls = "king";
     else if (id.includes("20cm")) cls = "elastic";
     else if (id.includes("容量中军")) cls = "tank";
     else if (id.includes("风向标")) cls = "watch";
@@ -741,15 +745,84 @@
       .join("");
 
     const st = state.report.stats || {};
+    let coDragonBoardHtml = "";
+    if (state.activeTab === "core_dragons" && rows.length) {
+      const themesOrdered = state.report.themes || [];
+      const byTheme = new Map();
+      rows.forEach((c) => {
+        const tid = c.primary_theme_id || c.primary_theme_name || "other";
+        if (!byTheme.has(tid)) byTheme.set(tid, []);
+        byTheme.get(tid).push(c);
+      });
+      const groupEntries = [];
+      themesOrdered.forEach((t) => {
+        if (byTheme.has(t.theme_id)) {
+          groupEntries.push({ theme: t, items: byTheme.get(t.theme_id) });
+          byTheme.delete(t.theme_id);
+        }
+      });
+      byTheme.forEach((items, tid) => {
+        groupEntries.push({
+          theme: { theme_id: tid, theme_name: items[0]?.primary_theme_name || tid, reliability_score: items[0]?.theme_reliability_score || 60, reliability_grade: items[0]?.theme_reliability_label || "🔵 景气顺风", is_mainline: false },
+          items,
+        });
+      });
+      if (groupEntries.length) {
+        coDragonBoardHtml = `
+          <div class="codragon-echelon-grid">
+            ${groupEntries
+              .map(({ theme, items }) => {
+                const relScore = Number(theme.reliability_score ?? 60);
+                const relGrade = theme.reliability_grade || "🔵 景气顺风";
+                const relCls = relGradeClass(relGrade, relScore);
+                const buyCnt = items.filter((x) => x.dragon_buy_tier === "👑 共识真龙·当下可买").length;
+                const isRel = relScore >= 70 || theme.is_mainline;
+                return `
+                <div class="codragon-group-card ${isRel ? "reliable" : ""}">
+                  <div class="codragon-group-head">
+                    <div>
+                      <strong>${esc(theme.theme_name)}</strong>
+                      ${theme.is_mainline ? '<span class="mainline-mark" style="margin-left:4px;">主线</span>' : ""}
+                      <span class="theme-rel-pill ${relCls}" style="margin-left:4px;">${esc(relGrade)} ${relScore.toFixed(0)}</span>
+                    </div>
+                    <span class="num flat" style="font-size:11px;">共进 ${items.length} 龙 · <b style="color:${buyCnt > 0 ? "#fef08a" : "#94a3b8"};">${buyCnt} 可买</b></span>
+                  </div>
+                  <div class="codragon-chips">
+                    ${items
+                      .map((x) => {
+                        const isBuy = x.dragon_buy_tier === "👑 共识真龙·当下可买";
+                        const tag =
+                          x.t1_action === "🔥 今日主攻"
+                            ? "🔥主攻"
+                            : x.t1_action === "🎯 等回踩低吸"
+                            ? "🎯低吸"
+                            : x.is_limit_up
+                            ? (x.limit_up_days >= 2 ? `🔒${x.limit_up_days}板` : "🔒封板")
+                            : x.tradeability?.regulation_risk === "红线警戒"
+                            ? "⚠️红线"
+                            : "⏳等买点";
+                        return `<button type="button" class="codragon-chip ${isBuy ? "buy" : "wait"}" data-code="${esc(x.code)}" title="点击查看 ${esc(x.name)} 专属上车路线图与精确买卖点">${esc(x.name)} <span>${tag}</span> <span class="num" style="opacity:0.85;">${fmtSigned(x.pct_chg, 1)}</span></button>`;
+                      })
+                      .join("")}
+                  </div>
+                </div>
+              `;
+              })
+              .join("")}
+          </div>
+        `;
+      }
+    }
+
     const bannerHtml =
       state.activeTab === "core_dragons"
         ? `<div style="padding:9px 14px;background:rgba(20,184,166,0.09);border-bottom:1px solid rgba(20,184,166,0.28);font-size:12px;color:#99f6e4;">
-            👑 <strong>多日共识科技真龙作战台（能买龙就买龙 · 每条龙附专属上车路线图）</strong>：全名单稳态展示多日科技真龙（含封板锚与洗盘真龙）；当下可买直接高亮「👑 共识真龙·当下可买」，封板/鱼尾/控异动真龙均标清<strong>为什么此刻不买 + 下一个上车点</strong>。
-          </div>`
+            👑 <strong>靠谱主线共进真龙作战台（每条靠谱主线 2–4 只真龙共同前进 · 前排总有买点）</strong>：先定靠谱主线，再看每条主线的共进真龙梯队（空间龙 / 20cm先锋 / 容量中军 / 共进龙二）；点击任意真龙徽章或表格行查看专属<strong>为什么此刻不买 + 下一个上车点</strong>。
+          </div>${coDragonBoardHtml}`
         : state.activeTab === "buyable"
         ? `<div style="padding:8px 14px;background:rgba(245,158,11,0.08);border-bottom:1px solid rgba(245,158,11,0.24);font-size:12px;color:#fde68a;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-            <span>🎯 <strong>真龙优先铁律</strong>：当前「👑 共识真龙·当下可买」<b>${Number(st.core_buyable_count || 0)}</b> 只 · 「🔁 同主线核心替补(轻仓≤10%)」<b>${Number(st.substitute_count || 0)}</b> 只 · 低辨识度跟风补涨已自动折叠拒绝凑数。</span>
-            <button id="btn-banner-jump-core" class="link-btn" type="button" style="font-size:12px;">去 👑 真龙共识池看封板龙上车路线 →</button>
+            <span>🎯 <strong>靠谱主线 · 真龙优先铁律</strong>：当前「👑 共识真龙·当下可买」<b>${Number(st.core_buyable_count || 0)}</b> 只 · 「🔁 同主线核心替补(轻仓≤10%)」<b>${Number(st.substitute_count || 0)}</b> 只 · 低辨识度跟风补涨已自动折叠拒绝凑数。</span>
+            <button id="btn-banner-jump-core" class="link-btn" type="button" style="font-size:12px;">去 👑 真龙共识池看各主线共进梯队与上车路线 →</button>
           </div>`
         : "";
 
@@ -776,6 +849,12 @@
 
     document.getElementById("btn-banner-jump-core")?.addEventListener("click", () => switchTab("core_dragons"));
     const rowMap = new Map(rows.map((r) => [r.code, r]));
+    els.workspaceBody.querySelectorAll(".codragon-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const cand = rowMap.get(chip.getAttribute("data-code"));
+        if (cand) openDrawer(cand);
+      });
+    });
     els.workspaceBody.querySelectorAll(".btn-row-pin").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();

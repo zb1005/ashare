@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ashare_hunter.ai.etf_macro_analyst import fetch_market_macro_news
-from ashare_hunter.ai.stock_catalyst_analyst import analyze_stock_dragon_catalysts, apply_dragon_brief_to_report
 from ashare_hunter.config import LlmConfig, StrategyConfig
 from ashare_hunter.data.base import DataProvider
 from ashare_hunter.engine.buy_planner import build_execution_playbook, build_volume_guide, plan_trade_action
@@ -363,7 +362,7 @@ def _build_dragon_roadmap(c: StockCandidate, session: SessionType) -> tuple[str,
     # 5.5 Temporarily unbuyable / 建议放弃 core dragon (e.g. bad RR, red gate, chase risk) -> clear wait roadmap!
     if c.tradeability.verdict == "建议放弃" or c.t1_action not in ("🔥 今日主攻", "🎯 等回踩低吸"):
         fail_items = [
-            f"{ck.name}({ck.detail})"
+            f"{getattr(ck, 'label', '')}({getattr(ck, 'detail', '')})"
             for ck in (c.tradeability.checks or [])
             if getattr(ck, "status", "") in ("fail", "warn")
         ]
@@ -587,6 +586,8 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
             c.unified_identity = "👑 主线真龙"
         elif c.board in (BoardType.CHINEXT, BoardType.STAR) and c.score.rally_score >= 68.0:
             c.unified_identity = "⚡ 20cm弹性核心"
+        elif has_core_pool and c.code in core_codes and not is_macro_headwind:
+            c.unified_identity = "👑 主线共进龙"
         else:
             c.unified_identity = "👀 前排备选"
 
@@ -594,12 +595,13 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
         c.is_core_dragon = (
             (c.code in core_codes)
             if has_core_pool
-            else (c.unified_identity in ("👑 主线真龙", "⚡ 20cm弹性核心", "🛡️ 容量中军"))
+            else (c.unified_identity in ("👑 主线真龙", "👑 主线共进龙", "⚡ 20cm弹性核心", "🛡️ 容量中军"))
         )
         in_mainline = (not mainline_ids) or (not c.primary_theme_id) or (c.primary_theme_id in mainline_ids)
         strong_sub_identity = (
-            c.unified_identity in ("👑 主线真龙", "⚡ 20cm弹性核心", "🛡️ 容量中军")
+            c.unified_identity in ("👑 主线真龙", "👑 主线共进龙", "⚡ 20cm弹性核心", "🛡️ 容量中军")
             or ("龙二" in (c.theme_position_label or "") and c.score.dragon_status_score >= 65.0)
+            or ("龙三" in (c.theme_position_label or "") and c.score.dragon_status_score >= 68.0 and c.theme_reliability_score >= 70.0)
         )
         is_valid_substitute = (
             (not c.is_core_dragon)
@@ -648,7 +650,7 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
             and report.session == SessionType.TAIL
             and c.buy_strategy == "尾盘T+1确认"
             and c.tradeability.win_rate_score >= 68.0
-            and c.unified_identity in ("👑 主线真龙", "⚡ 20cm弹性核心", "🛡️ 容量中军")
+            and c.unified_identity in ("👑 主线真龙", "👑 主线共进龙", "⚡ 20cm弹性核心", "🛡️ 容量中军")
         ):
             c.t1_action = "🔥 今日主攻"
             attack_assigned += 1
@@ -740,10 +742,46 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
             key=lambda c: (
                 tier_order.get(c.dragon_buy_tier, 0),
                 act_order.get(c.t1_action, 0),
+                c.theme_reliability_score,
                 c.score.dragon_status_score,
             ),
             reverse=True,
         )
+
+    # Populate per-theme co-leading dragon echelon summaries on ThemeHeat so reliable themes show their 2-4 co-dragons!
+    if report.themes:
+        theme_core_map: dict[str, list[StockCandidate]] = defaultdict(list)
+        for cd in report.core_dragons:
+            if cd.primary_theme_id:
+                theme_core_map[cd.primary_theme_id].append(cd)
+        for t in report.themes:
+            members = theme_core_map.get(t.theme_id, [])
+            members_sorted = sorted(
+                members,
+                key=lambda x: (
+                    2 if x.t1_action == "🔥 今日主攻" else (1 if x.dragon_buy_tier == "👑 共识真龙·当下可买" else 0),
+                    x.score.dragon_status_score,
+                ),
+                reverse=True,
+            )
+            t.co_dragon_count = len(members_sorted)
+            t.buyable_dragon_count = sum(
+                1 for x in members_sorted if x.dragon_buy_tier == "👑 共识真龙·当下可买"
+            )
+            labels: list[str] = []
+            for x in members_sorted[:4]:
+                if x.t1_action == "🔥 今日主攻":
+                    st = "🔥主攻"
+                elif x.t1_action == "🎯 等回踩低吸":
+                    st = "🎯低吸"
+                elif x.is_limit_up:
+                    st = f"🔒{x.limit_up_days}板" if x.limit_up_days >= 2 else "🔒封板"
+                elif x.tradeability.regulation_risk == "红线警戒":
+                    st = "⚠️红线"
+                else:
+                    st = "⏳等买点"
+                labels.append(f"{x.name}·{st}")
+            t.core_dragon_names = labels
 
     # Update report stats & T+1 window hint
     report.stats["t1_attack_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🔥 今日主攻")
@@ -1764,9 +1802,11 @@ class TechLeaderScanner:
             elif c.lifecycle_stage.startswith("⚡ 一致加速鱼尾"):
                 b -= 5.0
             if c.theme_reliability_score >= 74.0:
-                b += 3.0
+                b += 4.5
+            elif c.theme_reliability_score >= 62.0:
+                b += 1.5
             elif 0.0 < c.theme_reliability_score <= 43.0:
-                b -= 6.0
+                b -= 7.5
             return b
 
         def _core_dragon_key(c: StockCandidate) -> tuple[int, float]:
@@ -1777,13 +1817,13 @@ class TechLeaderScanner:
                 else (-8.0 if (c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴")) else 0.0)
             )
             rel_adj = (
-                3.0 if c.theme_reliability_score >= 74.0
-                else (-5.0 if (0.0 < c.theme_reliability_score <= 43.0) else 0.0)
+                6.0 if c.theme_reliability_score >= 74.0
+                else (2.5 if c.theme_reliability_score >= 62.0 else (-8.0 if (0.0 < c.theme_reliability_score <= 43.0) else 0.0))
             )
             return (
                 1 if ("后排跟风" not in (c.theme_position_label or "")) else 0,
                 c.score.dragon_status_score
-                + is_main_theme * 3.5
+                + is_main_theme * 4.5
                 + is_crown * 4.5
                 + lhb_adj
                 + rel_adj
@@ -1808,7 +1848,88 @@ class TechLeaderScanner:
                 and c.score.dragon_status_score >= 52.0
             ]
         intact_core_pool.sort(key=_core_dragon_key, reverse=True)
-        core_dragons = [c.model_copy(deep=True) for c in intact_core_pool[:10]]
+
+        # Reliable-Theme Co-Leading Dragon Echelon Builder (靠谱题材优先 + 每条主线 2-4 只真龙共进):
+        # 1) Reserve 3-4 co-leading dragons per reliable mainline theme (e.g. 空间龙 + 20cm先锋 + 容量中军 / 共进龙二龙三).
+        # 2) If all top 2-3 dragons of a reliable mainline are currently sealed/red-line/climax-tail, guarantee
+        #    inclusion of that theme's #1 intact buyable co-leader so actionable entries in reliable themes surface cleanly!
+        def _is_actionable_co_leader(c: StockCandidate) -> bool:
+            return (
+                c.buyable
+                and c.tradeability.verdict != "建议放弃"
+                and c.execution_playbook.priority_tier not in ("真龙观察(不追)", "情绪风向标", "放弃观望")
+                and not (c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴"))
+                and (c.theme_reliability_score > 43.0 or c.theme_reliability_score == 0.0)
+            )
+
+        max_core_slots = 12
+        selected_core: list[StockCandidate] = []
+        selected_codes: set[str] = set()
+
+        reliable_themes = [
+            t for t in theme_heats
+            if (t.is_mainline or t.reliability_score >= 70.0) and t.reliability_score >= 44.0
+        ]
+        for t_idx, th in enumerate(reliable_themes[:3]):
+            theme_members = [
+                c for c in intact_core_pool
+                if c.primary_theme_id == th.theme_id
+                and (c.theme_reliability_score > 43.0 or c.theme_reliability_score == 0.0)
+            ]
+            if not theme_members:
+                continue
+            theme_quota = 4 if (t_idx == 0 and th.is_mainline) else 3
+            picked_for_theme: list[StockCandidate] = []
+            for c in theme_members:
+                if c.code in selected_codes:
+                    continue
+                if len(picked_for_theme) >= theme_quota:
+                    break
+                # Reserve co-leaders with genuine dragon status (or top 2 of the reliable theme)
+                if len(picked_for_theme) < 2 or c.score.dragon_status_score >= 60.0 or c.theme_position_label.startswith("题材龙一"):
+                    picked_for_theme.append(c)
+                    selected_codes.add(c.code)
+
+            # Guarantee at least 1 actionable buyable co-leader inside each reliable mainline when one exists!
+            if not any(_is_actionable_co_leader(c) for c in picked_for_theme):
+                buyable_co = [
+                    c for c in theme_members
+                    if c.code not in selected_codes
+                    and _is_actionable_co_leader(c)
+                    and c.score.dragon_status_score >= 58.0
+                    and (c.theme_rank <= 4 or c.theme_position_label.startswith(("题材龙一", "核心前排")))
+                ]
+                if buyable_co:
+                    best_co = buyable_co[0]
+                    if len(picked_for_theme) >= theme_quota and len(picked_for_theme) >= 3:
+                        # Swap out the lowest-ranked non-buyable slot of this theme so quota stays tight
+                        removed = picked_for_theme.pop()
+                        selected_codes.discard(removed.code)
+                    picked_for_theme.append(best_co)
+                    selected_codes.add(best_co.code)
+
+            selected_core.extend(picked_for_theme)
+
+        # Fill remaining slots up to max_core_slots with top intact non-headwind dragons across all themes
+        for c in intact_core_pool:
+            if len(selected_core) >= max_core_slots:
+                break
+            if c.code in selected_codes:
+                continue
+            if 0.0 < c.theme_reliability_score <= 43.0:
+                continue
+            selected_core.append(c)
+            selected_codes.add(c.code)
+        if len(selected_core) < min(6, len(intact_core_pool)):
+            for c in intact_core_pool:
+                if len(selected_core) >= max_core_slots:
+                    break
+                if c.code not in selected_codes:
+                    selected_core.append(c)
+                    selected_codes.add(c.code)
+
+        selected_core.sort(key=_core_dragon_key, reverse=True)
+        core_dragons = [c.model_copy(deep=True) for c in selected_core[:max_core_slots]]
         core_dragon_code_set = {c.code for c in core_dragons}
 
         def _master_rank_key(c: StockCandidate) -> tuple[int, int, float]:
@@ -1927,6 +2048,11 @@ class TechLeaderScanner:
 
         # 11. Attach fast zero-cost baseline Catalyst & Authenticity Brief and persist rule purity anchors
         try:
+            from ashare_hunter.ai.stock_catalyst_analyst import (
+                analyze_stock_dragon_catalysts,
+                apply_dragon_brief_to_report,
+            )
+
             base_brief = analyze_stock_dragon_catalysts(
                 report=report,
                 llm_cfg=LlmConfig(enabled=False),

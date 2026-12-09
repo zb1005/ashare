@@ -324,6 +324,9 @@ class ThemeHeat(BaseModel):
     total_amount_yi: float = 0.0
     matched_boards: list[str] = Field(default_factory=list)
     top_stocks: list[str] = Field(default_factory=list)
+    co_dragon_count: int = 0                # 该题材共进真龙梯队总数（通常2-4只共同领涨）
+    buyable_dragon_count: int = 0           # 该题材共进真龙中当下可买数量
+    core_dragon_names: list[str] = Field(default_factory=list)  # 如 ["华丰科技·🔥主攻", "盛合晶微·🎯低吸", "电科网安·🔒封板"]
 
 
 class TechnicalMetrics(BaseModel):

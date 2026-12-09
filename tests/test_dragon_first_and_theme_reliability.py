@@ -515,3 +515,80 @@ def test_overextended_core_dragon_preserved_and_take_profit_above_buy_zone() -> 
     assert "MA5" in core_map["000158"].dragon_roadmap
     assert "已入买区" not in core_map["000158"].dragon_roadmap
 
+
+def test_roadmap_tradeability_check_label_no_crash_and_theme_co_dragons() -> None:
+    """Regression: TradeabilityCheck uses .label (never .name), and ThemeHeat summarizes 2-4 co-leading dragons per reliable theme."""
+    from ashare_hunter.models import TradeabilityCheck
+
+    # 1. Dragon hitting branch #5.5 (verdict=建议放弃, not limit-up/climax/red-line) WITH real TradeabilityCheck entries
+    blocked_dragon = _build_cand(
+        "600701", "赔率暂缺龙", ds=81.0, verdict="建议放弃", tier="放弃观望", buyable=True, pct_chg=5.8
+    )
+    blocked_dragon.tradeability.checks = [
+        TradeabilityCheck(label="盈亏比校验", status="fail", detail="上方60日套牢峰近，盈亏比仅0.7x", impact=-12.0),
+    ]
+    sealed_co1 = _build_cand(
+        "002268", "封板共进龙1", ds=90.0, verdict="仅作情绪锚", tier="情绪风向标", buyable=False, is_limit_up=True, pct_chg=10.0
+    )
+    buyable_co2 = _build_cand(
+        "688629", "低吸共进龙2", ds=85.0, theme_pos="核心前排(龙二)", verdict="优选可做", tier="A级优选执行", buyable=True, pct_chg=-1.5
+    )
+    buyable_co3 = _build_cand(
+        "688820", "回踩共进龙3", ds=82.0, theme_pos="核心前排(龙三)", verdict="谨慎试错", tier="B级轻仓试错", buyable=True, pct_chg=-0.6
+    )
+
+    sent = MarketSentiment(
+        score=68.0, stage="发酵期", position_advice="5成", summary="发酵",
+        action_gate=MarketActionGate(gate_level="积极进攻", gate_color="green", max_total_position_pct=60),
+    )
+    themes = [
+        ThemeHeat(
+            theme_id="huawei",
+            theme_name="华为生态",
+            heat_score=86.0,
+            reliability_score=92.0,
+            reliability_grade="🟢 强顺风硬主线",
+            is_mainline=True,
+            zt_count=6,
+        ),
+    ]
+    rep = ScanReport(
+        report_id="r_codragons",
+        generated_at="2026-12-09 11:30:00",
+        trade_date="2026-12-09",
+        session=SessionType.MIDDAY,
+        session_label="午盘扫描",
+        data_source="mock",
+        sentiment=sent,
+        themes=themes,
+        core_dragons=[
+            sealed_co1.model_copy(deep=True),
+            buyable_co2.model_copy(deep=True),
+            buyable_co3.model_copy(deep=True),
+            blocked_dragon.model_copy(deep=True),
+        ],
+        buyable_picks=[buyable_co2, buyable_co3, blocked_dragon],
+        benchmarks=[sealed_co1.model_copy(deep=True)],
+    )
+    reconcile_unified_identity_and_t1_action(rep)
+
+    # Confirm zero crash and exact .label detail in why_not_buy_now
+    by_code = {c.code: c for c in rep.core_dragons}
+    assert "盈亏比校验" in by_code["600701"].why_not_buy_now
+    assert "已入买区" not in by_code["600701"].dragon_roadmap
+
+    # Confirm co-leading dragons #2 and #3 in reliable theme both get 👑 主线共进龙 & 👑 共识真龙·当下可买
+    assert by_code["688629"].unified_identity == "👑 主线共进龙"
+    assert by_code["688629"].dragon_buy_tier == "👑 共识真龙·当下可买"
+    assert by_code["688629"].t1_action == "🔥 今日主攻"
+    assert by_code["688820"].dragon_buy_tier == "👑 共识真龙·当下可买"
+    assert by_code["688820"].t1_action == "🎯 等回踩低吸"
+
+    # Confirm ThemeHeat summarizes the multi-dragon echelon cleanly
+    hw = rep.themes[0]
+    assert hw.co_dragon_count == 4
+    assert hw.buyable_dragon_count == 2
+    assert any("低吸共进龙2" in x and "主攻" in x for x in hw.core_dragon_names)
+    assert any("封板共进龙1" in x for x in hw.core_dragon_names)
+
+

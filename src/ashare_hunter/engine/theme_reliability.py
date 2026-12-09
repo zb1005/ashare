@@ -586,26 +586,46 @@ def evaluate_theme_macro_reliability(
             reason = "宏观面中性，重点跟踪 5/20 日资金持续性与前排真龙强度"
         item.macro_tailwind_reason = reason
 
-        # Bounded heat_score calibration only when a clear macro tailwind/headwind is active
-        if adjust_heat_score and abs(m_delta) >= 4.0:
-            heat_nudge = _clamp(m_delta * 0.35, -7.0, 7.0)
+        # Bounded heat_score calibration when a clear macro tailwind/headwind is active
+        if adjust_heat_score and abs(m_delta) >= 3.0:
+            heat_nudge = _clamp(m_delta * 0.45, -10.0, 10.0)
             item.heat_score = round(_clamp(item.heat_score + heat_nudge, 0.0, 100.0), 1)
 
-    if adjust_heat_score and any(abs(d) >= 4.0 for d in theme_deltas.values()):
-        themes.sort(key=lambda h: h.heat_score, reverse=True)
+    if adjust_heat_score:
+        # Reliable themes matter MORE than noisy 1-day heat spikes:
+        # rank themes by 62% heat_score + 38% reliability_score so hard-logic mainlines anchor the board.
+        themes.sort(
+            key=lambda h: (
+                0 if h.reliability_score < 44.0 else 1,
+                h.heat_score * 0.62 + h.reliability_score * 0.38,
+                h.reliability_score,
+            ),
+            reverse=True,
+        )
         for item in themes:
             item.is_mainline = False
         for idx, item in enumerate(themes):
+            is_headwind = item.reliability_score < 44.0
+            is_hard_tailwind = item.reliability_score >= 74.0
             has_today_cluster = (item.zt_count >= 2 or item.strong_count >= 4)
             has_multiday_cluster = (
-                item.zt_count_10d >= 8 and item.multiday_heat_score >= 52.0 and item.avg_pct_chg > -2.5
+                item.zt_count_10d >= 6 and item.multiday_heat_score >= 48.0 and item.avg_pct_chg > -3.0
             )
-            if idx < 2 and item.heat_score >= 44.0 and (has_today_cluster or has_multiday_cluster):
+            if is_headwind:
+                # Macro-headwind themes cannot take mainline slots unless self-verified by massive breadth
+                if idx < 2 and item.heat_score >= 70.0 and item.zt_count >= 5:
+                    item.is_mainline = True
+                continue
+            if idx < 2 and (
+                (item.heat_score >= 44.0 and (has_today_cluster or has_multiday_cluster))
+                or (is_hard_tailwind and item.heat_score >= 38.0 and (has_today_cluster or has_multiday_cluster or item.avg_ret_20d_pct >= 3.0))
+            ):
                 item.is_mainline = True
             elif idx == 0 and item.heat_score >= 40.0 and (
                 item.zt_count >= 3
                 or item.strong_count >= 5
-                or (item.zt_count_10d >= 10 and item.avg_pct_chg > -2.0)
+                or (item.zt_count_10d >= 8 and item.avg_pct_chg > -2.5)
+                or is_hard_tailwind
             ):
                 item.is_mainline = True
 

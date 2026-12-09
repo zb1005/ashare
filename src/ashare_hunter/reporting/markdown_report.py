@@ -58,19 +58,19 @@ def render_markdown_report(report: ScanReport) -> str:
     if report.macro_backdrop_summary:
         lines.append(f"> 🌍 **当前宏观顺逆风定调**：{report.macro_backdrop_summary}")
         lines.append("")
-    lines.append("| 科技主线 | 热度分 | 宏观可靠性 | 状态 | 涨停数 | 强势股(≥5%) | 平均涨幅 | 代表标的 |")
+    lines.append("| 科技主线 | 热度分 | 宏观可靠性 | 状态 | 涨停数 | 强势股(≥5%) | 平均涨幅 | 共进真龙梯队 / 代表标的 |")
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
     for t in report.themes:
         flag = "主线共振" if t.is_mainline else "轮动跟踪"
-        reps = "、".join(t.top_stocks[:3]) if t.top_stocks else "-"
+        reps = " / ".join(t.core_dragon_names[:4]) if t.core_dragon_names else ("、".join(t.top_stocks[:3]) if t.top_stocks else "-")
         lines.append(
             f"| **{t.theme_name}** | **{t.heat_score:.1f}** | {t.reliability_grade} ({t.reliability_score:.0f}) | {flag} | {t.zt_count} | {t.strong_count} | "
             f"{t.avg_pct_chg:+.2f}% | {reps} |"
         )
 
     if report.core_dragons:
-        lines.extend(["", "## 三（续）、👑 真龙共识池与专属上车路线图（能买龙就买龙）", ""])
-        for i, cd in enumerate(report.core_dragons[:10], 1):
+        lines.extend(["", "## 三（续）、👑 靠谱主线共进真龙池与专属上车路线图（能买龙就买龙）", ""])
+        for i, cd in enumerate(report.core_dragons[:12], 1):
             lines.append(
                 f"{i}. **{cd.name}** (`{cd.code}`) — `{cd.dragon_buy_tier or cd.unified_identity}` | "
                 f"{cd.primary_theme_name} · `{cd.supply_chain_tag or '泛科技链'}` {cd.theme_reliability_label} | "
