@@ -303,11 +303,17 @@ class ThemeHeat(BaseModel):
     theme_name: str
     description: str = ""
     heat_score: float = 0.0
+    multiday_heat_score: float = 0.0        # 近5–10日多日持续发酵底蕴分 (0-100)
+    today_heat_score: float = 0.0           # 当日瞬时盘面热度分 (0-100)
     is_mainline: bool = False
     zt_count: int = 0
+    zt_count_10d: int = 0                   # 近10个交易日累计涨停家次
     strong_count: int = 0
     candidate_count: int = 0
     avg_pct_chg: float = 0.0
+    avg_ret_5d_pct: float = 0.0             # 成员股近5日均涨幅 (%)
+    avg_ret_20d_pct: float = 0.0            # 成员股近20日均涨幅 (%)
+    amt_5d_share_pct: float = 0.0           # 近5日成交额在科技主线中的占比 (%)
     total_amount_yi: float = 0.0
     matched_boards: list[str] = Field(default_factory=list)
     top_stocks: list[str] = Field(default_factory=list)
@@ -328,6 +334,14 @@ class TechnicalMetrics(BaseModel):
     ret_5d_pct: float = 0.0
     ret_20d_pct: float = 0.0
     rps_vs_tech_pct: float = 0.0
+    rps_5d_pct: float = 0.0                 # 5日相对双创科技指数真实超额收益 (%)
+    rps_10d_pct: float = 0.0                # 10日相对双创科技指数真实超额收益 (%)
+    rps_20d_pct: float = 0.0                # 20日相对双创科技指数真实超额收益 (%)
+    days_above_ma10_20d: int = 0            # 近20个交易日站稳MA10的天数（趋势持久性）
+    amt_20d_avg_yi: float = 0.0             # 近20日日均成交额（亿元）
+    amt_5d_to_20d_ratio: float = 1.0        # 近5日均额 / 近20日均额 持续放量堆量倍比
+    strong_days_10d: int = 0                # 近10日大阳/强势领涨天数
+    resilience_days_10d: int = 0            # 近10日指数下跌却逆势抗跌/收红天数
     atr14_pct: float = 0.0          # 14日真实波幅占比(%)，用于策略×波动率分层动态止损
     is_new_high_20d: bool = False
     is_new_high_60d: bool = False
@@ -350,7 +364,14 @@ class ScoreBreakdown(BaseModel):
     rally_pioneer_part: float = 0.0
     rally_trend_part: float = 0.0
 
-    dragon_status_score: float = 0.0   # 慢变量龙头底蕴分 (0-100)：近5-20日多日身位+超额主升+5日均额容量+趋势结构，盘中极稳
+    dragon_status_score: float = 0.0   # 6维多日真龙共识分 (0-100)：90%慢变量多日共识 + 10%当日健康度，情绪范式自适应
+    dragon_regime_mode: str = ""       # 当前情绪范式：空间连板顺风 / 趋势中军抱团 / 冰点退潮抗跌 / 均衡主升
+    multi_rps_score: float = 0.0       # 维度1：5/10/20日超额主升 + MA10趋势持久度
+    capital_dom_score: float = 0.0     # 维度2：5日均额 + 5日/20日堆量 + 主线吸金占比
+    space_resilience_score: float = 0.0 # 维度3：10日空间身位 + 抗跌韧性 + 活跃基因
+    seat_quality_score: float = 0.0    # 维度4：龙虎榜机构/游资席位与换手质量
+    purity_catalyst_score: float = 0.0 # 维度5：产业正宗度与跨日催化锚
+    today_health_score: float = 0.0    # 维度6：当日健康度校验（防核按钮，仅占10%权重）
     theme_resonance_score: float = 0.0
     buyability_score: float = 0.0
     risk_penalty: float = 0.0
@@ -524,15 +545,19 @@ class StockCandidate(BaseModel):
     continuity_tag: str = ""        # 如 "跨3日主线核心 · 当日留存" / "核心留存(连续2次)" / "盘中新晋"
     max_lbc_5d: int = 0             # 近5个交易日最高连板高度（休整日仍保留真实空间身位）
     zt_days_5d: int = 0             # 近5个交易日涨停天数
+    max_lbc_10d: int = 0            # 近10个交易日最高连板高度
+    zt_days_10d: int = 0            # 近10个交易日累计涨停天数
+    theme_amt_share_pct: float = 0.0 # 该股近5日均额占所属主线核心成交比例 (%)
     multi_day_days: int = 1         # 近5个交易日跨日留存天数
 
-    # Unified Single-Source-of-Truth T+1 Identity & Daily Focus Lock
+    # Unified Single-Source-of-Truth T+1 Identity & Decoupled Intraday Action State
     unified_identity: str = ""      # 👑 主线真龙 / ⚡ 20cm弹性核心 / 🛡️ 容量中军 / 👀 情绪风向标 / 👀 前排备选 / 🚫 后排跟风 / 🚫 蹭概念杂毛
+    intraday_status: str = ""       # 解耦实时状态：🔥 已入买区 / 🎯 偏高待回踩 / 💧 分歧洗盘盯MA5 / 🔒 已封板(主线锚) / ⏳ 等待确认 / 💀 破位退潮
     t1_action: str = ""             # 🔥 今日主攻 / 🎯 等回踩低吸 / 👀 只看不买(风向标) / 🚫 淘汰回避
     t1_trigger_summary: str = ""    # 一句话买点触发价/距离/条件（不再全是"谨慎试错"）
     t1_next_day_exit: str = ""      # T+1 明日兑现与硬止损铁律（买入前就写清明天怎么卖）
-    focus_locked: bool = False      # 是否被纳入当日核心焦点锁（防盘中刷新TOP3跳来跳去）
-    focus_lock_note: str = ""       # 如 "📌 手动锁定" / "🔒 当日焦点锁定" / "🚀 强势接棒(+12分)"
+    focus_locked: bool = False      # 是否被用户手动收藏置顶（不再依赖人为自动硬锁）
+    focus_lock_note: str = ""       # 如 "📌 手动置顶" / "👑 多日真龙共识"
 
 
 class LadderTier(BaseModel):
@@ -550,6 +575,7 @@ class ScanReport(BaseModel):
     indices: list[IndexQuote] = Field(default_factory=list)
     sentiment: MarketSentiment
     themes: list[ThemeHeat] = Field(default_factory=list)
+    core_dragons: list[StockCandidate] = Field(default_factory=list)  # 多日共识科技真龙池（身份与买点解耦，全天稳态）
     buyable_picks: list[StockCandidate] = Field(default_factory=list)
     popularity_leaders: list[StockCandidate] = Field(default_factory=list)
     rally_leaders: list[StockCandidate] = Field(default_factory=list)
@@ -559,6 +585,7 @@ class ScanReport(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     stats: dict[str, Any] = Field(default_factory=dict)
     dragon_brief: StockDragonBrief | None = None
+    dragon_regime_label: str = ""   # 当前情绪周期匹配的真龙范式说明（如 趋势中军抱团 / 空间连板顺风）
     t1_window_hint: str = ""        # A股 T+1 时段纪律提示（09:30防冲动 / 14:30黄金尾盘确认等）
     etf_synergy_hint: str = ""      # 当个股主攻=0时联动展示ETF波段可做机会提示
-    locked_focus_codes: list[str] = Field(default_factory=list)  # 当日核心锁定TOP3代码列表
+    locked_focus_codes: list[str] = Field(default_factory=list)  # 手动置顶或核心焦点代码列表

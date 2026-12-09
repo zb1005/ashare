@@ -8,14 +8,19 @@ from ashare_hunter.ai.stock_catalyst_analyst import analyze_stock_dragon_catalys
 from ashare_hunter.config import LlmConfig, StrategyConfig
 from ashare_hunter.data.base import DataProvider
 from ashare_hunter.engine.buy_planner import build_execution_playbook, build_volume_guide, plan_trade_action
-from ashare_hunter.engine.leader_scorer import score_candidate
+from ashare_hunter.engine.leader_scorer import resolve_dragon_regime, score_candidate
 from ashare_hunter.engine.market_mood import build_market_action_gate, evaluate_market_sentiment
 from ashare_hunter.engine.technicals import (
     compute_technical_metrics,
     compute_volume_profile,
     estimate_stock_intraday_vol_scale,
 )
-from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
+from ashare_hunter.engine.theme_radar import (
+    ThemeMatchResult,
+    compute_theme_heat,
+    enrich_theme_heat_with_multiday_consensus,
+    match_stock_themes,
+)
 from ashare_hunter.engine.tradeability import assess_tradeability
 from ashare_hunter.models import (
     BoardType,
@@ -75,15 +80,21 @@ def assign_theme_echelon(
             return False
         return True
 
+    def _hist_lbc(m: dict[str, Any]) -> int:
+        return max(int(m.get("max_lbc_5d") or 0), int(m.get("max_lbc_10d") or 0))
+
+    def _hist_zt_days(m: dict[str, Any]) -> int:
+        return max(int(m.get("zt_days_5d") or 0), int(m.get("zt_days_10d") or 0))
+
     for _, members in by_theme.items():
         crowned: dict[str, str] = {}
 
-        # Crown 1: 空间身位龙一 (today's ZT leader OR intact 5-day multi-board dragon resting on trend!)
+        # Crown 1: 空间身位龙一 (today's ZT leader OR intact 10-day multi-board dragon resting on trend!)
         space_pool = [
             m for m in members
             if (m["quote"].is_limit_up or m["zt_item"] is not None)
             or (
-                (int(m.get("max_lbc_5d") or 0) >= 2 or int(m.get("zt_days_5d") or 0) >= 2)
+                (_hist_lbc(m) >= 2 or _hist_zt_days(m) >= 2)
                 and _is_intact(m)
             )
         ]
@@ -91,7 +102,7 @@ def assign_theme_echelon(
             def _space_key(m: dict[str, Any]) -> tuple[int, int, float, int, float]:
                 is_zt_today = 1 if (m["quote"].is_limit_up or m["zt_item"] is not None) else 0
                 today_lbc = m["zt_item"].limit_up_days if m["zt_item"] else (1 if m["quote"].is_limit_up else 0)
-                hist_lbc = int(m.get("max_lbc_5d") or 0)
+                hist_lbc = _hist_lbc(m)
                 eff_h = max(today_lbc, hist_lbc if _is_intact(m) else 0)
                 return (
                     eff_h,
@@ -104,12 +115,12 @@ def assign_theme_echelon(
             space_king = max(space_pool, key=_space_key)
             crowned[space_king["code"]] = "题材龙一 · 空间身位"
 
-        # Crown 2: 20cm弹性先锋龙一 (anchored on multi-day dragon status + 5d/20d trend, not just 1-minute +7% wiggle)
+        # Crown 2: 20cm弹性先锋龙一 (anchored on multi-day dragon status + 5d/20d trend)
         pioneer_20_pool = []
         for m in members:
             if m["code"] in crowned or m["quote"].board not in (BoardType.CHINEXT, BoardType.STAR):
                 continue
-            if not _is_intact(m) or m["quote"].pct_chg <= -4.5:
+            if not _is_intact(m) or m["quote"].pct_chg <= -4.8:
                 continue
             tech = m.get("tech")
             ret5 = getattr(tech, "ret_5d_pct", 0.0) if tech else 0.0
@@ -121,7 +132,7 @@ def assign_theme_echelon(
                 or m["quote"].pct_chg >= 7.0
                 or ret5 >= 12.0
                 or ret20 >= 25.0
-                or int(m.get("max_lbc_5d") or 0) >= 1
+                or _hist_lbc(m) >= 1
             )
             if strong_20_cred and max(d_sc, m["score"].composite_score) >= 62.0:
                 pioneer_20_pool.append(m)
@@ -131,7 +142,7 @@ def assign_theme_echelon(
                 pioneer_20_pool,
                 key=lambda m: (
                     1 if (m["quote"].is_limit_up or m["zt_item"] is not None) else 0,
-                    _dragon_score(m) * 0.65 + m["score"].composite_score * 0.35,
+                    _dragon_score(m) * 0.72 + m["score"].composite_score * 0.28,
                     m["quote"].pct_chg,
                 ),
             )
@@ -143,12 +154,12 @@ def assign_theme_echelon(
             m for m in members
             if m["code"] not in crowned
             and _is_intact(m)
-            and m["quote"].pct_chg >= -3.5
+            and m["quote"].pct_chg >= -4.2
             and _stable_amt(m) >= cap_min
             and (
                 m["quote"].pct_chg >= 1.5
-                or float(m.get("avg_5d_amount_yi") or 0.0) >= 35.0
-                or _dragon_score(m) >= 68.0
+                or float(m.get("avg_5d_amount_yi") or 0.0) >= 30.0
+                or _dragon_score(m) >= 66.0
             )
             and max(_dragon_score(m), m["score"].composite_score) >= 60.0
         ]
@@ -163,7 +174,7 @@ def assign_theme_echelon(
         if not crowned and members:
             top1 = max(
                 members,
-                key=lambda m: (_dragon_score(m) * 0.60 + m["score"].composite_score * 0.40, _stable_amt(m)),
+                key=lambda m: (_dragon_score(m) * 0.72 + m["score"].composite_score * 0.28, _stable_amt(m)),
             )
             if _is_intact(top1) and max(_dragon_score(top1), top1["score"].composite_score) >= 60.0:
                 crowned[top1["code"]] = "题材龙一 · 领涨核心"
@@ -177,9 +188,9 @@ def assign_theme_echelon(
                 1 if (m["quote"].is_limit_up or m["zt_item"] is not None) else 0,
                 max(
                     m["zt_item"].limit_up_days if m["zt_item"] else 0,
-                    int(m.get("max_lbc_5d") or 0) if _is_intact(m) else 0,
+                    _hist_lbc(m) if _is_intact(m) else 0,
                 ),
-                _dragon_score(m) * 0.55 + m["score"].composite_score * 0.45,
+                _dragon_score(m) * 0.70 + m["score"].composite_score * 0.30,
                 _stable_amt(m),
                 m["quote"].pct_chg,
             ),
@@ -197,7 +208,7 @@ def assign_theme_echelon(
             pop_item = m.get("pop_item")
             pop_rank = pop_item.rank if pop_item else 999
             s_amt = _stable_amt(m)
-            hist_h = int(m.get("max_lbc_5d") or 0) if _is_intact(m) else 0
+            hist_h = _hist_lbc(m) if _is_intact(m) else 0
 
             if rank == 1:
                 lbl = "核心前排(领涨)" if (max(d_sc, comp) >= 58.0 or q.pct_chg >= 2.0) else "后排跟风(慎追)"
@@ -207,12 +218,12 @@ def assign_theme_echelon(
                 else:
                     lbl = "核心前排(龙二)"
             elif rank == 3:
-                if len(members) >= 4 and not is_zt and hist_h < 2 and q.pct_chg < 3.0 and pop_rank > 30 and s_amt < 15.0:
+                if len(members) >= 4 and not is_zt and hist_h < 2 and d_sc < 66.0 and q.pct_chg < 3.0 and pop_rank > 30 and s_amt < 15.0:
                     lbl = "后排跟风(慎追)"
                 else:
                     lbl = "核心前排(龙三)"
             else:
-                if pop_rank <= 15 or hist_h >= 2 or (s_amt >= 30.0 and d_sc >= 66.0 and _is_intact(m)):
+                if pop_rank <= 15 or hist_h >= 2 or (s_amt >= 28.0 and d_sc >= 66.0 and _is_intact(m)):
                     lbl = "核心前排(人气/容量)"
                 else:
                     lbl = "后排跟风(慎追)"
@@ -298,8 +309,50 @@ def _format_t1_trigger_and_exit(c: StockCandidate) -> tuple[str, str]:
     return trig[:100], exit_rule
 
 
+def _compute_intraday_status(
+    c: StockCandidate,
+    *,
+    is_buzzword: bool,
+    is_falsified: bool,
+    is_distributing: bool,
+    is_climax_tail: bool,
+) -> str:
+    """Compute decoupled fast intraday trading state independent of slow multi-day dragon identity."""
+    if is_buzzword or is_falsified:
+        return "🚫 逻辑淘汰"
+    is_broken = (
+        is_distributing
+        or (c.tech.ma10 > 0 and c.price < c.tech.ma10 * 0.96)
+        or (c.pct_chg <= -7.5)
+    )
+    if is_broken:
+        return "💀 破位退潮"
+    if c.is_limit_up:
+        return "🔒 已封板(主线锚)"
+    if is_climax_tail:
+        return "⚡ 加速偏高(不追)"
+
+    pb = c.execution_playbook
+    p = max(c.price, 0.01)
+    lo, hi = pb.buy_zone_low, pb.buy_zone_high
+
+    if c.t1_action in ("🔥 今日主攻", "🎯 等回踩低吸"):
+        if c.pct_chg <= -1.2 or c.buy_strategy == "真龙分歧低吸" or c.tech.vwap_diff_pct < -0.8:
+            return "💧 分歧洗盘盯MA5"
+        if lo > 0 and hi >= lo:
+            if lo <= p <= hi:
+                return "🔥 已入买区"
+            if p > hi * 1.002:
+                return "🎯 偏高待回踩"
+            return "💧 分歧洗盘盯MA5"
+        return "⏳ 等待确认"
+    if c.tradeability.regulation_risk == "红线警戒" or (c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴")):
+        return "⚠️ 红线/席位警示(不追)"
+    return "👀 观察跟踪"
+
+
 def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
-    """Single-Source-of-Truth reconciliation pass eliminating all contradictory tags and setting 4-tier T+1 actions."""
+    """Single-Source-of-Truth reconciliation pass eliminating all contradictory tags, setting 4-tier T+1 actions & decoupled intraday_status."""
     gate = report.sentiment.action_gate
     is_red_gate = gate.gate_color == "red"
     attack_assigned = 0
@@ -379,7 +432,25 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
         else:
             c.t1_action = "🎯 等回踩低吸"
 
+        # 3. Decoupled fast intraday status (slow dragon identity never flickers when live price moves)
+        c.intraday_status = _compute_intraday_status(
+            c,
+            is_buzzword=is_buzzword,
+            is_falsified=is_falsified,
+            is_distributing=is_distributing,
+            is_climax_tail=is_climax_tail,
+        )
         c.t1_trigger_summary, c.t1_next_day_exit = _format_t1_trigger_and_exit(c)
+
+    def _copy_reconciled(dst: StockCandidate, src: StockCandidate) -> None:
+        dst.unified_identity = src.unified_identity
+        dst.intraday_status = src.intraday_status
+        dst.leader_role = src.leader_role
+        dst.theme_position_label = src.theme_position_label
+        dst.tradeability.theme_position_label = src.tradeability.theme_position_label
+        dst.t1_action = src.t1_action
+        dst.t1_trigger_summary = src.t1_trigger_summary
+        dst.t1_next_day_exit = src.t1_next_day_exit
 
     # Reconcile buyable_picks in priority order first so 🔥 今日主攻 goes to the top 0-2 picks
     by_code: dict[str, StockCandidate] = {}
@@ -387,40 +458,32 @@ def reconcile_unified_identity_and_t1_action(report: ScanReport) -> ScanReport:
         _reconcile_one(c, allow_attack=True)
         by_code[c.code] = c
 
-    # Mirror reconciled identity/action to benchmarks & sub-lists
-    for c in report.benchmarks:
-        if c.code in by_code:
-            src = by_code[c.code]
-            c.unified_identity = src.unified_identity
-            c.leader_role = src.leader_role
-            c.theme_position_label = src.theme_position_label
-            c.tradeability.theme_position_label = src.tradeability.theme_position_label
-            c.t1_action = src.t1_action
-            c.t1_trigger_summary = src.t1_trigger_summary
-            c.t1_next_day_exit = src.t1_next_day_exit
-        else:
-            _reconcile_one(c, allow_attack=False)
-            by_code[c.code] = c
-
-    for pool in (report.popularity_leaders, report.rally_leaders):
+    # Mirror reconciled identity/action/intraday_status to benchmarks, core_dragons & sub-lists
+    for pool in (report.benchmarks, report.core_dragons, report.popularity_leaders, report.rally_leaders):
         for c in pool:
             src = by_code.get(c.code)
             if src is not None:
-                c.unified_identity = src.unified_identity
-                c.leader_role = src.leader_role
-                c.theme_position_label = src.theme_position_label
-                c.tradeability.theme_position_label = src.tradeability.theme_position_label
-                c.t1_action = src.t1_action
-                c.t1_trigger_summary = src.t1_trigger_summary
-                c.t1_next_day_exit = src.t1_next_day_exit
+                _copy_reconciled(c, src)
             else:
                 _reconcile_one(c, allow_attack=False)
+                by_code[c.code] = c
+
+    # Filter out buzzwords / falsified / broken stocks from core_dragons after catalyst reconciliation
+    if report.core_dragons:
+        cleaned_core = [
+            c for c in report.core_dragons
+            if c.unified_identity not in ("🚫 蹭概念杂毛", "🚫 后排跟风")
+            and c.intraday_status not in ("🚫 逻辑淘汰", "💀 破位退潮")
+        ]
+        if cleaned_core:
+            report.core_dragons = cleaned_core
 
     # Update report stats & T+1 window hint
     report.stats["t1_attack_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🔥 今日主攻")
     report.stats["t1_dip_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🎯 等回踩低吸")
     report.stats["t1_watch_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "👀 只看不买(风向标)")
     report.stats["t1_avoid_count"] = sum(1 for c in report.buyable_picks if c.t1_action == "🚫 淘汰回避")
+    report.stats["core_dragons_total"] = len(report.core_dragons)
     report.t1_window_hint = build_t1_window_hint(
         report.session, gate.gate_color, report.stats["t1_attack_count"]
     )
@@ -433,15 +496,15 @@ def apply_daily_focus_lock_to_report(
     master_scores: dict[str, float] | None = None,
     *,
     save_lock: bool = True,
+    manual_only: bool = False,
 ) -> ScanReport:
-    """Keep TOP 3 Focus Cards rock-steady across intraday rescans using SQLite daily_focus_locks.
+    """Order TOP 3 Focus Cards with optional manual user pins (`📌 手动置顶`).
 
-    Rules:
-      1. Manual pinned codes (`📌 手动锁定`) always stay in TOP 3 if present in the report.
-      2. Previously auto-locked incumbents stay pinned in TOP 3 UNLESS:
-         - They are broken/hard-vetoed (`🚫 淘汰回避` / `建议放弃` / intraday plunge <= -5.5%), OR
-         - A non-locked clean challenger beats the incumbent's master score by >= +10.0 points (`🚀 强势接棒`).
-      3. Remaining TOP 3 slots are filled with highest-ranked clean picks (`🔥 今日主攻` first, then `🎯 等回踩低吸`).
+    When `manual_only=True` (default in run_scan):
+      - No artificial auto-locking! Organic stability comes from the 6-dimension multi-day consensus engine.
+      - User's manual pins (`📌 手动置顶`) stay at the front; remaining TOP 3 slots use pure multi-day consensus ranking.
+    When `manual_only=False` (backward-compatible legacy hysteresis mode):
+      - Previously auto-locked incumbents stay pinned unless broken/hard-vetoed or overtaken by >= +10.0 pts.
     """
     if not report.buyable_picks:
         report.locked_focus_codes = []
@@ -451,9 +514,9 @@ def apply_daily_focus_lock_to_report(
         if master_scores and c.code in master_scores:
             return master_scores[c.code]
         return (
-            c.score.dragon_status_score * 0.38
-            + c.score.composite_score * 0.32
-            + c.tradeability.win_rate_score * 0.30
+            c.score.dragon_status_score * 0.56
+            + c.score.composite_score * 0.22
+            + c.tradeability.win_rate_score * 0.22
         )
 
     def _is_clean_focus(c: StockCandidate) -> bool:
@@ -472,12 +535,10 @@ def apply_daily_focus_lock_to_report(
     manual_codes: list[str] = list(lock_state.get("manual_codes") or [])
 
     pick_map = {c.code: c for c in report.buyable_picks}
-    # Clear old flags before recalculating
     for c in report.buyable_picks:
         c.focus_locked = False
         c.focus_lock_note = ""
 
-    # Sort clean candidates so 🔥 今日主攻 ranks ahead of 🎯 等回踩低吸
     action_rank = {"🔥 今日主攻": 3, "🎯 等回踩低吸": 2, "👀 只看不买(风向标)": 1, "🚫 淘汰回避": 0}
     ordered_pool = sorted(
         report.buyable_picks,
@@ -485,8 +546,38 @@ def apply_daily_focus_lock_to_report(
         reverse=True,
     )
 
+    if manual_only:
+        pinned_codes: list[str] = []
+        notes: dict[str, str] = {}
+        for code in manual_codes:
+            if code in pick_map and code not in pinned_codes and len(pinned_codes) < 3:
+                pinned_codes.append(code)
+                notes[code] = "📌 手动锁定"
+
+        pinned_cands: list[StockCandidate] = []
+        for code in pinned_codes:
+            c = pick_map[code]
+            c.focus_locked = True
+            c.focus_lock_note = "📌 手动锁定"
+            pinned_cands.append(c)
+
+        rest_cands = [c for c in ordered_pool if c.code not in set(pinned_codes)]
+        # Label organic TOP 3 slots clearly without artificial lock
+        organic_slots = max(0, 3 - len(pinned_cands))
+        for c in rest_cands[:organic_slots]:
+            if _is_clean_focus(c):
+                c.focus_lock_note = "👑 多日真龙共识"
+
+        report.buyable_picks = pinned_cands + rest_cands
+        report.locked_focus_codes = pinned_codes
+
+        if save_lock and db is not None:
+            clean_manual = [code for code in manual_codes if code in pick_map]
+            db.save_daily_focus_lock(report.trade_date, report.data_source, clean_manual, clean_manual, notes)
+        return report
+
     locked: list[str] = []
-    notes: dict[str, str] = {}
+    notes = {}
 
     # 1. Manual pins always take priority (up to 3)
     for code in manual_codes:
@@ -509,7 +600,6 @@ def apply_daily_focus_lock_to_report(
             break
         inc = pick_map[code]
         inc_score = _score_of(inc)
-        # Check if a challenger decisively overtakes by >= +10.0 pts (or upgrades to 🔥 今日主攻 while incumbent is not)
         takeover = None
         for ch in challengers:
             ch_score = _score_of(ch)
@@ -536,7 +626,6 @@ def apply_daily_focus_lock_to_report(
             locked.append(c.code)
             notes[c.code] = "🔒 当日焦点锁定"
 
-    # Reorder report.buyable_picks so locked TOP 3 sit cleanly at the front, followed by remaining ordered_pool
     locked_cands: list[StockCandidate] = []
     for code in locked:
         c = pick_map[code]
@@ -689,7 +778,7 @@ class TechLeaderScanner:
                         continue
                     prev_same_day_scans += 1
                     seen_in_rep: set[str] = set()
-                    for c in list(rep.buyable_picks[:8]) + list(rep.benchmarks[:4]):
+                    for c in list(rep.core_dragons[:8]) + list(rep.buyable_picks[:8]) + list(rep.benchmarks[:4]):
                         if c.code not in seen_in_rep:
                             same_day_counts[c.code] += 1
                             seen_in_rep.add(c.code)
@@ -704,7 +793,7 @@ class TechLeaderScanner:
                     if rep is None:
                         continue
                     prior_date_rep_cnt[r_date] += 1
-                    for c in list(rep.buyable_picks[:8]) + list(rep.benchmarks[:4]):
+                    for c in list(rep.core_dragons[:8]) + list(rep.buyable_picks[:8]) + list(rep.benchmarks[:4]):
                         prior_dates_by_code[c.code].add(r_date)
         except Exception:
             return {}, {}, 0
@@ -880,24 +969,32 @@ class TechLeaderScanner:
                 continue
             tech_pool_codes.append(code)
 
-        # Prioritize top 70 tech stocks using SLOW multi-day dragon identity + capacity anchors + damped today activity
+        # Prioritize top 85 tech stocks using SLOW multi-day 10d dragon history + capacity anchors + damped today activity
         def _prelim_rank(code: str) -> float:
             q = snapshot.quotes[code]
             p = pop_map.get(code)
             zt5 = recent_zt_5d.get(code) or {}
-            hist_lbc = max(zt_map[code].limit_up_days if code in zt_map else 0, int(zt5.get("max_lbc_5d") or 0))
-            hist_days = max(1 if code in zt_map else 0, int(zt5.get("zt_days_5d") or 0))
+            hist_lbc = max(
+                zt_map[code].limit_up_days if code in zt_map else 0,
+                int(zt5.get("max_lbc_5d") or 0),
+                int(zt5.get("max_lbc_10d") or 0),
+            )
+            hist_days = max(
+                1 if code in zt_map else 0,
+                int(zt5.get("zt_days_5d") or 0),
+                int(zt5.get("zt_days_10d") or 0),
+            )
 
-            hist_b = min(hist_lbc * 15.0 + hist_days * 8.0, 62.0)
-            cont_b = min(prev_core_counts.get(code, 0) * 12.0 + prior_day_counts.get(code, 0) * 18.0, 52.0)
-            amt_part = min(q.amount_yi * 8.0, 40.0) if session == SessionType.AUCTION else min(q.amount_yi, 80.0) * 0.85
-            today_pool_b = 34.0 if code in zt_map else (20.0 if code in zb_map else (12.0 if code in qs_map else 0.0))
-            pop_b = max(0.0, 32.0 - p.rank * 0.32) if p else 0.0
-            pct_part = max(-8.0, min(q.pct_chg * 1.1, 20.0))
+            hist_b = min(hist_lbc * 14.0 + hist_days * 7.5, 68.0)
+            cont_b = min(prev_core_counts.get(code, 0) * 12.0 + prior_day_counts.get(code, 0) * 18.0, 54.0)
+            amt_part = min(q.amount_yi * 8.0, 42.0) if session == SessionType.AUCTION else min(q.amount_yi, 85.0) * 0.90
+            today_pool_b = 30.0 if code in zt_map else (18.0 if code in zb_map else (12.0 if code in qs_map else 0.0))
+            pop_b = max(0.0, 28.0 - p.rank * 0.28) if p else 0.0
+            pct_part = max(-6.0, min(q.pct_chg * 0.85, 16.0))
             return hist_b + cont_b + amt_part + today_pool_b + pop_b + pct_part
 
         tech_pool_codes.sort(key=_prelim_rank, reverse=True)
-        selected_for_tech = tech_pool_codes[:70]
+        selected_for_tech = tech_pool_codes[:85]
 
         # 7. Fetch minute bars, daily QFQ K-lines, benchmark index bars, regulatory notices & Dragon-Tiger List concurrently
         from concurrent.futures import ThreadPoolExecutor
@@ -906,8 +1003,8 @@ class TechLeaderScanner:
             fut_min = ex.submit(self.provider.fetch_minute_bars, selected_for_tech)
             fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 65)
             fut_idx = ex.submit(self.provider.fetch_index_daily_bars, 35)
-            fut_not = ex.submit(self.provider.fetch_regulatory_notices, selected_for_tech[:40], 21)
-            fut_lhb = ex.submit(self.provider.fetch_dragon_tiger_list, selected_for_tech[:45], snapshot.trade_date)
+            fut_not = ex.submit(self.provider.fetch_regulatory_notices, selected_for_tech[:45], 21)
+            fut_lhb = ex.submit(self.provider.fetch_dragon_tiger_list, selected_for_tech[:50], snapshot.trade_date)
             minute_map = fut_min.result()
             daily_map = fut_day.result()
             try:
@@ -924,6 +1021,33 @@ class TechLeaderScanner:
                 lhb_map = {}
         snapshot.minute_bars = minute_map
         snapshot.daily_bars = daily_map
+
+        # 7b. Upgrade Theme Heat Radar to 60% Multi-Day Consensus + 40% Today Heat using 65d member bars & 10d ZT persistence,
+        #     then refresh Action Gate so a 1-hour morning washout never flips an established multi-day mainline!
+        theme_heats = enrich_theme_heat_with_multiday_consensus(
+            theme_heats=theme_heats,
+            snapshot=snapshot,
+            stock_matches=stock_matches,
+            daily_map=daily_map,
+            config=self.config,
+        )
+        theme_heat_map = {t.theme_id: t for t in theme_heats}
+        sentiment.action_gate = build_market_action_gate(
+            sentiment=sentiment,
+            themes=theme_heats,
+            prev_mainline_ids=prev_mainline_ids,
+            macro_risk_score=macro_risk_score,
+            macro_risk_label=macro_risk_label,
+        )
+        sentiment.mainline_continuity = sentiment.action_gate.mainline_continuity
+
+        # Load cross-day cached purity/catalyst verdicts (prior LLM DeepSeek/Qwen verdicts persist across intraday rescans)
+        cached_purity_map: dict[str, dict[str, Any]] = {}
+        if self.db is not None:
+            try:
+                cached_purity_map = self.db.get_cached_purity(selected_for_tech, ttl_days=5)
+            except Exception:
+                cached_purity_map = {}
 
         tech_benchmark_pct = round((sentiment.cyb_pct + sentiment.kc50_pct) / 2.0, 2)
         sess_cfg = (
@@ -955,18 +1079,16 @@ class TechLeaderScanner:
             except Exception:
                 pass
 
+        _, dragon_regime_label, _ = resolve_dragon_regime(sentiment)
+
         # 8. Two-pass candidate scoring:
-        #    Pass 1 computes technicals, 5d volume profile, slow+fast dual-track score & trade plan.
-        #    Horse-race assigns per-theme echelon (题材龙一 vs 核心前排 vs 后排跟风) anchored by slow dragon status.
-        #    Pass 2 runs 8-dim win-rate assessment (incl. 真龙渡劫分歧转一致) & builds ExecutionPlaybook.
-        prelim_records: list[dict[str, Any]] = []
+        #    Pre-pass computes technicals (with real 5/10/20d RPS vs index bars) & 5d volume profiles so we can
+        #    derive exact per-stock `theme_amt_share_pct` inside each theme before 6-dim slow dragon consensus scoring.
+        pre_tech: dict[str, tuple[float, Any, Any]] = {}
+        theme_5d_amt_sum: dict[str, float] = defaultdict(float)
         for code in selected_for_tech:
             q = snapshot.quotes[code]
             tm = stock_matches[code]
-            pop_item = pop_map.get(code)
-            zt_item = zt_map.get(code)
-            zb_item = zb_map.get(code)
-            qs_item = qs_map.get(code)
             m_bars = minute_map.get(code, [])
             d_bars = daily_map.get(code, [])
 
@@ -983,6 +1105,7 @@ class TechLeaderScanner:
                 session=session,
                 tech_benchmark_pct=tech_benchmark_pct,
                 amount_scale_factor=eff_scale,
+                index_daily_bars=index_daily_map,
             )
 
             vol_profile = compute_volume_profile(
@@ -993,11 +1116,31 @@ class TechLeaderScanner:
                 tech=tech,
                 amount_scale_factor=eff_scale,
             )
+            pre_tech[code] = (eff_scale, tech, vol_profile)
+            amt_ref = vol_profile.avg_5d_amount_yi if vol_profile.avg_5d_amount_yi > 0 else round(q.amount_yi * eff_scale, 2)
+            if tm.primary_theme_id:
+                theme_5d_amt_sum[tm.primary_theme_id] += max(amt_ref, 0.0)
+
+        prelim_records: list[dict[str, Any]] = []
+        for code in selected_for_tech:
+            q = snapshot.quotes[code]
+            tm = stock_matches[code]
+            pop_item = pop_map.get(code)
+            zt_item = zt_map.get(code)
+            zb_item = zb_map.get(code)
+            qs_item = qs_map.get(code)
+            eff_scale, tech, vol_profile = pre_tech[code]
 
             zt5 = recent_zt_5d.get(code) or {}
             max_lbc_5d = max(zt_item.limit_up_days if zt_item else 0, int(zt5.get("max_lbc_5d") or 0))
             zt_days_5d = max(1 if zt_item else 0, int(zt5.get("zt_days_5d") or 0))
+            max_lbc_10d = max(max_lbc_5d, int(zt5.get("max_lbc_10d") or 0))
+            zt_days_10d = max(zt_days_5d, int(zt5.get("zt_days_10d") or 0))
             md_days = prior_day_counts.get(code, 0) + 1
+
+            amt_ref = vol_profile.avg_5d_amount_yi if vol_profile.avg_5d_amount_yi > 0 else round(q.amount_yi * eff_scale, 2)
+            theme_tot = theme_5d_amt_sum.get(tm.primary_theme_id, 0.0)
+            theme_amt_share_pct = round((amt_ref / theme_tot) * 100.0, 1) if theme_tot > 0 else 0.0
 
             score, reasons, risk_flags = score_candidate(
                 quote=q,
@@ -1015,6 +1158,12 @@ class TechLeaderScanner:
                 zt_days_5d=zt_days_5d,
                 multi_day_days=md_days,
                 amount_scale_factor=eff_scale,
+                sentiment=sentiment,
+                dragon_tiger=lhb_map.get(code),
+                cached_purity=cached_purity_map.get(code),
+                max_lbc_10d=max_lbc_10d,
+                zt_days_10d=zt_days_10d,
+                theme_amt_share_pct=theme_amt_share_pct,
             )
 
             plan = plan_trade_action(
@@ -1050,6 +1199,9 @@ class TechLeaderScanner:
                     "avg_5d_amount_yi": vol_profile.avg_5d_amount_yi,
                     "max_lbc_5d": max_lbc_5d,
                     "zt_days_5d": zt_days_5d,
+                    "max_lbc_10d": max_lbc_10d,
+                    "zt_days_10d": zt_days_10d,
+                    "theme_amt_share_pct": theme_amt_share_pct,
                     "multi_day_days": md_days,
                 }
             )
@@ -1094,7 +1246,7 @@ class TechLeaderScanner:
                 trade_date=snapshot.trade_date,
                 session=session,
                 dragon_tiger=lhb_info,
-                max_lbc_5d=int(rec["max_lbc_5d"]),
+                max_lbc_5d=max(int(rec["max_lbc_5d"]), int(rec["max_lbc_10d"])),
                 stop_loss_price=plan.key_levels.stop_loss_ref,
             )
 
@@ -1143,14 +1295,16 @@ class TechLeaderScanner:
             lbc = zt_item.limit_up_days if zt_item else 0
             max_lbc_5d = int(rec["max_lbc_5d"])
             zt_days_5d = int(rec["zt_days_5d"])
+            max_lbc_10d = int(rec["max_lbc_10d"])
+            zt_days_10d = int(rec["zt_days_10d"])
             md_days = int(rec["multi_day_days"])
 
             zt_stat_label = ""
             stat_src = zt_item or zb_item or qs_item
             if stat_src and stat_src.zt_stat_days > 0 and stat_src.zt_stat_count > 0:
                 zt_stat_label = f"{stat_src.zt_stat_days}天{stat_src.zt_stat_count}板"
-            elif max_lbc_5d >= 2 and lbc == 0:
-                zt_stat_label = f"近5日最高{max_lbc_5d}板"
+            elif max_lbc_10d >= 2 and lbc == 0:
+                zt_stat_label = f"近10日最高{max_lbc_10d}板"
 
             prior_hits = prev_core_counts.get(code, 0)
             cont_count = prior_hits + 1
@@ -1186,6 +1340,9 @@ class TechLeaderScanner:
                 limit_up_days=lbc,
                 max_lbc_5d=max_lbc_5d,
                 zt_days_5d=zt_days_5d,
+                max_lbc_10d=max_lbc_10d,
+                zt_days_10d=zt_days_10d,
+                theme_amt_share_pct=float(rec["theme_amt_share_pct"]),
                 zt_stat_label=zt_stat_label,
                 first_seal_time=(zt_item.first_seal_time if zt_item else (zb_item.first_seal_time if zb_item else "")),
                 seal_amount_yi=round(max(zt_item.seal_amount_yi if zt_item else 0.0, q.bid1_seal_yi), 2),
@@ -1219,9 +1376,11 @@ class TechLeaderScanner:
             )
             all_candidates.append(candidate)
 
-        # 9. Smooth safety-gated master ranking:
-        #    Hard safety boundary keeps "建议放弃" & "真龙观察(不追)" below playable golden-buypoint stocks;
-        #    within playable stocks, blend slow dragon_status_score + composite + win_rate smoothly.
+        # 9. Organic Slow-Dominated Multi-Day Consensus Ranking + Decoupled `core_dragons` Pool:
+        #    - `core_dragons`: TOP 10 intact multi-day tech dragons across ALL candidates (including sealed limit-ups
+        #      & normal washout leaders) ranked purely by 6-dim multi-day consensus. Identity stays rock-steady all day!
+        #    - `buyable_picks`: Actionable picks anchored heavily on 6-dim dragon_status_score (56%) so intraday
+        #      noise never shuffles the board organically.
         limits = self.config.scoring.output_limits
         buyable_all = [c for c in all_candidates if c.buyable]
 
@@ -1241,11 +1400,11 @@ class TechLeaderScanner:
                 if c.multi_day_days >= 2:
                     b += min((c.multi_day_days - 1) * 2.5, 6.0)
                 if c.continuity_count > 1:
-                    b += min((c.continuity_count - 1) * 2.0, 4.5)
+                    b += min((c.continuity_count - 1) * 1.5, 3.5)
             if c.theme_position_label.startswith("题材龙一"):
-                b += 5.0
+                b += 5.5
             elif "后排跟风" in c.theme_position_label:
-                b -= 5.5
+                b -= 6.5
             if c.consensus_tag.startswith("🔥"):
                 b += 4.5
             elif c.consensus_tag.startswith(("⚡", "🔄")):
@@ -1254,7 +1413,7 @@ class TechLeaderScanner:
                 if c.dragon_tiger.seat_verdict == "🟢 机构/游资锁仓共振":
                     b += 3.0
                 elif c.dragon_tiger.seat_verdict.startswith("🔴"):
-                    b -= 6.0
+                    b -= 6.5
             if c.lifecycle_stage.startswith("🎯"):
                 b += 2.0
             elif c.lifecycle_stage.startswith("⚡ 一致加速鱼尾"):
@@ -1264,9 +1423,9 @@ class TechLeaderScanner:
         def _master_rank_key(c: StockCandidate) -> tuple[int, float]:
             is_playable = 1 if (c.tradeability.verdict != "建议放弃" and c.execution_playbook.priority_tier != "真龙观察(不追)") else 0
             continuous = (
-                c.score.dragon_status_score * 0.38
-                + c.score.composite_score * 0.32
-                + c.tradeability.win_rate_score * 0.30
+                c.score.dragon_status_score * 0.56
+                + c.score.composite_score * 0.22
+                + c.tradeability.win_rate_score * 0.22
                 + tier_smooth.get(c.execution_playbook.priority_tier, 0.0)
                 + verdict_smooth.get(c.tradeability.verdict, 0.0)
                 + _stability_and_dragon_bonus(c)
@@ -1276,13 +1435,40 @@ class TechLeaderScanner:
         buyable_all.sort(key=_master_rank_key, reverse=True)
         buyable_picks = buyable_all[: limits.top_buyable_total]
 
+        # Decoupled Multi-Day Core Dragons Pool (all intact tech dragons regardless of whether sealed or washing out today)
+        def _core_dragon_key(c: StockCandidate) -> tuple[int, float]:
+            is_main_theme = 1 if (theme_heat_map.get(c.primary_theme_id) and theme_heat_map[c.primary_theme_id].is_mainline) else 0
+            is_crown = 1 if c.theme_position_label.startswith("题材龙一") else 0
+            lhb_adj = (
+                2.5 if (c.dragon_tiger and c.dragon_tiger.seat_verdict == "🟢 机构/游资锁仓共振")
+                else (-8.0 if (c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴")) else 0.0)
+            )
+            return (
+                1 if ("后排跟风" not in (c.theme_position_label or "")) else 0,
+                c.score.dragon_status_score
+                + is_main_theme * 3.5
+                + is_crown * 4.5
+                + lhb_adj
+                + min(max(c.multi_day_days - 1, 0) * 1.8, 5.4),
+            )
+
+        intact_core_pool = [
+            c for c in all_candidates
+            if not c.lifecycle_stage.startswith("💀 高位派发")
+            and not (c.tech.ma10 > 0 and c.price < c.tech.ma10 * 0.96)
+            and c.pct_chg > -7.5
+            and c.score.dragon_status_score >= 52.0
+        ]
+        intact_core_pool.sort(key=_core_dragon_key, reverse=True)
+        core_dragons = [c.model_copy(deep=True) for c in intact_core_pool[:10]]
+
         popularity_leaders = sorted(
             buyable_all,
             key=lambda c: (
                 1 if c.tradeability.verdict != "建议放弃" else 0,
-                c.score.popularity_score * 0.50
-                + c.score.dragon_status_score * 0.25
-                + c.tradeability.win_rate_score * 0.25
+                c.score.popularity_score * 0.45
+                + c.score.dragon_status_score * 0.35
+                + c.tradeability.win_rate_score * 0.20
                 + _stability_and_dragon_bonus(c) * 0.45,
                 c.score.composite_score,
             ),
@@ -1293,9 +1479,9 @@ class TechLeaderScanner:
             buyable_all,
             key=lambda c: (
                 1 if c.tradeability.verdict != "建议放弃" else 0,
-                c.score.rally_score * 0.50
-                + c.score.dragon_status_score * 0.25
-                + c.tradeability.win_rate_score * 0.25
+                c.score.rally_score * 0.45
+                + c.score.dragon_status_score * 0.35
+                + c.tradeability.win_rate_score * 0.20
                 + _stability_and_dragon_bonus(c) * 0.45,
                 c.score.composite_score,
             ),
@@ -1304,7 +1490,7 @@ class TechLeaderScanner:
 
         benchmarks = [c for c in all_candidates if c.leader_role == "板块风向标" or c.execution_playbook.priority_tier == "真龙观察(不追)"]
         benchmarks.sort(
-            key=lambda c: (c.limit_up_days, c.max_lbc_5d, c.seal_amount_yi, c.score.dragon_status_score),
+            key=lambda c: (c.limit_up_days, c.max_lbc_10d, c.seal_amount_yi, c.score.dragon_status_score),
             reverse=True,
         )
         benchmarks = benchmarks[: limits.top_benchmarks]
@@ -1338,6 +1524,7 @@ class TechLeaderScanner:
             indices=snapshot.indices,
             sentiment=sentiment,
             themes=theme_heats,
+            core_dragons=core_dragons,
             buyable_picks=buyable_picks,
             popularity_leaders=popularity_leaders,
             rally_leaders=rally_leaders,
@@ -1345,11 +1532,13 @@ class TechLeaderScanner:
             ladder=ladder,
             summary_notes=summary_notes,
             warnings=snapshot.warnings,
+            dragon_regime_label=dragon_regime_label,
             stats={
                 "recalled_total": len(snapshot.quotes),
                 "rolling_5d_zt_pool_size": len(recent_zt_5d),
                 "tech_matched_total": len(tech_pool_codes),
                 "deep_analyzed_total": len(selected_for_tech),
+                "core_dragons_total": len(core_dragons),
                 "buyable_total": len(buyable_all),
                 "high_winrate_count": high_wr_cnt,
                 "caution_count": caution_cnt,
@@ -1363,23 +1552,39 @@ class TechLeaderScanner:
             },
         )
 
-        # 11. Attach fast zero-cost baseline Catalyst & Authenticity Brief (LLM upgrade available on-demand / auto via API)
+        # 11. Attach fast zero-cost baseline Catalyst & Authenticity Brief and persist rule purity anchors
         try:
             base_brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=LlmConfig(enabled=False))
             apply_dragon_brief_to_report(report, base_brief)
+            if save_to_db and self.db is not None and base_brief.stock_verdicts:
+                self.db.upsert_cached_purity(
+                    [
+                        {
+                            "code": v.code,
+                            "authenticity_grade": v.authenticity_grade,
+                            "catalyst_level": v.catalyst_level,
+                            "logic_score_delta": v.logic_score_delta,
+                            "thesis": v.thesis,
+                            "source_mode": "rule",
+                            "trade_date": report.trade_date,
+                        }
+                        for v in base_brief.stock_verdicts
+                    ]
+                )
         except Exception:
             pass
 
-        # 12. Single-Source-of-Truth Reconciliation (zero contradictory tags + 4-tier T+1 actions)
+        # 12. Single-Source-of-Truth Reconciliation (zero contradictory tags + 4-tier T+1 actions + decoupled intraday_status)
         reconcile_unified_identity_and_t1_action(report)
 
-        # 13. Daily Core Focus Lock (prevents TOP 3 Focus Cards from jittering on every refresh)
+        # 13. Organic Multi-Day Consensus TOP 3 (no artificial auto-locking; honors user manual pins only)
         master_score_map = {c.code: _master_rank_key(c)[1] for c in report.buyable_picks}
         apply_daily_focus_lock_to_report(
             report,
             self.db,
             master_scores=master_score_map,
             save_lock=save_to_db,
+            manual_only=True,
         )
 
         # Sync T+1 referee picks with final reconciled unified_identity & t1_action

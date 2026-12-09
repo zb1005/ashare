@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from typing import Any
+
 from ashare_hunter.config import StrategyConfig
 from ashare_hunter.engine.theme_radar import ThemeMatchResult
 from ashare_hunter.models import (
     BoardType,
+    DragonTigerInfo,
     LimitPoolItem,
+    MarketSentiment,
     PopularityItem,
     ScoreBreakdown,
     SessionType,
@@ -39,6 +43,61 @@ def _first_seal_speed_score(first_seal_time: str) -> float:
     return 44.0
 
 
+def resolve_dragon_regime(sentiment: MarketSentiment | None) -> tuple[str, str, dict[str, float]]:
+    """Select adaptive 6-dimension weights for multi-day dragon consensus based on A-share emotion & regulation regime.
+
+    Every regime preserves ~90-91% slow multi-day consensus weight + 9-10% today health check,
+    so dragon identity stays organically stable without artificial locking.
+    """
+    if sentiment is None:
+        return (
+            "均衡主升",
+            "⚖️ 均衡主升共识范式（空间身位 × 多日超额趋势 × 大资金容量均衡选龙）",
+            {"rps": 0.25, "capital": 0.22, "space": 0.24, "seat": 0.11, "purity": 0.09, "health": 0.09},
+        )
+
+    stage = sentiment.stage or ""
+    reg = sentiment.regulation_env or ""
+    h_reg = sentiment.height_regime or ""
+
+    if stage in ("冰点期", "退潮期") or sentiment.high_board_nuclear_count >= 2 or sentiment.score < 36.0:
+        return (
+            "冰点退潮抗跌",
+            "🧊 冰点退潮抗跌范式（弱市护盘优先：重多日逆势抗跌与超额趋势 + 机构锁仓，淡化高位连板）",
+            {"rps": 0.27, "capital": 0.20, "space": 0.16, "seat": 0.16, "purity": 0.11, "health": 0.10},
+        )
+
+    if (
+        sentiment.max_lbc >= 5
+        and stage in ("修复期", "发酵期", "高潮期")
+        and reg not in ("严控异动", "高压压制")
+        and sentiment.high_board_nuclear_count == 0
+    ):
+        return (
+            "空间连板顺风",
+            "🔥 空间连板顺风范式（情绪顺风打开高度：重10日空间身位 + 多日主升超额，兼顾资金容量）",
+            {"rps": 0.23, "capital": 0.18, "space": 0.30, "seat": 0.11, "purity": 0.09, "health": 0.09},
+        )
+
+    if (
+        sentiment.max_lbc <= 3
+        or h_reg.startswith("强压制")
+        or reg in ("严控异动", "高压压制")
+        or stage == "分歧期"
+    ):
+        return (
+            "趋势中军抱团",
+            "🛡️ 趋势中军抱团范式（控高/分歧周期：重5/10/20日超额主升 + 大资金堆量吸金 + 机构席位，淡化纯连板）",
+            {"rps": 0.29, "capital": 0.27, "space": 0.12, "seat": 0.13, "purity": 0.10, "health": 0.09},
+        )
+
+    return (
+        "均衡主升",
+        "⚖️ 均衡主升共识范式（空间身位 × 多日超额趋势 × 大资金容量均衡选龙）",
+        {"rps": 0.25, "capital": 0.22, "space": 0.24, "seat": 0.11, "purity": 0.09, "health": 0.09},
+    )
+
+
 def score_candidate(
     *,
     quote: StockQuote,
@@ -56,8 +115,14 @@ def score_candidate(
     zt_days_5d: int = 0,
     multi_day_days: int = 1,
     amount_scale_factor: float | None = None,
+    sentiment: MarketSentiment | None = None,
+    dragon_tiger: DragonTigerInfo | None = None,
+    cached_purity: dict[str, Any] | None = None,
+    max_lbc_10d: int = 0,
+    zt_days_10d: int = 0,
+    theme_amt_share_pct: float = 0.0,
 ) -> tuple[ScoreBreakdown, list[str], list[str]]:
-    """Compute Slow-Variable Dragon Identity + Dual-Track Popularity/Rally scores (0-100) plus reasons & risks."""
+    """Compute 6-Dimension Slow Multi-Day Dragon Consensus + Dual-Track Popularity/Rally scores (0-100)."""
     reasons: list[str] = []
     risk_flags: list[str] = []
 
@@ -76,21 +141,22 @@ def score_candidate(
     est_turnover = round(quote.turnover_pct * scale, 2)
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
 
-    # Stable multi-day institutional liquidity anchor (prevents 10:00 AM volume noise from reshuffling capacity kings)
+    # Stable multi-day institutional liquidity anchors (prevents morning volume noise from reshuffling leaders)
     stable_amt_yi = (
-        round(avg_5d_amount_yi * 0.65 + est_amount_yi * 0.35, 2)
+        round(avg_5d_amount_yi * 0.72 + est_amount_yi * 0.28, 2)
         if avg_5d_amount_yi > 0
         else est_amount_yi
     )
     slow_amt_yi = (
-        round(avg_5d_amount_yi * 0.80 + est_amount_yi * 0.20, 2)
+        round(avg_5d_amount_yi * 0.85 + est_amount_yi * 0.15, 2)
         if avg_5d_amount_yi > 0
         else est_amount_yi
     )
 
-    # Multi-day space height survives 1–2 day healthy washout rests; decays only when trend genuinely breaks!
     lbc = zt_item.limit_up_days if zt_item else 0
     eff_max_lbc_5d = max(lbc, max_lbc_5d)
+    eff_max_lbc_10d = max(eff_max_lbc_5d, max_lbc_10d)
+    eff_zt_10d = max(zt_days_10d, zt_days_5d, 1 if zt_item else 0)
     is_trend_broken = (
         (tech.ma10 > 0 and quote.price < tech.ma10 * 0.96)
         or (quote.pct_chg <= -7.5 and tech.vwap_diff_pct < -2.0)
@@ -102,72 +168,184 @@ def score_candidate(
     )
 
     # ==================================================================
-    # SLOW BACKBONE: 龙头底蕴分 (Dragon Status Score, 0-100, 5-20日慢变量)
+    # 6-DIMENSION SLOW MULTI-DAY DRAGON CONSENSUS (~90% SLOW + 10% TODAY)
     # ==================================================================
-    # S1. 近5日空间身位 & 20日涨停妖股基因 (30%)
-    if eff_max_lbc_5d >= 5:
-        s1_height = 98.0
-    elif eff_max_lbc_5d == 4:
-        s1_height = 92.0
-    elif eff_max_lbc_5d == 3:
-        s1_height = 84.0
-    elif eff_max_lbc_5d == 2:
-        s1_height = 72.0
-    elif eff_max_lbc_5d == 1:
-        s1_height = 54.0
-    else:
-        s1_height = 24.0
-    s1_gene = min(max(zt_days_5d, zt_stat_ct) * 7.5 + tech.zt_count_20d * 4.5, 26.0)
-    s1_raw = _clamp(s1_height + s1_gene)
-    if is_trend_broken:
-        s1_raw *= 0.50
+    regime_mode, _, w = resolve_dragon_regime(sentiment)
 
-    # S2. 近5日 + 近20日持续主升趋势强度 (25%)
-    ret5_slow = _clamp(40.0 + tech.ret_5d_pct * 1.65, 10.0, 96.0)
-    ret20_slow = _clamp(36.0 + tech.ret_20d_pct * 0.85, 10.0, 96.0)
-    s2_raw = ret5_slow * 0.55 + ret20_slow * 0.45
+    # Dim 1: 多日超额主升 & MA10趋势持久度 (Multi-Day RPS + Persistence)
+    has_real_rps = (tech.rps_5d_pct != 0.0 or tech.rps_10d_pct != 0.0 or tech.rps_20d_pct != 0.0)
+    eff_rps5 = tech.rps_5d_pct if has_real_rps else tech.ret_5d_pct
+    eff_rps10 = tech.rps_10d_pct if has_real_rps else (tech.ret_5d_pct * 0.60 + tech.ret_20d_pct * 0.40)
+    eff_rps20 = tech.rps_20d_pct if has_real_rps else tech.ret_20d_pct
 
-    # S3. 近5日日均大资金容量沉淀 (25%)
-    if slow_amt_yi >= 55.0:
-        s3_raw = 98.0
-    elif slow_amt_yi >= 28.0:
-        s3_raw = 84.0 + (slow_amt_yi - 28.0) * 0.52
-    elif slow_amt_yi >= 14.0:
-        s3_raw = 68.0 + (slow_amt_yi - 14.0) * 1.14
-    elif slow_amt_yi >= 6.0:
-        s3_raw = 48.0 + (slow_amt_yi - 6.0) * 2.5
-    else:
-        s3_raw = _clamp(slow_amt_yi * 8.0, 12.0, 48.0)
+    r5_part = _clamp(36.0 + eff_rps5 * 2.1, 8.0, 98.0)
+    r10_part = _clamp(34.0 + eff_rps10 * 1.45, 8.0, 98.0)
+    r20_part = _clamp(32.0 + eff_rps20 * 1.05, 8.0, 98.0)
+    rps_blend = r5_part * 0.35 + r10_part * 0.30 + r20_part * 0.35
 
-    # S4. 均线多头完整度 + 阶段新高 + 跨日留存 + 阻尼人气底蕴 (20%)
-    s4_raw = 34.0
-    if tech.is_ma_bullish:
-        s4_raw += 26.0
+    if tech.days_above_ma10_20d > 0:
+        persist_part = _clamp(tech.days_above_ma10_20d * 4.8, 12.0, 96.0)
+    elif tech.is_ma_bullish:
+        persist_part = 82.0
     elif tech.ma5 > 0 and quote.price >= tech.ma5 * 0.99:
-        s4_raw += 15.0
+        persist_part = 65.0
     elif tech.ma10 > 0 and quote.price >= tech.ma10 * 0.985:
-        s4_raw += 8.0
+        persist_part = 48.0
+    else:
+        persist_part = 28.0
+
     if tech.is_new_high_60d or (qs_item and qs_item.is_new_high):
-        s4_raw += 16.0
+        persist_part = _clamp(persist_part + 10.0)
     elif tech.is_new_high_20d:
-        s4_raw += 10.0
-    if multi_day_days >= 2 and not is_trend_broken:
-        s4_raw += min((multi_day_days - 1) * 7.0, 18.0)
-    if pop_item is not None and pop_item.rank > 0:
-        s4_raw += 8.0 if pop_item.rank <= 25 else (4.0 if pop_item.rank <= 60 else 0.0)
-    s4_raw = _clamp(s4_raw)
+        persist_part = _clamp(persist_part + 6.0)
 
-    dragon_status_score = round(_clamp(s1_raw * 0.30 + s2_raw * 0.25 + s3_raw * 0.25 + s4_raw * 0.20), 1)
+    multi_rps_score = round(_clamp(rps_blend * 0.68 + persist_part * 0.32), 1)
+    if has_real_rps and tech.rps_20d_pct >= 18.0:
+        reasons.append(f"20日跑赢双创科技 +{tech.rps_20d_pct:.1f}%（MA10站稳 {tech.days_above_ma10_20d}/20日）")
 
-    if max_lbc_5d >= 2 and lbc == 0 and not is_trend_broken:
-        reasons.append(f"近5日最高 {max_lbc_5d} 连板真龙基因（休整未破位，保留核心身位）")
+    # Dim 2: 多日资金统治力 (5日均额 + 5日/20日持续堆量 + 主线吸金占比)
+    if slow_amt_yi >= 55.0:
+        cap_base = 98.0
+    elif slow_amt_yi >= 28.0:
+        cap_base = 84.0 + (slow_amt_yi - 28.0) * 0.52
+    elif slow_amt_yi >= 14.0:
+        cap_base = 68.0 + (slow_amt_yi - 14.0) * 1.14
+    elif slow_amt_yi >= 6.0:
+        cap_base = 46.0 + (slow_amt_yi - 6.0) * 2.75
+    else:
+        cap_base = _clamp(slow_amt_yi * 7.5, 10.0, 46.0)
+
+    accum_bonus = 0.0
+    if tech.amt_20d_avg_yi > 0:
+        r_amt = tech.amt_5d_to_20d_ratio
+        if r_amt >= 1.80:
+            accum_bonus = 10.0
+            reasons.append(f"多日持续堆量（5日/20日均额 {r_amt:.2f}x）")
+        elif r_amt >= 1.35:
+            accum_bonus = 6.0
+        elif r_amt >= 1.10:
+            accum_bonus = 2.5
+        elif r_amt < 0.70:
+            accum_bonus = -6.0
+
+    share_bonus = (
+        10.0 if theme_amt_share_pct >= 18.0 else (6.0 if theme_amt_share_pct >= 10.0 else (2.5 if theme_amt_share_pct >= 5.0 else 0.0))
+    )
+    capital_dom_score = round(_clamp(cap_base + accum_bonus + share_bonus), 1)
+
+    # Dim 3: 10日空间身位 & 逆势抗跌韧性 & 跨日记忆
+    if eff_max_lbc_10d >= 5:
+        height_part = 96.0
+    elif eff_max_lbc_10d == 4:
+        height_part = 90.0
+    elif eff_max_lbc_10d == 3:
+        height_part = 82.0
+    elif eff_max_lbc_10d == 2:
+        height_part = 70.0
+    elif eff_max_lbc_10d == 1:
+        height_part = 52.0
+    else:
+        height_part = 24.0
+
+    gene_bonus = min(max(eff_zt_10d, zt_stat_ct) * 5.5 + tech.zt_count_20d * 3.5, 22.0)
+    strong_bonus = min(tech.strong_days_10d * (4.0 if regime_mode == "趋势中军抱团" else 3.2), 16.0)
+    resil_bonus = min(tech.resilience_days_10d * (7.0 if regime_mode == "冰点退潮抗跌" else 4.5), 18.0)
+    persist_days_bonus = min(max(multi_day_days - 1, 0) * 5.5, 14.0) if not is_trend_broken else 0.0
+
+    height_mult = 0.65 if regime_mode == "冰点退潮抗跌" else (0.76 if regime_mode == "趋势中军抱团" else 0.85)
+    space_raw = _clamp(height_part * height_mult + gene_bonus + strong_bonus + resil_bonus + persist_days_bonus)
+    if is_trend_broken:
+        space_raw *= 0.48
+    space_resilience_score = round(_clamp(space_raw), 1)
+
+    if tech.resilience_days_10d >= 2 and not is_trend_broken:
+        reasons.append(f"近10日大盘回踩时逆势抗跌 {tech.resilience_days_10d} 次（真龙韧性）")
+    if eff_max_lbc_10d >= 2 and lbc == 0 and not is_trend_broken:
+        reasons.append(f"近10日最高 {eff_max_lbc_10d} 连板真龙基因（休整未破位，保留核心身位）")
     elif multi_day_days >= 2 and not is_trend_broken:
         reasons.append(f"近5个交易日跨 {multi_day_days} 日稳居主线核心池")
+
+    # Dim 4: 筹码席位质量 (龙虎榜机构/游资锁仓 vs 拉萨/砸盘 + 大资金稳态 + 阻尼人气共识)
+    seat_raw = 50.0
+    if dragon_tiger is not None:
+        sv = dragon_tiger.seat_verdict or ""
+        if sv == "🟢 机构/游资锁仓共振":
+            seat_raw += 30.0
+        elif sv == "🟡 正常游资博弈":
+            seat_raw += 12.0
+        elif sv.startswith("⚠️"):
+            seat_raw -= 10.0
+        elif "机构大举净卖出" in sv:
+            seat_raw -= 34.0
+        elif sv.startswith("🔴"):
+            seat_raw -= 30.0
+        if dragon_tiger.inst_net_yi >= 0.8:
+            seat_raw += 6.0
+    else:
+        if slow_amt_yi >= 25.0 and quote.float_mv_yi >= 200.0:
+            seat_raw += 14.0
+        if eff_max_lbc_10d >= 3 and not is_trend_broken:
+            seat_raw += 10.0
+
+    if 4.5 <= est_turnover <= 24.0:
+        seat_raw += 8.0
+    elif est_turnover > 35.0:
+        seat_raw -= 10.0
+
+    if pop_item is not None and pop_item.rank > 0:
+        seat_raw += 8.0 if pop_item.rank <= 15 else (5.0 if pop_item.rank <= 40 else (2.0 if pop_item.rank <= 80 else 0.0))
+    seat_quality_score = round(_clamp(seat_raw), 1)
+
+    # Dim 5: 产业正宗度 & 跨日催化纯度锚 (F10深度 + 多日主线热度 + SQLite跨日AI/规则纯度锚)
+    primary_heat = theme_heat_map.get(theme_match.primary_theme_id)
+    heat_md = (
+        primary_heat.multiday_heat_score
+        if (primary_heat and primary_heat.multiday_heat_score > 0)
+        else (primary_heat.heat_score if primary_heat else 45.0)
+    )
+    purity_raw = theme_match.purity_score * 0.55 + heat_md * 0.45
+    cached_grade = str((cached_purity or {}).get("authenticity_grade") or "").strip()
+    purity_veto_pen = 0.0
+    if cached_grade == "正宗核心真龙":
+        purity_raw = max(86.0, purity_raw + 16.0)
+    elif cached_grade == "产业链强受益":
+        purity_raw += 7.0
+    elif cached_grade == "蹭概念边缘杂毛":
+        purity_raw = min(26.0, purity_raw - 35.0)
+        purity_veto_pen = 16.0
+    elif cached_grade == "逻辑证伪警示":
+        purity_raw = min(16.0, purity_raw - 45.0)
+        purity_veto_pen = 22.0
+    purity_catalyst_score = round(_clamp(purity_raw), 1)
+
+    # Dim 6: 当日健康度校验 (仅占 9-10% 权重，防核按钮但不让盘中微波动洗牌)
+    if is_trend_broken:
+        today_health_score = 18.0
+    elif quote.is_limit_up or zt_item is not None:
+        today_health_score = 94.0
+    elif quote.pct_chg >= 3.0 and tech.vwap_diff_pct >= -0.5:
+        today_health_score = 86.0
+    elif quote.pct_chg >= -3.5 and (tech.ma10 <= 0 or quote.price >= tech.ma10 * 0.98):
+        today_health_score = round(_clamp(78.0 + max(-6.0, min(quote.pct_chg * 1.2, 6.0))), 1)
+    else:
+        today_health_score = 46.0
+
+    dragon_raw = (
+        multi_rps_score * w["rps"]
+        + capital_dom_score * w["capital"]
+        + space_resilience_score * w["space"]
+        + seat_quality_score * w["seat"]
+        + purity_catalyst_score * w["purity"]
+        + today_health_score * w["health"]
+        - purity_veto_pen
+    )
+    if is_trend_broken:
+        dragon_raw -= 16.0
+    dragon_status_score = round(_clamp(dragon_raw), 1)
 
     # ==================================================================
     # TRACK A: 人气龙评分 (Popularity Leader Score, 0-100)
     # ==================================================================
-    # A1. 东财人气排名（大幅阻尼分钟级飙升噪声，防盘中瞬时脉冲洗牌）
     if pop_item is not None and pop_item.rank > 0:
         r = pop_item.rank
         if r <= 5:
@@ -187,10 +365,8 @@ def score_candidate(
         elif r <= 50:
             reasons.append(f"东财人气榜前50（第 {r} 名，市场关注度高）")
     else:
-        # Not in minute-level top-100: anchor conservatively on multi-day dragon status & capacity
-        pop_rank_part = 42.0 if (eff_max_lbc_5d >= 2 or slow_amt_yi >= 30.0) else (26.0 if stable_amt_yi >= 18.0 else 14.0)
+        pop_rank_part = 42.0 if (eff_max_lbc_10d >= 2 or slow_amt_yi >= 30.0) else (26.0 if stable_amt_yi >= 18.0 else 14.0)
 
-    # A2. 成交额容量与大资金关注度（65% 5日日均 + 35% 当日折算，防止早盘波动）
     if stable_amt_yi >= 55.0:
         pop_liq_part = 98.0
         reasons.append(f"大资金容量核心（5日均额 {avg_5d_amount_yi or est_amount_yi:.1f} 亿 / 今日约 {est_amount_yi:.1f} 亿）")
@@ -203,7 +379,6 @@ def score_candidate(
     else:
         pop_liq_part = _clamp(stable_amt_yi * 8.3, 10.0, 50.0)
 
-    # A3. 连板辨识度 & 近5日/20日涨停基因（纳入 5 日历史连板记忆！）
     gene_score = 20.0
     if lbc >= 3:
         gene_score = min(100.0, 82.0 + lbc * 4.5)
@@ -213,19 +388,18 @@ def score_candidate(
         reasons.append("2连板梯队晋级")
     elif lbc == 1:
         gene_score = 62.0
-    elif eff_max_lbc_5d >= 3 and not is_trend_broken:
-        gene_score = min(92.0, 74.0 + eff_max_lbc_5d * 3.5)
-    elif eff_max_lbc_5d == 2 and not is_trend_broken:
+    elif eff_max_lbc_10d >= 3 and not is_trend_broken:
+        gene_score = min(92.0, 74.0 + eff_max_lbc_10d * 3.5)
+    elif eff_max_lbc_10d == 2 and not is_trend_broken:
         gene_score = 66.0
     elif zb_item is not None:
         gene_score = 54.0
 
-    gene_score += min(max(zt_days_5d, zt_stat_ct, tech.zt_count_20d) * 7.0, 24.0)
+    gene_score += min(max(eff_zt_10d, zt_stat_ct, tech.zt_count_20d) * 6.5, 24.0)
     if tech.zt_count_20d >= 2 and lbc == 0:
         reasons.append(f"近20日含 {tech.zt_count_20d} 次涨停，股性活跃")
     pop_gene_part = _clamp(gene_score)
 
-    # A4. 换手率健康度（活跃换手 6%-24% 最佳；过低无流动性，过高警惕派发）
     if 6.0 <= est_turnover <= 24.0:
         pop_turn_part = 90.0
     elif 3.5 <= est_turnover < 6.0:
@@ -252,7 +426,6 @@ def score_candidate(
     # ==================================================================
     # TRACK B: 领涨龙评分 (Rally Leader Score, 0-100)
     # ==================================================================
-    # B1. 多日主升强度(55%) + 当日涨幅强度(45%) —— 告别单一分钟脉冲霸榜
     norm_pct = (quote.pct_chg / 20.0) * 100.0 if is_20cm else (quote.pct_chg / 10.0) * 100.0
     pct_score = _clamp(norm_pct * 0.85 + 16.0)
     if is_20cm and quote.pct_chg >= 9.0:
@@ -262,12 +435,11 @@ def score_candidate(
         reasons.append(f"主板领涨走强（涨幅 {quote.pct_chg:+.2f}%）")
 
     rps_bonus = _clamp(tech.rps_vs_tech_pct * 1.8, -12.0, 16.0)
-    multi_day_strength = _clamp(s2_raw * 0.78 + (50.0 + rps_bonus) * 0.22)
-    rally_strength_part = _clamp(pct_score * 0.45 + multi_day_strength * 0.55)
+    multi_day_strength = _clamp(multi_rps_score * 0.80 + (50.0 + rps_bonus) * 0.20)
+    rally_strength_part = _clamp(pct_score * 0.38 + multi_day_strength * 0.62)
     if tech.rps_vs_tech_pct >= 4.0:
         reasons.append(f"强于双创科技基准 +{tech.rps_vs_tech_pct:.1f}%")
 
-    # B2. 分时结构（阻尼瞬时抖动，避免 1% 均线波动造成 ±20 分剧烈摆动）
     vwap_pos = _clamp(56.0 + tech.vwap_diff_pct * 7.5, 16.0, 94.0)
     above_part = _clamp(tech.above_vwap_ratio * 100.0)
     pullback_pen = _clamp(tech.pullback_from_high_pct * 6.5, 0.0, 42.0)
@@ -276,7 +448,6 @@ def score_candidate(
     if tech.vwap_diff_pct >= 0.3 and tech.above_vwap_ratio >= 0.65:
         reasons.append(f"分时承接强（全段 {int(tech.above_vwap_ratio * 100)}% 站稳均价线 {tech.vwap:.2f} 上方）")
 
-    # B3. 板块先锋 & 封板质量（休整中的多日高标保留先手基础分）
     if zt_item is not None or quote.is_limit_up:
         seal_speed = _first_seal_speed_score(zt_item.first_seal_time if zt_item else "")
         broken_cnt = zt_item.broken_count if zt_item else 0
@@ -289,10 +460,9 @@ def score_candidate(
         rally_pioneer_part = _clamp(66.0 - max(tech.pullback_from_high_pct - 2.0, 0.0) * 5.5)
     else:
         vol_push = _clamp((quote.volume_ratio - 1.0) * 14.0, 0.0, 22.0)
-        hist_pioneer_floor = 64.0 if (eff_max_lbc_5d >= 3 and not is_trend_broken) else (52.0 if (eff_max_lbc_5d == 2 and not is_trend_broken) else 0.0)
+        hist_pioneer_floor = 64.0 if (eff_max_lbc_10d >= 3 and not is_trend_broken) else (52.0 if (eff_max_lbc_10d == 2 and not is_trend_broken) else 0.0)
         rally_pioneer_part = _clamp(max(norm_pct * 0.65 + vol_push + (10.0 if qs_item else 0.0), hist_pioneer_floor))
 
-    # B4. 均线多头趋势 + 放量倍比 + 新高突破
     trend_base = 42.0
     if tech.is_ma_bullish:
         trend_base += 24.0
@@ -324,13 +494,11 @@ def score_candidate(
     # ==================================================================
     # TRACK C: 题材共振 + 可买入健康度 - 风控扣分
     # ==================================================================
-    primary_heat = theme_heat_map.get(theme_match.primary_theme_id)
     heat_val = primary_heat.heat_score if primary_heat else 45.0
     theme_resonance_score = round(_clamp(heat_val * 0.55 + theme_match.purity_score * 0.45), 1)
     if len(theme_match.matched_theme_names) >= 2:
         reasons.append(f"多主线叠加共振（{' + '.join(theme_match.matched_theme_names[:3])}）")
 
-    # Buyability health (0-100)
     buyability = 82.0
     risk_penalty = 0.0
 
@@ -371,15 +539,15 @@ def score_candidate(
     buyability_score = round(_clamp(buyability), 1)
     risk_penalty = round(risk_penalty, 1)
 
-    # Composite blends Slow Dragon Backbone (35%) + Fast/Medium Dual-Track (40%) + Theme (15%) + Buyability (10%)
+    # Composite is anchored heavily on the 6-dim Multi-Day Dragon Consensus (58%) + Dual-Track (22%) + Theme (12%) + Buyability (8%)
     leader_core = max(popularity_score, rally_score) * 0.65 + min(popularity_score, rally_score) * 0.35
     composite = round(
         _clamp(
-            dragon_status_score * 0.35
-            + leader_core * 0.40
-            + theme_resonance_score * 0.15
-            + buyability_score * 0.10
-            - risk_penalty * 0.75
+            dragon_status_score * 0.58
+            + leader_core * 0.22
+            + theme_resonance_score * 0.12
+            + buyability_score * 0.08
+            - risk_penalty * 0.60
         ),
         1,
     )
@@ -396,13 +564,19 @@ def score_candidate(
         rally_pioneer_part=round(rally_pioneer_part, 1),
         rally_trend_part=round(rally_trend_part, 1),
         dragon_status_score=dragon_status_score,
+        dragon_regime_mode=regime_mode,
+        multi_rps_score=multi_rps_score,
+        capital_dom_score=capital_dom_score,
+        space_resilience_score=space_resilience_score,
+        seat_quality_score=seat_quality_score,
+        purity_catalyst_score=purity_catalyst_score,
+        today_health_score=today_health_score,
         theme_resonance_score=theme_resonance_score,
         buyability_score=buyability_score,
         risk_penalty=risk_penalty,
         composite_score=composite,
     )
 
-    # Deduplicate while preserving order
     reasons = list(dict.fromkeys(reasons))
     risk_flags = list(dict.fromkeys(risk_flags))
     return breakdown, reasons, risk_flags

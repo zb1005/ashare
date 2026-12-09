@@ -886,32 +886,29 @@ class LiveMarketDataProvider(DataProvider):
         except Exception:
             dt = datetime.now(CHINA_TZ).replace(tzinfo=None)
 
-        # Gather up to 7 prior weekdays to locate 4 prior trading days (handles holidays gracefully)
+        # Gather enough prior weekdays to cover `lookback_trade_days` trading days (handles holidays gracefully)
+        target_weekdays = max(lookback_trade_days + 3, 6)
         candidate_dates: list[str] = []
         cursor = dt
-        for _ in range(10):
+        for _ in range(target_weekdays * 2 + 4):
             cursor -= timedelta(days=1)
             if cursor.weekday() >= 5:
                 continue
             candidate_dates.append(cursor.strftime("%Y%m%d"))
-            if len(candidate_dates) >= 6:
+            if len(candidate_dates) >= target_weekdays:
                 break
 
         past_pools: dict[str, list[dict[str, Any]]] = {}
-        missing_dates: list[str] = []
         for d in candidate_dates:
             cached = self.db.get_cached_zt_pool(d) if self.db is not None else None
             if cached is not None:
                 past_pools[d] = cached
-            else:
-                missing_dates.append(d)
 
         # If the most recent `lookback_trade_days` weekdays are already cached with real trading data, 0 HTTP calls needed!
         recent_hit_cnt = sum(1 for d in candidate_dates[:lookback_trade_days] if past_pools.get(d))
         if recent_hit_cnt >= lookback_trade_days:
             needed_fetch: list[str] = []
         else:
-            # Always prioritize uncached recent dates first, plus 1-2 holiday fallback dates if needed
             recent_missing = [d for d in candidate_dates[:lookback_trade_days] if d not in past_pools]
             fallback_missing = [d for d in candidate_dates[lookback_trade_days:] if d not in past_pools]
             shortfall = max(0, lookback_trade_days - sum(1 for rows in past_pools.values() if rows))
@@ -934,7 +931,7 @@ class LiveMarketDataProvider(DataProvider):
                 except Exception:
                     return d, []
 
-            with ThreadPoolExecutor(max_workers=min(len(needed_fetch), 4)) as ex:
+            with ThreadPoolExecutor(max_workers=min(len(needed_fetch), 6)) as ex:
                 for d, compact in ex.map(_fetch_one, needed_fetch):
                     if compact:
                         past_pools[d] = compact
@@ -946,10 +943,12 @@ class LiveMarketDataProvider(DataProvider):
 
         # Keep the most recent `lookback_trade_days` non-empty past trading days + today
         valid_past_dates = sorted((d for d, rows in past_pools.items() if rows), reverse=True)[:lookback_trade_days]
+        recent_4_past = set(valid_past_dates[:4])
 
         profile: dict[str, dict[str, Any]] = {}
         # Aggregate past trading days (oldest -> newest)
         for d in sorted(valid_past_dates):
+            in_5d = d in recent_4_past
             for row in past_pools[d]:
                 code = _normalize_code(row.get("code", ""))
                 if len(code) != 6:
@@ -962,13 +961,18 @@ class LiveMarketDataProvider(DataProvider):
                         "name": str(row.get("name", "")).strip(),
                         "zt_days_5d": 0,
                         "max_lbc_5d": 0,
+                        "zt_days_10d": 0,
+                        "max_lbc_10d": 0,
                         "latest_lbc": 0,
                         "last_zt_date": "",
                         "industry": str(row.get("industry", "")).strip(),
                     },
                 )
-                rec["zt_days_5d"] += 1
-                rec["max_lbc_5d"] = max(rec["max_lbc_5d"], lbc)
+                rec["zt_days_10d"] += 1
+                rec["max_lbc_10d"] = max(rec["max_lbc_10d"], lbc)
+                if in_5d:
+                    rec["zt_days_5d"] += 1
+                    rec["max_lbc_5d"] = max(rec["max_lbc_5d"], lbc)
                 rec["latest_lbc"] = lbc
                 rec["last_zt_date"] = d
                 if not rec["industry"] and row.get("industry"):
@@ -985,6 +989,8 @@ class LiveMarketDataProvider(DataProvider):
                     "name": it.name,
                     "zt_days_5d": 0,
                     "max_lbc_5d": 0,
+                    "zt_days_10d": 0,
+                    "max_lbc_10d": 0,
                     "latest_lbc": 0,
                     "last_zt_date": "",
                     "industry": it.industry,
@@ -992,7 +998,9 @@ class LiveMarketDataProvider(DataProvider):
             )
             if rec["last_zt_date"] != base_yyyymmdd:
                 rec["zt_days_5d"] += 1
+                rec["zt_days_10d"] += 1
             rec["max_lbc_5d"] = max(rec["max_lbc_5d"], lbc)
+            rec["max_lbc_10d"] = max(rec["max_lbc_10d"], lbc)
             rec["latest_lbc"] = lbc
             rec["last_zt_date"] = base_yyyymmdd
             if not rec["industry"] and it.industry:
@@ -1107,15 +1115,23 @@ class LiveMarketDataProvider(DataProvider):
                     f"【{stage_hint}】已融合上一交易日({prev_date})涨停/炸板连板底池 + 当前实时盘前/竞价报价，绝不漏掉弱转强与竞价抢筹核心。"
                 )
 
-        # Rolling 5-trading-day official ZT dragon profile (cached in SQLite for instant subsequent scans!)
-        recent_zt_5d = self._fetch_recent_5d_zt_history(resolved_date, zt_pool, lookback_trade_days=4)
+        # Rolling 10-trading-day official ZT dragon profile (cached in SQLite for instant subsequent scans!)
+        recent_zt_5d = self._fetch_recent_5d_zt_history(resolved_date, zt_pool, lookback_trade_days=9)
         rolling_dragon_codes = [
             rec["code"]
             for rec in sorted(
-                (r for r in recent_zt_5d.values() if r.get("max_lbc_5d", 0) >= 2 or r.get("zt_days_5d", 0) >= 2),
-                key=lambda r: (r.get("max_lbc_5d", 0), r.get("zt_days_5d", 0), r.get("last_zt_date", "")),
+                (
+                    r for r in recent_zt_5d.values()
+                    if r.get("max_lbc_10d", r.get("max_lbc_5d", 0)) >= 2
+                    or r.get("zt_days_10d", r.get("zt_days_5d", 0)) >= 2
+                ),
+                key=lambda r: (
+                    r.get("max_lbc_10d", r.get("max_lbc_5d", 0)),
+                    r.get("zt_days_10d", r.get("zt_days_5d", 0)),
+                    r.get("last_zt_date", ""),
+                ),
                 reverse=True,
-            )[:120]
+            )[:150]
         ]
 
         # Merge all recalled candidate codes (prioritizing 5d multi-board dragons, pools, capacity cores & pop)

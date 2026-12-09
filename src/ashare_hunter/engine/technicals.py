@@ -90,8 +90,9 @@ def compute_technical_metrics(
     session: SessionType,
     tech_benchmark_pct: float = 0.0,
     amount_scale_factor: float | None = None,
+    index_daily_bars: dict[str, list[DailyBar]] | None = None,
 ) -> TechnicalMetrics:
-    """Compute intraday VWAP structure and daily moving-average/breakout/volume factors."""
+    """Compute intraday VWAP structure and multi-day (5d/10d/20d/60d) slow trend, RPS, accumulation & resilience factors."""
     # ------------------------------------------------------------------
     # 1. Intraday VWAP & Tape Structure (from Tencent 1-min series)
     # ------------------------------------------------------------------
@@ -196,15 +197,88 @@ def compute_technical_metrics(
     else:
         vol_ratio_5d = round(quote.volume_ratio, 2)
 
-    # 5-day and 20-day return
+    # 5-day, 10-day, and 20-day return
     ret_5d_pct = 0.0
     if len(closes) >= 6 and closes[-6] > 0:
         ret_5d_pct = round(((closes[-1] - closes[-6]) / closes[-6]) * 100.0, 2)
+    ret_10d_pct = 0.0
+    if len(closes) >= 11 and closes[-11] > 0:
+        ret_10d_pct = round(((closes[-1] - closes[-11]) / closes[-11]) * 100.0, 2)
     ret_20d_pct = 0.0
     if len(closes) >= 21 and closes[-21] > 0:
         ret_20d_pct = round(((closes[-1] - closes[-21]) / closes[-21]) * 100.0, 2)
 
     rps_vs_tech_pct = round(quote.pct_chg - tech_benchmark_pct, 2)
+
+    # Multi-day true excess returns (RPS 5d / 10d / 20d) & counter-trend resilience vs Tech Benchmark (CYB/KC50)
+    def _bench_ret_n(n: int) -> float:
+        if not index_daily_bars:
+            return 0.0
+        vals: list[float] = []
+        for sym in ("sz399006", "sh000688", "sh000001"):
+            ib = index_daily_bars.get(sym) or []
+            if len(ib) >= n + 1 and ib[-(n + 1)].close > 0:
+                vals.append(((ib[-1].close - ib[-(n + 1)].close) / ib[-(n + 1)].close) * 100.0)
+            if len(vals) >= 2:
+                break
+        return (sum(vals) / len(vals)) if vals else 0.0
+
+    rps_5d_pct = round(ret_5d_pct - _bench_ret_n(5), 2)
+    rps_10d_pct = round(ret_10d_pct - _bench_ret_n(10), 2)
+    rps_20d_pct = round(ret_20d_pct - _bench_ret_n(20), 2)
+
+    # Trend persistence: how many of the last 20 trading days closed on/above MA10
+    days_above_ma10_20d = 0
+    if len(closes) >= 12:
+        start_i = max(9, len(closes) - 20)
+        for i in range(start_i, len(closes)):
+            m10_i = sum(closes[i - 9 : i + 1]) / 10.0
+            if m10_i > 0 and closes[i] >= m10_i * 0.995:
+                days_above_ma10_20d += 1
+
+    # Multi-day capital accumulation: prior 5d avg amount vs prior 20d avg amount
+    prior_daily = daily_bars[:-1] if len(daily_bars) >= 2 else daily_bars
+    amt_20d_avg_yi = 0.0
+    amt_5d_to_20d_ratio = 1.0
+    if prior_daily:
+        amts_20 = [_estimate_bar_amount_yi(b) for b in prior_daily[-20:]]
+        amts_5 = [_estimate_bar_amount_yi(b) for b in prior_daily[-5:]]
+        valid_20 = [a for a in amts_20 if a > 0]
+        valid_5 = [a for a in amts_5 if a > 0]
+        if valid_20:
+            amt_20d_avg_yi = round(sum(valid_20) / len(valid_20), 2)
+        if valid_5 and amt_20d_avg_yi > 0:
+            avg5_a = sum(valid_5) / len(valid_5)
+            amt_5d_to_20d_ratio = round(avg5_a / amt_20d_avg_yi, 2)
+
+    # 10-day strong active leadership days & counter-trend resilience days
+    strong_thresh = 6.0 if quote.board.value in ("chinext", "star") else 4.0
+    strong_days_10d = 0
+    resilience_days_10d = 0
+    idx_daily_ret_by_date: dict[str, float] = {}
+    if index_daily_bars:
+        date_rets: dict[str, list[float]] = {}
+        for sym in ("sz399006", "sh000688"):
+            ib = index_daily_bars.get(sym) or []
+            for j in range(1, len(ib)):
+                pc = ib[j - 1].close
+                if pc > 0 and ib[j].date:
+                    date_rets.setdefault(ib[j].date, []).append(((ib[j].close - pc) / pc) * 100.0)
+        for d, arr in date_rets.items():
+            idx_daily_ret_by_date[d] = sum(arr) / len(arr)
+
+    recent_10 = daily_bars[-11:]
+    for i in range(1, len(recent_10)):
+        prev_c = recent_10[i - 1].close
+        if prev_c <= 0:
+            continue
+        day_chg = ((recent_10[i].close - prev_c) / prev_c) * 100.0
+        if day_chg >= strong_thresh:
+            strong_days_10d += 1
+        idx_chg = idx_daily_ret_by_date.get(recent_10[i].date)
+        if idx_chg is not None and idx_chg <= -0.35:
+            if day_chg > 0.0 or (day_chg - idx_chg) >= 2.2:
+                resilience_days_10d += 1
 
     # 20D & 60D Breakout check (comparing current price/high vs prior bars)
     is_new_high_20d = False
@@ -278,6 +352,14 @@ def compute_technical_metrics(
         ret_5d_pct=ret_5d_pct,
         ret_20d_pct=ret_20d_pct,
         rps_vs_tech_pct=rps_vs_tech_pct,
+        rps_5d_pct=rps_5d_pct,
+        rps_10d_pct=rps_10d_pct,
+        rps_20d_pct=rps_20d_pct,
+        days_above_ma10_20d=days_above_ma10_20d,
+        amt_20d_avg_yi=amt_20d_avg_yi,
+        amt_5d_to_20d_ratio=amt_5d_to_20d_ratio,
+        strong_days_10d=strong_days_10d,
+        resilience_days_10d=resilience_days_10d,
         atr14_pct=atr14_pct,
         is_new_high_20d=is_new_high_20d,
         is_new_high_60d=is_new_high_60d,

@@ -524,6 +524,7 @@ def apply_dragon_brief_to_report(report: ScanReport, brief: StockDragonBrief) ->
                         c.t1_trigger_summary = "触发逻辑证伪/风控红线，直接回避"
 
     _apply_list(report.buyable_picks)
+    _apply_list(report.core_dragons)
     _apply_list(report.popularity_leaders)
     _apply_list(report.rally_leaders)
     _apply_list(report.benchmarks)

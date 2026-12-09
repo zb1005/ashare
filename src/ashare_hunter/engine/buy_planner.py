@@ -321,8 +321,14 @@ def _plan_trade_action_core(
         )
 
     # ------------------------------------------------------------------
-    # Rule 2: Deep intraday decline filter (不接下跌飞刀)
+    # Rule 2: Deep intraday decline filter (不接下跌飞刀; intact multi-day dragons stay tracked as 真龙分歧低吸)
     # ------------------------------------------------------------------
+    is_intact_multiday_dragon = (
+        score.dragon_status_score >= 68.0
+        and quote.pct_chg >= -4.8
+        and (tech.ma10 <= 0 or quote.price >= tech.ma10 * 0.975)
+        and not (tech.pullback_from_high_pct >= 7.0 and est_turnover >= 28.0)
+    )
     min_dip = (
         config.sessions.midday.trend_dip_pct_min
         if is_midday
@@ -330,6 +336,20 @@ def _plan_trade_action_core(
     )
     if quote.pct_chg < min_dip:
         role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+        if is_intact_multiday_dragon:
+            extra_risks.append(f"盘中正常分歧洗盘（{quote.pct_chg:+.2f}%），严禁左侧硬接飞刀，等回踩均线缩量企稳")
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="真龙分歧低吸",
+                action_plan=(
+                    f"多日主线真龙正常分歧洗盘（当前 {quote.pct_chg:+.2f}%，MA5={key_levels.support_ma5:.2f} / MA10={key_levels.support_ma10:.2f} 未破位）。"
+                    f"暂不左侧盲接飞刀，严密盯守 MA5/MA10 缩量企稳并翻上分时均线 {key_levels.support_vwap:.2f} 时低吸承接，破 {key_levels.stop_loss_ref:.2f} 放弃。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
         return TradePlanDecision(
             leader_role=role,
             buyable=False,
@@ -432,8 +452,21 @@ def _plan_trade_action_core(
                 extra_risk_flags=extra_risks,
             )
 
-        # Fallback non-compelling midday stock
+        # Fallback: intact multi-day dragons stay tracked as 真龙分歧低吸 rather than vanishing on a -0.9% VWAP tick
         role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+        if is_intact_multiday_dragon:
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="真龙分歧低吸",
+                action_plan=(
+                    f"多日主线真龙盘中分歧震荡（现价 {quote.price:.2f}，分时均价 {key_levels.support_vwap:.2f}，MA5 {key_levels.support_ma5:.2f}）。"
+                    f"暂不盲追，等下午回踩 MA5 缩量企稳或重新站稳均价线 {key_levels.support_vwap:.2f} 时择机低吸。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
         return TradePlanDecision(
             leader_role=role,
             buyable=False,
@@ -518,6 +551,19 @@ def _plan_trade_action_core(
             )
 
         role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+        if is_intact_multiday_dragon and tech.pullback_from_high_pct <= 6.5:
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=True,
+                unbuyable_reason="",
+                buy_strategy="真龙分歧低吸",
+                action_plan=(
+                    f"多日主线真龙尾盘分歧蓄势（MA5={key_levels.support_ma5:.2f} / 均价={key_levels.support_vwap:.2f}）。"
+                    f"暂未触发 14:30 强势确认，不急于拿重仓隔夜，等回踩均线缩量企稳或次日早盘确认弱转强再低吸。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
         return TradePlanDecision(
             leader_role=role,
             buyable=False,
@@ -620,8 +666,21 @@ def _plan_trade_action_core(
             extra_risk_flags=extra_risks,
         )
 
-    # Default: watch list
+    # Default: intact multi-day dragons stay tracked as 真龙分歧低吸; others go to watch list
     role = _classify_leader_role(score, quote, est_amount_yi, tech, is_benchmark=False)
+    if is_intact_multiday_dragon:
+        return TradePlanDecision(
+            leader_role=role,
+            buyable=True,
+            unbuyable_reason="",
+            buy_strategy="真龙分歧低吸",
+            action_plan=(
+                f"多日主线真龙休整蓄势（MA5={key_levels.support_ma5:.2f} / MA10={key_levels.support_ma10:.2f} 未破位）。"
+                f"次日切忌无脑追高，优先盯防回踩 MA5/均价线缩量止跌企稳低吸，或早盘放量反包确认弱转强。"
+            ),
+            key_levels=key_levels,
+            extra_risk_flags=extra_risks,
+        )
     return TradePlanDecision(
         leader_role=role,
         buyable=False,
@@ -677,7 +736,7 @@ def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfil
                 f"上午分歧换手成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x，进攻量占比 {vp.up_vol_ratio_pct:.0f}%）。"
                 f"下午观察锚：回踩均价线时要显著缩量；再次拉升冲板时 15 分钟内需放量补足 {round(vp.today_amount_yi * 0.25, 2):.2f} 亿以上，才确认资金回流回封。"
             )
-        if buy_strategy == "趋势中军低吸":
+        if buy_strategy in ("趋势中军低吸", "真龙分歧低吸"):
             return (
                 f"上午成交 {vp.today_amount_yi:.2f} 亿（5日均量 {vp.avg_5d_amount_yi:.1f} 亿，相对昨日 {vp.vol_ratio_prev1d:.2f}x）。"
                 f"下午观察锚：回踩 MA5/分时均线时缩量（下午增量不超过 {aft_lo:.2f} 亿）且跌幅收窄是理想低吸量；若突然放巨量向下砸盘则严禁接飞刀。"
@@ -714,7 +773,7 @@ def build_volume_guide(session: SessionType, buy_strategy: str, vp: VolumeProfil
             f"次日量能锚：若早盘回踩低吸，10:00 前缩量在 {vp.next_30m_dip_max_yi:.2f} 亿以内且不破 MA5 最安全；"
             f"若二波放量突破今日高点，10:00 前需达 {vp.next_30m_attack_yi:.2f} 亿以上确认资金接力。"
         )
-    if buy_strategy in ("均线分歧低吸", "趋势加速跟随"):
+    if buy_strategy in ("均线分歧低吸", "趋势加速跟随", "真龙分歧低吸"):
         return (
             f"今日成交 {vp.today_amount_yi:.2f} 亿（昨日 {vp.vol_ratio_prev1d:.2f}x / 5日均 {vp.avg_5d_amount_yi:.1f} 亿，评级：{vp.volume_grade}）。"
             f"次日量能锚：① 回踩 5日/10日线低吸时，10:00 前成交控制在 {vp.next_30m_dip_max_yi:.2f} 亿以内（缩量洗盘不恐慌）；"
@@ -783,7 +842,7 @@ def build_execution_playbook(
         action_verb = "真龙观察(不追)"
     elif tier == "放弃观望":
         action_verb = "空仓回避"
-    elif buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸", "尾盘分歧低吸"):
+    elif buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸", "尾盘分歧低吸", "真龙分歧低吸"):
         action_verb = "核心低吸"
     elif buy_strategy in ("尾盘T+1确认", "尾盘炸板承接观察"):
         action_verb = "尾盘确认"

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261208v16" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261209v18" />
 </head>
 <body>
   <div class="app-shell">
@@ -175,15 +175,18 @@
           <div id="stock-catalyst-body"></div>
         </section>
 
-        <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="当日锁定 TOP 3 核心焦点执行卡">
+        <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="多日共识真龙 TOP 3 核心焦点执行卡">
           <div class="panel-header" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;">
             <div>
-              <h2>当日锁定 TOP 3 核心焦点 · T+1 精确执行卡（防盘中跳票）</h2>
-              <span class="meta-stamp">同一交易日锁定核心 TOP 3（除非跌破位/硬风控或被新龙领先 +10 分强势接棒才换血），支持手动 📌 钉选</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h2 style="margin:0;">多日共识真龙 TOP 3 · 身份稳态 × 盘中买点状态解耦</h2>
+                <span id="dragon-regime-badge" class="regime-badge hidden"></span>
+              </div>
+              <span class="meta-stamp">由 6 维多日共识引擎（5/10/20日超额、大资金堆量、10日空间韧性、龙虎榜席位、产业纯度）自然稳态选龙，告别盘中跳票；支持手动 📌 收藏置顶</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span id="focus-picks-meta" class="meta-stamp"></span>
-              <button id="btn-reset-focus-lock" class="btn-ghost" type="button" style="padding:3px 9px;font-size:11px;" title="清空当日焦点锁，按最新分数重新选出 TOP 3">重置锁定</button>
+              <button id="btn-reset-focus-lock" class="btn-ghost" type="button" style="padding:3px 9px;font-size:11px;" title="清空手动置顶收藏，完全按多日共识主榜排序">清空手动置顶</button>
             </div>
           </div>
           <div id="focus-picks-grid" class="focus-picks-grid"></div>
@@ -194,6 +197,9 @@
             <nav class="tab-strip" role="tablist" aria-label="个股视图切换">
               <button class="tab-btn active" data-tab="buyable" role="tab" type="button">
                 精选可买核心 <span id="cnt-buyable" class="tab-cnt">0</span>
+              </button>
+              <button class="tab-btn" data-tab="core_dragons" role="tab" type="button" title="身份与盘中买点解耦：含已封板与正常洗盘中的多日科技真龙全名单，全天高度稳态">
+                👑 真龙共识池 <span id="cnt-core-dragons" class="tab-cnt">0</span>
               </button>
               <button class="tab-btn" data-tab="popularity" role="tab" type="button">
                 人气龙 TOP <span id="cnt-popularity" class="tab-cnt">0</span>
@@ -231,8 +237,8 @@
                 <option value="all">全部买点策略</option>
               </select>
               <select id="sort-select" class="ctrl-select compact" aria-label="排序方式">
-                <option value="winrate">按当日锁定+稳态主榜</option>
-                <option value="dragon">按龙头底蕴分(慢变量稳态)</option>
+                <option value="winrate">按多日真龙共识主榜</option>
+                <option value="dragon">按 6 维真龙共识分(稳态)</option>
                 <option value="composite">按双轨综合分</option>
                 <option value="popularity">按人气分</option>
                 <option value="rally">按领涨分</option>
@@ -628,9 +634,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261208v17"></script>
-  <script src="/static/etf.js?v=20261208v17"></script>
-  <script src="/static/national_team.js?v=20261208v17"></script>
-  <script src="/static/monitor.js?v=20261208v17"></script>
+  <script src="/static/app.js?v=20261209v18"></script>
+  <script src="/static/etf.js?v=20261209v18"></script>
+  <script src="/static/national_team.js?v=20261209v18"></script>
+  <script src="/static/monitor.js?v=20261209v18"></script>
 </body>
 </html>

@@ -180,7 +180,94 @@ class HunterDatabase:
                     notes_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS stock_purity_cache (
+                    code TEXT PRIMARY KEY,
+                    authenticity_grade TEXT NOT NULL,
+                    catalyst_level TEXT NOT NULL,
+                    logic_score_delta REAL NOT NULL,
+                    thesis TEXT NOT NULL,
+                    source_mode TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
+            )
+
+    def get_cached_purity(self, codes: list[str], ttl_days: int = 5) -> dict[str, dict[str, Any]]:
+        if not codes:
+            return {}
+        cutoff = int(time.time()) - max(ttl_days, 1) * 86400
+        placeholders = ",".join("?" for _ in codes)
+        out: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT code, authenticity_grade, catalyst_level, logic_score_delta, thesis, source_mode, trade_date
+                FROM stock_purity_cache
+                WHERE code IN ({placeholders}) AND updated_at >= ?
+                """,
+                (*codes, cutoff),
+            ).fetchall()
+            for r in rows:
+                out[r["code"]] = {
+                    "code": r["code"],
+                    "authenticity_grade": r["authenticity_grade"],
+                    "catalyst_level": r["catalyst_level"],
+                    "logic_score_delta": float(r["logic_score_delta"]),
+                    "thesis": r["thesis"],
+                    "source_mode": r["source_mode"],
+                    "trade_date": r["trade_date"],
+                }
+        return out
+
+    def upsert_cached_purity(self, items: list[dict[str, Any]]) -> None:
+        if not items:
+            return
+        now_ts = int(time.time())
+        rows = [
+            (
+                str(x.get("code") or "").strip(),
+                str(x.get("authenticity_grade") or "").strip(),
+                str(x.get("catalyst_level") or "").strip(),
+                float(x.get("logic_score_delta") or 0.0),
+                str(x.get("thesis") or "").strip()[:200],
+                str(x.get("source_mode") or "rule").strip(),
+                str(x.get("trade_date") or "").strip(),
+                now_ts,
+            )
+            for x in items
+            if len(str(x.get("code") or "").strip()) == 6 and str(x.get("authenticity_grade") or "").strip()
+        ]
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO stock_purity_cache (
+                    code, authenticity_grade, catalyst_level, logic_score_delta,
+                    thesis, source_mode, trade_date, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    authenticity_grade = CASE
+                        WHEN excluded.source_mode = 'llm' OR stock_purity_cache.source_mode != 'llm'
+                        THEN excluded.authenticity_grade ELSE stock_purity_cache.authenticity_grade END,
+                    catalyst_level = CASE
+                        WHEN excluded.source_mode = 'llm' OR stock_purity_cache.source_mode != 'llm'
+                        THEN excluded.catalyst_level ELSE stock_purity_cache.catalyst_level END,
+                    logic_score_delta = CASE
+                        WHEN excluded.source_mode = 'llm' OR stock_purity_cache.source_mode != 'llm'
+                        THEN excluded.logic_score_delta ELSE stock_purity_cache.logic_score_delta END,
+                    thesis = CASE
+                        WHEN excluded.source_mode = 'llm' OR stock_purity_cache.source_mode != 'llm'
+                        THEN excluded.thesis ELSE stock_purity_cache.thesis END,
+                    source_mode = CASE
+                        WHEN excluded.source_mode = 'llm' THEN 'llm' ELSE stock_purity_cache.source_mode END,
+                    trade_date = excluded.trade_date,
+                    updated_at = excluded.updated_at
+                """,
+                rows,
             )
 
     def get_daily_focus_lock(self, trade_date: str, data_source: str = "live") -> dict[str, Any]:

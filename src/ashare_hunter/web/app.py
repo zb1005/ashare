@@ -439,7 +439,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         report = db.get_report(req.report_id)
         if report is None:
             raise HTTPException(status_code=404, detail="未找到指定扫描报告")
-        all_cands = list(report.buyable_picks) + list(report.benchmarks)
+        all_cands = list(report.buyable_picks) + list(report.core_dragons) + list(report.benchmarks)
         target = next((c for c in all_cands if c.code == req.code), None)
         if target is None:
             raise HTTPException(status_code=404, detail=f"报告中未找到标的 {req.code}")
@@ -910,7 +910,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         if report is None:
             raise HTTPException(status_code=404, detail="未找到扫描报告，请先执行一次个股扫描")
 
-        pool = report.buyable_picks + report.benchmarks + report.popularity_leaders + report.rally_leaders
+        pool = report.buyable_picks + report.core_dragons + report.benchmarks + report.popularity_leaders + report.rally_leaders
         cand = next((c for c in pool if c.code == norm_code), None)
         if cand is None:
             raise HTTPException(status_code=404, detail=f"当前报告中未找到标的 {norm_code}")
@@ -1028,8 +1028,26 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
 
         brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=llm_cfg)
         apply_dragon_brief_to_report(report, brief)
+        if brief.stock_verdicts:
+            try:
+                db.upsert_cached_purity(
+                    [
+                        {
+                            "code": v.code,
+                            "authenticity_grade": v.authenticity_grade,
+                            "catalyst_level": v.catalyst_level,
+                            "logic_score_delta": v.logic_score_delta,
+                            "thesis": v.thesis,
+                            "source_mode": "llm" if brief.mode == "llm" else "rule",
+                            "trade_date": report.trade_date,
+                        }
+                        for v in brief.stock_verdicts
+                    ]
+                )
+            except Exception:
+                pass
         reconcile_unified_identity_and_t1_action(report)
-        apply_daily_focus_lock_to_report(report, db, save_lock=True)
+        apply_daily_focus_lock_to_report(report, db, save_lock=True, manual_only=True)
         db.save_report(report)
         return {
             "brief": brief.model_dump(),
@@ -1074,7 +1092,7 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="action 必须为 pin / unpin / reset")
 
         db.save_daily_focus_lock(report.trade_date, report.data_source, prev_codes, manual_codes, notes)
-        apply_daily_focus_lock_to_report(report, db, save_lock=True)
+        apply_daily_focus_lock_to_report(report, db, save_lock=True, manual_only=True)
         db.save_report(report)
         updated_lock = db.get_daily_focus_lock(report.trade_date, report.data_source)
         return {
