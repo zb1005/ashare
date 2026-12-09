@@ -332,7 +332,8 @@ def test_same_theme_horse_race_crowns_leaders_and_blocks_laggards() -> None:
         theme_position_label=echelon["000006"][1],
     )
     assert tr_laggard.verdict != "优选可做"
-    assert tr_laggard.checks[-1].status == "fail"
+    chk8 = next(c for c in tr_laggard.checks if c.label == "龙头辨识度")
+    assert chk8.status == "fail"
 
 
 def test_intraday_8_scenario_sell_engine_and_proactive_sell_hint() -> None:

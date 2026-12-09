@@ -16,6 +16,10 @@ from ashare_hunter.ai.etf_macro_analyst import (
     apply_macro_brief_to_report,
 )
 from ashare_hunter.ai.llm_analyst import LLM_PRESETS, analyze_stock_deep, mask_api_key
+from ashare_hunter.ai.stock_catalyst_analyst import (
+    analyze_stock_dragon_catalysts,
+    apply_dragon_brief_to_report,
+)
 from ashare_hunter.config import LlmConfig, StrategyConfig, load_config
 from ashare_hunter.data.live_provider import LiveMarketDataProvider
 from ashare_hunter.data.mock_provider import MockMarketDataProvider
@@ -166,6 +170,11 @@ class LlmConfigUpdateRequest(BaseModel):
 class DeepAuditRequest(BaseModel):
     report_id: str | None = None
     code: str
+    force_refresh: bool = False
+
+
+class StockCatalystAuditRequest(BaseModel):
+    report_id: str | None = None
     force_refresh: bool = False
 
 
@@ -870,5 +879,33 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
         if not audit.warning_note:
             db.save_stock_deep_audit(cache_key, clean_code, report.trade_date, audit.mode, audit.model_dump_json())
         return {"audit": audit.model_dump(), "cached": False}
+
+    @app.post("/api/stock/ai-catalyst")
+    def analyze_stock_catalyst_endpoint(req: StockCatalystAuditRequest) -> dict[str, Any]:
+        report = db.get_report(req.report_id) if req.report_id else db.get_latest_report()
+        if report is None:
+            raise HTTPException(status_code=404, detail="未找到个股扫描报告，请先执行一次个股扫描")
+
+        llm_cfg = _resolve_llm_config()
+        resolved_key = llm_cfg.resolved_api_key()
+        active_llm = bool(llm_cfg.enabled and (resolved_key or llm_cfg.provider == "ollama"))
+
+        if not req.force_refresh and active_llm and report.dragon_brief and report.dragon_brief.mode == "llm":
+            return {
+                "brief": report.dragon_brief.model_dump(),
+                "report": report.model_dump(),
+                "active_llm": active_llm,
+                "cached": True,
+            }
+
+        brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=llm_cfg)
+        apply_dragon_brief_to_report(report, brief)
+        db.save_report(report)
+        return {
+            "brief": brief.model_dump(),
+            "report": report.model_dump(),
+            "active_llm": active_llm,
+            "cached": False,
+        }
 
     return app

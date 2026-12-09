@@ -76,9 +76,9 @@ def test_calibrated_8dim_winrate_separates_leaders_from_laggards() -> None:
         zb_item=None,
         score_breakdown=ScoreBreakdown(popularity_score=31.0, rally_score=45.0, composite_score=56.8),
     )
-    assert len(tr_weak.checks) == 8
-    assert tr_weak.checks[-1].label == "龙头辨识度"
-    assert tr_weak.checks[-1].status == "fail"
+    assert len(tr_weak.checks) == 9
+    chk8 = next(c for c in tr_weak.checks if c.label == "龙头辨识度")
+    assert chk8.status == "fail"
     assert tr_weak.verdict != "优选可做"
 
     # Strong leader WITH insider selling landmine in notice body -> blocked from 优选可做!

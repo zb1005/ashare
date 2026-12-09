@@ -162,7 +162,45 @@ class HunterDatabase:
                     payload_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS lhb_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    code TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
+            )
+
+    def get_cached_lhb(self, code: str, trade_date: str, ttl_hours: int = 12) -> dict[str, Any] | None:
+        key = f"{trade_date}:{code}"
+        cutoff = int(time.time()) - ttl_hours * 3600
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, updated_at FROM lhb_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+            if not row or int(row["updated_at"]) < cutoff:
+                return None
+            try:
+                data = json.loads(row["payload_json"])
+                return data if isinstance(data, dict) else None
+            except Exception:
+                return None
+
+    def save_cached_lhb(self, code: str, trade_date: str, payload: dict[str, Any]) -> None:
+        key = f"{trade_date}:{code}"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO lhb_cache (cache_key, code, trade_date, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, code, trade_date, json.dumps(payload, ensure_ascii=False), int(time.time())),
             )
 
     def get_cached_zt_pool(self, trade_date: str) -> list[dict[str, Any]] | None:

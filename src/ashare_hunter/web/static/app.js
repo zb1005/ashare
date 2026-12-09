@@ -18,6 +18,7 @@
     report: null,
     history: [],
     loading: false,
+    aiCatalystLoading: false,
   };
 
   const els = {
@@ -33,6 +34,12 @@
     btnExportHtml: document.getElementById("btn-export-html"),
     statusBar: document.getElementById("status-bar"),
     indexRibbon: document.getElementById("index-ribbon"),
+    stockActionGate: document.getElementById("stock-action-gate"),
+    stockCatalystSection: document.getElementById("stock-catalyst-section"),
+    stockCatalystMeta: document.getElementById("stock-catalyst-meta"),
+    stockCatalystBody: document.getElementById("stock-catalyst-body"),
+    btnRunStockAiCatalyst: document.getElementById("btn-run-stock-ai-catalyst"),
+    btnStockCatalystConfig: document.getElementById("btn-stock-catalyst-config"),
     metaStamp: document.getElementById("meta-stamp"),
     sentimentBody: document.getElementById("sentiment-body"),
     themeGrid: document.getElementById("theme-grid"),
@@ -385,6 +392,39 @@
     return `<span class="pill ${cls}" style="font-size:10px;padding:1px 6px;">${esc(tag)}</span>`;
   }
 
+  function renderLifecyclePill(c) {
+    const st = c.lifecycle_stage || c.tradeability?.lifecycle_stage || "";
+    if (!st) return "";
+    let cls = "hot";
+    if (st.startsWith("🎯")) cls = "gold";
+    else if (st.startsWith("⚡")) cls = "tail";
+    else if (st.startsWith("💀")) cls = "dead";
+    return `<span class="stage-pill ${cls}">${esc(st)}</span>`;
+  }
+
+  function renderLhbPill(c) {
+    const lhb = c.dragon_tiger;
+    const v = lhb?.seat_verdict || c.tradeability?.lhb_verdict || "";
+    if (!v) return "";
+    let cls = "mid";
+    if (v.startsWith("🟢")) cls = "good";
+    else if (v.startsWith("🔴")) cls = "bad";
+    else if (v.startsWith("⚠️")) cls = "warn";
+    const netTxt = lhb ? ` ${lhb.net_buy_yi >= 0 ? "+" : ""}${Number(lhb.net_buy_yi).toFixed(2)}亿` : "";
+    return `<span class="lhb-pill ${cls}" title="${esc(lhb?.seat_summary || v)}">🐉 ${esc(v)}${esc(netTxt)}</span>`;
+  }
+
+  function renderCatalystGradePill(c) {
+    const g = c.catalyst_grade || "";
+    if (!g) return "";
+    let cls = "cat";
+    if (g === "正宗核心真龙") cls = "core";
+    else if (g === "产业链强受益") cls = "def";
+    else if (g === "蹭概念边缘杂毛") cls = "weak";
+    else if (g === "逻辑证伪警示") cls = "risk";
+    return `<span class="logic-pill ${cls}" title="${esc(c.catalyst_thesis || "")}">${esc(g)}</span>`;
+  }
+
   function renderStockTable(rows) {
     if (!rows.length) {
       els.workspaceBody.innerHTML = `
@@ -414,6 +454,10 @@
         const regTxt = tr.regulation_risk || "监管安全";
         const posPill = renderDragonPositionPill(c);
         const consPill = renderConsensusPill(c);
+        const stagePill = renderLifecyclePill(c);
+        const lhbPill = renderLhbPill(c);
+        const catPill = renderCatalystGradePill(c);
+        const rrVal = c.execution_playbook?.risk_reward_ratio || tr.risk_reward_ratio || 0;
         const isPersistent = (c.continuity_count || 1) >= 2 || (c.multi_day_days || 1) >= 2;
         const contPill = c.continuity_tag
           ? `<span class="pill" style="${
@@ -432,11 +476,14 @@
               ${contPill}
             </div>
             <div class="stock-cell-sub">${esc(boardTag)} · ${esc((c.matched_concepts || []).slice(0, 3).join(" / "))}</div>
-            ${consPill ? `<div style="margin-top:3px;">${consPill}</div>` : ""}
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">${stagePill}${lhbPill}${consPill}</div>
           </td>
           <td>
             <div>${esc(c.primary_theme_name)}</div>
-            ${posPill ? `<div style="margin-top:3px;">${posPill}</div>` : `<div class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</div>`}
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">
+              ${posPill || `<span class="stock-cell-sub">${c.matched_themes.length > 1 ? "+" + (c.matched_themes.length - 1) + "主线共振" : "核心概念"}</span>`}
+              ${catPill}
+            </div>
           </td>
           <td>
             <div>
@@ -444,10 +491,10 @@
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
               ${(tr.landmine_flags || []).length && !(c.consensus_tag || "").startsWith("🔥") ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
-            <div class="stock-cell-sub num" title="8维规则合规度分，非历史统计胜率；真实T+1/T+3统计请看「实盘绩效验证」">
-              合规分 ${Number(wrScore).toFixed(0)} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%${(tr.recent_notices || []).length ? ` · 公告${tr.recent_notices.length}条` : ""}
+            <div class="stock-cell-sub num" title="9维规则合规度分（含龙虎榜/阶段/盈亏比）">
+              合规分 ${Number(wrScore).toFixed(0)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""} · 10日偏离 ${Number(tr.dev_10d_pct || 0) >= 0 ? "+" : ""}${Number(tr.dev_10d_pct || 0).toFixed(0)}%
             </div>
-            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}${c.key_levels?.stop_loss_rule_tag ? ` (${esc(c.key_levels.stop_loss_rule_tag.split("(")[0])})` : ""}</div>` : ""}
+            ${c.execution_playbook && c.execution_playbook.buy_zone_low > 0 && c.buyable ? `<div class="stock-cell-sub num" style="color:var(--text-secondary);">${c.execution_playbook.action_verb ? `【${esc(c.execution_playbook.action_verb)}】` : ""}买区 ${Number(c.execution_playbook.buy_zone_low).toFixed(2)}~${Number(c.execution_playbook.buy_zone_high).toFixed(2)} · 止损 ${Number(c.execution_playbook.hard_stop_price).toFixed(2)}</div>` : ""}
           </td>
           <td>
             <span class="pill ${rolePillClass(c.leader_role)}">${esc(c.leader_role)}</span>
@@ -898,8 +945,42 @@
       </div>
     `;
 
+    const lhb = c.dragon_tiger;
+    const lhbSectionHtml = lhb
+      ? `
+      <div class="drawer-section">
+        <h3>
+          🐉 近 3 日龙虎榜席位拆解（${esc(lhb.trade_date)}）
+          ${renderLhbPill(c)}
+        </h3>
+        <div class="volume-guide-box" style="margin-top:0;">
+          <strong>上榜原因：</strong>${esc(lhb.explanation || "异动上榜")}<br/>
+          <strong>筹码结构：</strong>${esc(lhb.seat_summary)}（总净买 <b>${lhb.net_buy_yi >= 0 ? "+" : ""}${Number(lhb.net_buy_yi).toFixed(2)} 亿</b> · 机构净买 <b>${lhb.inst_net_yi >= 0 ? "+" : ""}${Number(lhb.inst_net_yi).toFixed(2)} 亿</b> · 拉萨买席 ${lhb.lasa_buy_seats} · 量化买席 ${lhb.quant_buy_seats}）<br/>
+          ${(lhb.top_buy_seats || []).length ? `<strong>买榜前排：</strong>${esc(lhb.top_buy_seats.join(" / "))}<br/>` : ""}
+          ${(lhb.top_sell_seats || []).length ? `<strong>卖榜前排：</strong>${esc(lhb.top_sell_seats.join(" / "))}` : ""}
+        </div>
+      </div>
+    `
+      : "";
+
+    const catSectionHtml = c.catalyst_thesis
+      ? `
+      <div class="drawer-section">
+        <h3>
+          🧠 主线催化纯度与证伪红线 ${renderCatalystGradePill(c)}
+        </h3>
+        <div class="volume-guide-box" style="margin-top:0;">
+          <strong>逻辑纯度研判：</strong>${esc(c.catalyst_thesis)}<br/>
+          ${c.catalyst_falsification ? `<strong>证伪红线：</strong><span style="color:#fca5a5;">${esc(c.catalyst_falsification)}</span>` : ""}
+        </div>
+      </div>
+    `
+      : "";
+
     els.drawerContent.innerHTML = `
       ${playbookSectionHtml}
+      ${lhbSectionHtml}
+      ${catSectionHtml}
       ${tradeabilitySectionHtml}
       ${deepAuditSectionHtml}
 
@@ -1063,23 +1144,140 @@
     els.detailDrawer.setAttribute("aria-hidden", "true");
   }
 
+  function renderActionGate(report) {
+    const el = els.stockActionGate;
+    if (!el) return;
+    const gate = report?.sentiment?.action_gate;
+    if (!gate || !gate.headline) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden", "green", "amber", "red");
+    el.classList.add(gate.gate_color || "amber");
+
+    const relayPillCls = gate.allow_chase_relay ? "good" : "danger";
+    const nucCls = (gate.high_board_nuclear_count || 0) > 0 ? "danger" : "good";
+    const contCls =
+      gate.mainline_continuity === "主线连续发酵"
+        ? "good"
+        : gate.mainline_continuity === "常规轮动"
+        ? "warn"
+        : "danger";
+
+    el.innerHTML = `
+      <div class="gate-top-row">
+        <div class="gate-headline">${esc(gate.headline)}</div>
+        <div class="gate-meta-pills num">
+          <span class="gate-pill ${gate.gate_color === "green" ? "good" : gate.gate_color === "red" ? "danger" : "warn"}">总闸：${esc(gate.gate_level)} · 总仓上限 ${Number(gate.max_total_position_pct || 0)}%</span>
+          <span class="gate-pill ${relayPillCls}">${gate.allow_chase_relay ? "✓ 允许前排换手接力" : "✗ 禁止高位追涨接力"}</span>
+          <span class="gate-pill ${nucCls}">高标核按钮：${Number(gate.high_board_nuclear_count || 0)} 家</span>
+          <span class="gate-pill ${contCls}">持续性：${esc(gate.mainline_continuity || "常规轮动")}</span>
+          ${gate.macro_risk_appetite_hint ? `<span class="gate-pill warn">跨资产风偏：${esc(gate.macro_risk_appetite_hint)}</span>` : ""}
+        </div>
+      </div>
+      <div class="gate-rule-line"><strong>操作纪律：</strong>${esc(gate.execution_rule)}</div>
+      ${
+        (gate.reasons || []).length
+          ? `<div class="gate-reasons-list">${gate.reasons.map((r) => `<span class="gate-reason-chip">${esc(r)}</span>`).join("")}</div>`
+          : ""
+      }
+    `;
+  }
+
+  function renderStockCatalystPanel(report) {
+    const sec = els.stockCatalystSection;
+    const body = els.stockCatalystBody;
+    const meta = els.stockCatalystMeta;
+    if (!sec || !body) return;
+    const brief = report?.dragon_brief;
+    if (!brief) {
+      sec.classList.add("hidden");
+      return;
+    }
+    sec.classList.remove("hidden");
+    const isLlm = brief.mode === "llm";
+    if (meta) {
+      meta.textContent = `${isLlm ? "🧠 大模型主线催化审查" : "⚙️ 跨源要闻与龙虎榜规则基线"}（${brief.model_name || ""} · ${brief.generated_at || ""}）`;
+    }
+
+    const sustCls =
+      brief.mainline_sustainability === "中期强主线"
+        ? "mid"
+        : brief.mainline_sustainability === "阶段事件催化"
+        ? "cat"
+        : "short";
+
+    const newsHtml = (brief.news_headlines || []).length
+      ? `
+        <div class="macro-news-strip">
+          ${brief.news_headlines
+            .slice(0, 6)
+            .map(
+              (n) =>
+                `<span class="macro-news-chip" title="${esc(n.summary || n.title || "")}">[${esc(n.time || "")} ${esc(n.category || "")}] ${esc(n.title || "")}</span>`
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+    const risksHtml = (brief.key_risks || []).length
+      ? `<div style="margin-top:8px;font-size:12px;color:#fca5a5;"><strong>⚠️ 核心防坑警示：</strong>${esc(brief.key_risks.join(" ｜ "))}</div>`
+      : "";
+
+    const warnHtml = brief.warning_note
+      ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">${esc(brief.warning_note)}</div>`
+      : "";
+
+    body.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="macro-sust-pill ${sustCls}">主线持续性定调：${esc(brief.mainline_sustainability || "结构轮动")}</span>
+        <span style="font-size:13px;color:var(--text);">${esc(brief.market_catalyst_verdict || "")}</span>
+      </div>
+      ${risksHtml}
+      ${newsHtml}
+      ${warnHtml}
+    `;
+  }
+
   function renderFocusCards(report) {
     const sec = document.getElementById("focus-picks-section");
     const grid = document.getElementById("focus-picks-grid");
     const meta = document.getElementById("focus-picks-meta");
     if (!sec || !grid) return;
 
-    const picks = (report.buyable_picks || []).filter(
-      (c) => (c.tradeability?.verdict || "") !== "建议放弃"
+    const gate = report?.sentiment?.action_gate || {};
+    const isRedGate = gate.gate_color === "red";
+    const playable = (report.buyable_picks || []).filter(
+      (c) =>
+        (c.tradeability?.verdict || "") !== "建议放弃" &&
+        (c.execution_playbook?.priority_tier || "") !== "真龙观察(不追)"
     );
-    const top3 = picks.slice(0, 3);
+    const goodPicks = playable.filter((c) => c.tradeability?.verdict === "优选可做");
+
+    // Gate 1 Red-Light Protection: NEVER force weak stocks into Focus Cards on a red-light crash day!
+    if (isRedGate && !goodPicks.length) {
+      sec.classList.remove("hidden");
+      if (meta) {
+        meta.textContent = `🔴 行情红灯保护生效 · 优选可做 0 只 · 总仓上限 ${Number(gate.max_total_position_pct || 0)}%`;
+      }
+      grid.innerHTML = `
+        <div class="red-gate-empty-card">
+          <h3>🔴 今日行情总闸亮红灯：优选可做 0 只，建议空仓防守（绝不矮子拔将军硬追！）</h3>
+          <p>${esc(gate.execution_rule || "当前处于退潮/冰点或高标核按钮负反馈周期，下方主表仅保留观察/极轻仓参考标的，请管住手等待情绪出清后再出手。")}</p>
+        </div>
+      `;
+      return;
+    }
+
+    const top3 = playable.slice(0, 3);
     if (!top3.length) {
       sec.classList.add("hidden");
       return;
     }
 
-    const sCnt = picks.filter((c) => c.execution_playbook?.priority_tier === "S级核心焦点").length;
-    const aCnt = picks.filter((c) => c.execution_playbook?.priority_tier === "A级优选执行").length;
+    const sCnt = playable.filter((c) => c.execution_playbook?.priority_tier === "S级核心焦点").length;
+    const aCnt = playable.filter((c) => c.execution_playbook?.priority_tier === "A级优选执行").length;
     if (meta) {
       meta.textContent = `S级核心 ${sCnt} 只 · A级优选 ${aCnt} 只 · 精选优先度由高到低`;
     }
@@ -1106,6 +1304,10 @@
           : "";
         const posBadge = renderDragonPositionPill(c);
         const consBadge = renderConsensusPill(c);
+        const stageBadge = renderLifecyclePill(c);
+        const lhbBadge = renderLhbPill(c);
+        const catBadge = renderCatalystGradePill(c);
+        const rrVal = pb.risk_reward_ratio || tr.risk_reward_ratio || 0;
         const passedDragon = (c.consensus_tag || "").startsWith("🔥");
         const peakTxt = (c.max_lbc_5d || 0) >= 2 ? ` · 近5日${c.max_lbc_5d}板` : "";
         return `
@@ -1113,26 +1315,31 @@
             <div class="focus-card-head">
               <div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.priority_tier || "核心候选")}</span>
+                  <span class="tier-badge ${tc.badge}">#${idx + 1} ${esc(pb.action_verb || pb.priority_tier || "核心候选")}</span>
                   <strong style="font-size:15px;">${esc(c.name)}</strong>
                   <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
                   ${posBadge}
+                  ${stageBadge}
+                  ${lhbBadge}
+                  ${catBadge}
                   ${consBadge}
                   ${contBadge}
                 </div>
                 <div class="stock-cell-sub" style="margin-top:3px;">
-                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}${esc(peakTxt)}
+                  ${esc(c.primary_theme_name)} · ${esc(c.leader_role)} · ${esc(c.buy_strategy)}${esc(peakTxt)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""}
                 </div>
               </div>
               <div class="num" style="text-align:right;">
                 <div class="${pctClass(c.pct_chg)}" style="font-weight:700;font-size:14px;">${Number(c.price).toFixed(2)} (${fmtSigned(c.pct_chg)})</div>
-                <div class="stock-cell-sub" title="底蕴分=慢变量跨日龙头地位分；合规分=8维风控分">底蕴 <b style="color:#2dd4bf;">${Number(c.score?.dragon_status_score || 0).toFixed(0)}</b> · 合规 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
+                <div class="stock-cell-sub" title="底蕴分=慢变量跨日龙头地位分；合规分=9维风控分">底蕴 <b style="color:#2dd4bf;">${Number(c.score?.dragon_status_score || 0).toFixed(0)}</b> · 合规 <b>${Number(tr.win_rate_score || 0).toFixed(0)}</b> · 综合 ${Number(c.score?.composite_score || 0).toFixed(0)}</div>
               </div>
             </div>
 
+            ${c.catalyst_thesis ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:6px;padding:6px 9px;margin-bottom:8px;"><strong>逻辑审查：</strong>${esc(c.catalyst_thesis)}</div>` : ""}
+
             <div class="focus-price-strip num">
               <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)}~${Number(pb.buy_zone_high || 0).toFixed(2)}</strong></div>
-              <div><label>第一止盈</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)}</strong></div>
+              <div><label>第一止盈 (1:${Number(rrVal || 0).toFixed(1)})</label><strong style="color:var(--amber);">${Number(pb.take_profit_price || 0).toFixed(2)}</strong></div>
               <div><label>${esc(c.key_levels?.stop_loss_rule_tag ? c.key_levels.stop_loss_rule_tag.split("(")[0] : "硬止损价")}</label><strong class="down">${Number(pb.hard_stop_price || 0).toFixed(2)}</strong></div>
             </div>
 
@@ -1154,7 +1361,7 @@
             </div>
 
             <div class="focus-card-actions">
-              <button class="btn-ghost btn-focus-detail" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">8维体检 &amp; 深读公告</button>
+              <button class="btn-ghost btn-focus-detail" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">9维体检 &amp; 龙虎榜/公告</button>
               <button class="btn-ghost accent btn-focus-watch" data-code="${esc(c.code)}" type="button" style="padding:4px 10px;font-size:12px;">+ 送入盘中盯盘</button>
             </div>
           </div>
@@ -1215,12 +1422,62 @@
     if (sendBtn) sendBtn.disabled = false;
 
     renderIndices(report.indices);
+    renderActionGate(report);
     renderSentiment(report);
     renderThemes(report.themes);
     renderNotes(report.summary_notes);
+    renderStockCatalystPanel(report);
     renderFocusCards(report);
     populateStrategyFilter(report);
     renderWorkspace();
+  }
+
+  async function runStockAiCatalyst(forceRefresh = true) {
+    if (!state.report) {
+      setStatus("请先执行一次个股扫描，再触发 AI 主线催化与真龙纯度审查。", true);
+      return;
+    }
+    if (state.aiCatalystLoading) return;
+    state.aiCatalystLoading = true;
+    const origTxt = els.btnRunStockAiCatalyst ? els.btnRunStockAiCatalyst.textContent : "";
+    if (els.btnRunStockAiCatalyst) {
+      els.btnRunStockAiCatalyst.disabled = true;
+      els.btnRunStockAiCatalyst.textContent = "🧠 审查中...";
+    }
+    setStatus("正在结合最新财经要闻、龙虎榜席位与龙头阶段，调用 AI 审查主线催化级别与真龙纯度...");
+    try {
+      const resp = await fetch("/api/stock/ai-catalyst", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          report_id: state.report.report_id,
+          force_refresh: Boolean(forceRefresh),
+        }),
+      });
+      if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (data.report) applyReport(data.report);
+      const brief = data.brief || data.report?.dragon_brief;
+      if (brief && brief.mode === "llm") {
+        setStatus(
+          `AI 催化与真龙纯度审查完成（${brief.model_name || "LLM"}${data.cached ? " · 复用缓存" : ""}）：主线持续性【${brief.mainline_sustainability}】，完成 ${(brief.stock_verdicts || []).length} 只前排龙头纯度定级。`
+        );
+      } else if (!data.active_llm) {
+        setStatus(
+          "已刷新【实时要闻 + 龙虎榜 + 规则引擎】基线。如需大模型深度鉴别正宗真龙 vs 蹭概念杂毛，请点击「配置模型」接入 DeepSeek / 通义千问或本地 Ollama。"
+        );
+      } else if (brief?.warning_note) {
+        setStatus(`AI 催化审查已降级至规则引擎：${brief.warning_note}`, true);
+      }
+    } catch (err) {
+      setStatus(`AI 催化审查失败：${err.message}`, true);
+    } finally {
+      state.aiCatalystLoading = false;
+      if (els.btnRunStockAiCatalyst) {
+        els.btnRunStockAiCatalyst.disabled = false;
+        els.btnRunStockAiCatalyst.textContent = origTxt || "🧠 AI 催化与真龙审查";
+      }
+    }
   }
 
   function syncSessionButtons() {
@@ -1246,8 +1503,8 @@
     setStatus(
       src === "live"
         ? state.session === "auction"
-          ? "正在采集盘前/9:25 集合竞价定价、昨板承接池、人气榜、官方交易所公告全文排雷与 30 日 K 线，约需 6-12 秒..."
-          : "正在并行采集东财五池 / 人气榜 / 官方交易所公告全文排雷 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 6-12 秒..."
+          ? "正在采集盘前/9:25 集合竞价定价、昨板高标核按钮、龙虎榜席位、官方公告排雷与 45 日 K 线，约需 8-14 秒..."
+          : "正在并行采集东财五池 / 龙虎榜席位排雷 / 官方交易所公告全文 / F10概念 / 腾讯+新浪双源分时日K与基准指数，约需 8-14 秒..."
         : "正在运行离线模拟科技主线扫描..."
     );
 
@@ -1272,9 +1529,13 @@
       const data = await resp.json();
       applyReport(data.report);
       const st = data.report.stats || {};
+      const gateLv = data.report.sentiment?.action_gate?.gate_level || "精选试错";
       setStatus(
-        `扫描完成（${data.report.trade_date} ${data.report.session_label}）：召回 ${st.recalled_total || 0} 只 → 科技主线匹配 ${st.tech_matched_total || 0} 只 → 8维胜率与公告正文排雷 ${st.deep_analyzed_total || 0} 只 → 精选可买 ${data.report.buyable_picks.length} 只。`
+        `扫描完成（${data.report.trade_date} ${data.report.session_label} · 总闸【${gateLv}】）：召回 ${st.recalled_total || 0} 只 → 9维体检+龙虎榜(${st.lhb_matched_count || 0}只上榜) → 优选可做 ${st.high_winrate_count || 0} 只 / 谨慎试错 ${st.caution_count || 0} 只。`
       );
+      if (src === "live" && state.aiActive) {
+        runStockAiCatalyst(false);
+      }
     } catch (err) {
       setStatus(`扫描失败：${err.message}`, true);
     } finally {
@@ -1408,6 +1669,8 @@
     syncSessionButtons();
   });
   els.btnScan.addEventListener("click", runScan);
+  els.btnRunStockAiCatalyst?.addEventListener("click", () => runStockAiCatalyst(true));
+  els.btnStockCatalystConfig?.addEventListener("click", openAiModal);
   els.btnClearTheme.addEventListener("click", () => {
     state.selectedThemeId = null;
     if (state.report) renderThemes(state.report.themes);

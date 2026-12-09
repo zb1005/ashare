@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from ashare_hunter.models import DailyBar, MarketSnapshot, MinuteBar, RegulatoryNotice, SessionType, StockConcepts
+from ashare_hunter.models import (
+    DailyBar,
+    DragonTigerInfo,
+    MarketSnapshot,
+    MinuteBar,
+    RegulatoryNotice,
+    SessionType,
+    StockConcepts,
+)
 
 
 class DataProvider(ABC):
@@ -36,4 +44,8 @@ class DataProvider(ABC):
 
     def fetch_regulatory_notices(self, codes: list[str], days: int = 14) -> dict[str, list[RegulatoryNotice]]:
         """Fetch recent official exchange abnormal-fluctuation / suspension / regulatory notices."""
+        return {}
+
+    def fetch_dragon_tiger_list(self, codes: list[str], trade_date: str = "") -> dict[str, DragonTigerInfo]:
+        """Fetch recent Dragon-Tiger List (龙虎榜) institutional/Lasa/quant seat structure for given codes."""
         return {}

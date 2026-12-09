@@ -2294,4 +2294,121 @@ html, body {
   .macro-gauge-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ==================== STOCK MARKET ACTION GATE (GO / NO-GO) & LHB/LIFECYCLE ==================== */
+.action-gate-banner {
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.action-gate-banner.green {
+  border-color: rgba(16, 185, 129, 0.50);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(15, 23, 42, 0.92));
+}
+.action-gate-banner.amber {
+  border-color: rgba(245, 158, 11, 0.50);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(15, 23, 42, 0.92));
+}
+.action-gate-banner.red {
+  border-color: rgba(239, 68, 68, 0.65);
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.18), rgba(15, 23, 42, 0.95));
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.25);
+}
+.gate-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.gate-headline {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+.gate-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gate-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-secondary);
+}
+.gate-pill.good { color: #34d399; border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.14); }
+.gate-pill.warn { color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); }
+.gate-pill.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.50); background: rgba(239, 68, 68, 0.18); }
+.gate-rule-line {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+  margin-bottom: 6px;
+}
+.gate-reasons-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gate-reason-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+.red-gate-empty-card {
+  grid-column: 1 / -1;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: rgba(220, 38, 38, 0.12);
+  color: #fecaca;
+}
+.red-gate-empty-card h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: #fca5a5;
+}
+.red-gate-empty-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.stage-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.stage-pill.gold { background: rgba(20, 184, 166, 0.18); color: #2dd4bf; border: 1px solid rgba(20, 184, 166, 0.36); }
+.stage-pill.hot { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.34); }
+.stage-pill.tail { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.40); }
+.stage-pill.dead { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.42); }
+.lhb-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.lhb-pill.good { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.38); }
+.lhb-pill.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.34); }
+.lhb-pill.bad { background: rgba(239, 68, 68, 0.20); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+.lhb-pill.mid { background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); border: 1px solid rgba(148, 163, 184, 0.28); }
+
+
 

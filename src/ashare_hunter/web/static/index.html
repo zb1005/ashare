@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v14" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208v15" />
 </head>
 <body>
   <div class="app-shell">
@@ -125,6 +125,9 @@
       </section>
 
       <main class="main-content">
+        <!-- Gate 1: Top-Level Market Go / No-Go Action Gate Banner -->
+        <section id="stock-action-gate" class="action-gate-banner hidden" aria-label="短线行情总闸"></section>
+
         <section class="overview-grid">
           <div class="panel sentiment-panel">
             <div class="panel-header">
@@ -149,11 +152,30 @@
 
         <section id="notes-bar" class="notes-bar hidden" aria-label="核心复盘结论"></section>
 
+        <!-- Gate 3: Hybrid Stock Catalyst & Dragon Authenticity Strategist -->
+        <section id="stock-catalyst-section" class="panel etf-macro-panel hidden" aria-label="AI 主线催化与真龙纯度审查">
+          <div class="panel-header" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <div>
+              <h2>实时主线催化级别 × 真龙纯度审查（防蹭概念/一日游电风扇）</h2>
+              <span id="stock-catalyst-meta" class="meta-stamp">结合实时财经要闻、龙虎榜席位结构、龙头阶段与可选大模型审查，甄别正宗真龙 vs 蹭概念杂毛</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button id="btn-run-stock-ai-catalyst" class="btn-ghost accent" type="button" style="padding:5px 11px;font-size:12px;">
+                🧠 AI 催化与真龙审查
+              </button>
+              <button id="btn-stock-catalyst-config" class="btn-ghost" type="button" style="padding:5px 10px;font-size:12px;">
+                配置模型
+              </button>
+            </div>
+          </div>
+          <div id="stock-catalyst-body"></div>
+        </section>
+
         <section id="focus-picks-section" class="panel focus-picks-panel hidden" aria-label="今日高胜率核心焦点精确执行卡">
           <div class="panel-header" style="margin-bottom:12px;">
             <div>
-              <h2>今日高胜率核心焦点 · 精确执行卡（TOP 3 优先做）</h2>
-              <span class="meta-stamp">已融合 8 维胜率风控 + 交易所公告正文排雷，直接给出精确买卖区间与「如果-那么」3 分支开盘剧本</span>
+              <h2>今日高胜率核心焦点 · 精确执行卡（三道闸门精选）</h2>
+              <span class="meta-stamp">融合行情总闸 + 9维胜率/龙虎榜/生命周期/真实盈亏比 + 公告排雷；亮红灯时坚决提示空仓防守</span>
             </div>
             <span id="focus-picks-meta" class="meta-stamp"></span>
           </div>
@@ -591,9 +613,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261207v14"></script>
-  <script src="/static/etf.js?v=20261207v14"></script>
-  <script src="/static/national_team.js?v=20261207v14"></script>
-  <script src="/static/monitor.js?v=20261207v14"></script>
+  <script src="/static/app.js?v=20261208v15"></script>
+  <script src="/static/etf.js?v=20261208v15"></script>
+  <script src="/static/national_team.js?v=20261208v15"></script>
+  <script src="/static/monitor.js?v=20261208v15"></script>
 </body>
 </html>

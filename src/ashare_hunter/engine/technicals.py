@@ -164,6 +164,28 @@ def compute_technical_metrics(
     else:
         atr14_pct = 6.5 if quote.board.value in ("chinext", "star") else 4.5
 
+    # Overhead supply resistance peak (nearest major swing high above current price in recent 45-60 bars)
+    overhead_resistance_60d = 0.0
+    upside_to_resistance_pct = 99.0
+    if quote.price > 0 and len(highs) >= 10:
+        prior_highs = highs[:-1]
+        if prior_highs:
+            max_prior = max(prior_highs)
+            if quote.price < max_prior * 0.992:
+                # Find nearest cluster/peak above current price (at least +1.5% overhead)
+                candidates_hi = [
+                    h for h in prior_highs
+                    if h >= quote.price * 1.015
+                ]
+                if candidates_hi:
+                    # Use upper-quartile / peak resistance so tiny noise bars don't create false ceilings
+                    sorted_hi = sorted(candidates_hi)
+                    idx_70 = min(len(sorted_hi) - 1, int(len(sorted_hi) * 0.70))
+                    overhead_resistance_60d = round(sorted_hi[idx_70], 2)
+                    upside_to_resistance_pct = round(
+                        ((overhead_resistance_60d - quote.price) / quote.price) * 100.0, 2
+                    )
+
     return TechnicalMetrics(
         vwap=round(vwap, 2),
         vwap_diff_pct=vwap_diff_pct,
@@ -183,6 +205,8 @@ def compute_technical_metrics(
         is_new_high_20d=is_new_high_20d,
         is_new_high_60d=is_new_high_60d,
         zt_count_20d=zt_count_20d,
+        overhead_resistance_60d=overhead_resistance_60d,
+        upside_to_resistance_pct=upside_to_resistance_pct,
         intraday_points=sampled_points,
     )
 

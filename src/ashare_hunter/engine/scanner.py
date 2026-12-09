@@ -4,11 +4,12 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ashare_hunter.config import StrategyConfig
+from ashare_hunter.ai.stock_catalyst_analyst import analyze_stock_dragon_catalysts, apply_dragon_brief_to_report
+from ashare_hunter.config import LlmConfig, StrategyConfig
 from ashare_hunter.data.base import DataProvider
 from ashare_hunter.engine.buy_planner import build_execution_playbook, build_volume_guide, plan_trade_action
 from ashare_hunter.engine.leader_scorer import score_candidate
-from ashare_hunter.engine.market_mood import evaluate_market_sentiment
+from ashare_hunter.engine.market_mood import build_market_action_gate, evaluate_market_sentiment
 from ashare_hunter.engine.technicals import compute_technical_metrics, compute_volume_profile
 from ashare_hunter.engine.theme_radar import ThemeMatchResult, compute_theme_heat, match_stock_themes
 from ashare_hunter.engine.tradeability import assess_tradeability
@@ -466,9 +467,39 @@ class TechLeaderScanner:
         # 4b. Whole-market Style Regime Radar (Tech vs Non-Tech)
         self._evaluate_style_regime(snapshot, stock_matches, sentiment)
 
-        # 5. Compute tech theme heat radar
+        # 5. Compute tech theme heat radar & top-level Market Action Gate (Go / No-Go)
         theme_heats = compute_theme_heat(snapshot, stock_matches, self.config)
         theme_heat_map = {t.theme_id: t for t in theme_heats}
+
+        prev_mainline_ids: list[str] = []
+        macro_risk_score: float | None = None
+        macro_risk_label = ""
+        if self.db is not None:
+            try:
+                for m in self.db.list_reports(limit=20):
+                    if m.get("data_source") == snapshot.data_source and str(m.get("trade_date") or "") < snapshot.trade_date:
+                        prev_rep = self.db.get_report(m["report_id"])
+                        if prev_rep and prev_rep.themes:
+                            prev_mainline_ids = [t.theme_id for t in prev_rep.themes if t.is_mainline]
+                            break
+            except Exception:
+                pass
+            try:
+                latest_etf = self.db.get_latest_etf_report()
+                if latest_etf is not None and latest_etf.macro_regime and latest_etf.macro_regime.risk_appetite_label:
+                    macro_risk_score = latest_etf.macro_regime.risk_appetite_score
+                    macro_risk_label = latest_etf.macro_regime.risk_appetite_label
+            except Exception:
+                pass
+
+        sentiment.action_gate = build_market_action_gate(
+            sentiment=sentiment,
+            themes=theme_heats,
+            prev_mainline_ids=prev_mainline_ids,
+            macro_risk_score=macro_risk_score,
+            macro_risk_label=macro_risk_label,
+        )
+        sentiment.mainline_continuity = sentiment.action_gate.mainline_continuity
 
         # 6. Pre-filter tech candidates that pass universe rules before fetching minute/daily bars
         pop_map = {p.code: p for p in snapshot.popularity_rank}
@@ -526,14 +557,15 @@ class TechLeaderScanner:
         tech_pool_codes.sort(key=_prelim_rank, reverse=True)
         selected_for_tech = tech_pool_codes[:70]
 
-        # 7. Fetch minute bars, daily QFQ K-lines, benchmark index bars & official regulatory notices concurrently
+        # 7. Fetch minute bars, daily QFQ K-lines, benchmark index bars, regulatory notices & Dragon-Tiger List concurrently
         from concurrent.futures import ThreadPoolExecutor
 
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=5) as ex:
             fut_min = ex.submit(self.provider.fetch_minute_bars, selected_for_tech)
             fut_day = ex.submit(self.provider.fetch_daily_bars, selected_for_tech, 45)
             fut_idx = ex.submit(self.provider.fetch_index_daily_bars, 35)
             fut_not = ex.submit(self.provider.fetch_regulatory_notices, selected_for_tech[:40], 21)
+            fut_lhb = ex.submit(self.provider.fetch_dragon_tiger_list, selected_for_tech[:45], snapshot.trade_date)
             minute_map = fut_min.result()
             daily_map = fut_day.result()
             try:
@@ -544,6 +576,10 @@ class TechLeaderScanner:
                 notice_map = fut_not.result()
             except Exception:
                 notice_map = {}
+            try:
+                lhb_map = fut_lhb.result()
+            except Exception:
+                lhb_map = {}
         snapshot.minute_bars = minute_map
         snapshot.daily_bars = daily_map
 
@@ -680,6 +716,7 @@ class TechLeaderScanner:
             vol_profile = rec["vol_profile"]
             theme_rank, theme_pos_label = echelon_map.get(code, (0, ""))
 
+            lhb_info = lhb_map.get(code)
             tradeability = assess_tradeability(
                 quote=q,
                 daily_bars=daily_map.get(code, []),
@@ -699,6 +736,9 @@ class TechLeaderScanner:
                 theme_position_label=theme_pos_label,
                 trade_date=snapshot.trade_date,
                 session=session,
+                dragon_tiger=lhb_info,
+                max_lbc_5d=int(rec["max_lbc_5d"]),
+                stop_loss_price=plan.key_levels.stop_loss_ref,
             )
 
             playbook = build_execution_playbook(
@@ -711,14 +751,21 @@ class TechLeaderScanner:
                 leader_role=plan.leader_role,
                 tradeability=tradeability,
                 score=score,
+                tech=tech,
             )
 
+            if lhb_info and lhb_info.seat_verdict == "🟢 机构/游资锁仓共振":
+                reasons.insert(0, f"🐉 {lhb_info.seat_verdict}（净买 {lhb_info.net_buy_yi:+.2f} 亿）")
             if tradeability.consensus_status.startswith(("🔥", "⚡", "🔄")):
                 reasons.insert(0, tradeability.consensus_status)
             if theme_pos_label.startswith("题材龙一"):
                 reasons.insert(0, f"👑 {theme_pos_label}（{tm.primary_theme_name}）")
 
             combined_risks = list(dict.fromkeys(risk_flags + plan.extra_risk_flags))
+            if lhb_info and lhb_info.seat_verdict.startswith(("🔴", "⚠️")):
+                combined_risks.insert(0, f"{lhb_info.seat_verdict}：{lhb_info.seat_summary}")
+            if tradeability.lifecycle_stage.startswith(("⚡ 一致加速鱼尾", "💀 高位派发")):
+                combined_risks.insert(0, f"龙头阶段警示：{tradeability.lifecycle_stage}")
             if "后排跟风" in theme_pos_label:
                 combined_risks.insert(0, f"同题材身位靠后({theme_pos_label})，宁做龙一分歧、慎追后排跟风")
             if tradeability.consensus_status == "⏳ 公告待次日检验渡劫":
@@ -794,6 +841,8 @@ class TechLeaderScanner:
                 theme_rank=theme_rank,
                 theme_position_label=theme_pos_label,
                 consensus_tag=tradeability.consensus_status,
+                lifecycle_stage=tradeability.lifecycle_stage,
+                dragon_tiger=lhb_info,
                 leader_role=plan.leader_role,
                 buyable=plan.buyable,
                 unbuyable_reason=plan.unbuyable_reason,
@@ -814,12 +863,19 @@ class TechLeaderScanner:
             all_candidates.append(candidate)
 
         # 9. Smooth safety-gated master ranking:
-        #    Hard safety boundary keeps "建议放弃" below playable stocks; within playable stocks,
-        #    eliminate brittle cliff-jumps by blending slow dragon_status_score + composite + win_rate smoothly.
+        #    Hard safety boundary keeps "建议放弃" & "真龙观察(不追)" below playable golden-buypoint stocks;
+        #    within playable stocks, blend slow dragon_status_score + composite + win_rate smoothly.
         limits = self.config.scoring.output_limits
         buyable_all = [c for c in all_candidates if c.buyable]
 
-        tier_smooth = {"S级核心焦点": 4.5, "A级优选执行": 2.5, "B级轻仓试错": 0.0, "情绪风向标": -1.5, "放弃观望": -6.0}
+        tier_smooth = {
+            "S级核心焦点": 4.5,
+            "A级优选执行": 2.5,
+            "B级轻仓试错": 0.0,
+            "情绪风向标": -1.5,
+            "真龙观察(不追)": -5.0,
+            "放弃观望": -8.0,
+        }
         verdict_smooth = {"优选可做": 3.5, "谨慎试错": 0.0, "仅作情绪锚": -1.0, "建议放弃": -12.0}
 
         def _stability_and_dragon_bonus(c: StockCandidate) -> float:
@@ -837,10 +893,19 @@ class TechLeaderScanner:
                 b += 4.5
             elif c.consensus_tag.startswith(("⚡", "🔄")):
                 b += 2.5
+            if c.dragon_tiger:
+                if c.dragon_tiger.seat_verdict == "🟢 机构/游资锁仓共振":
+                    b += 3.0
+                elif c.dragon_tiger.seat_verdict.startswith("🔴"):
+                    b -= 6.0
+            if c.lifecycle_stage.startswith("🎯"):
+                b += 2.0
+            elif c.lifecycle_stage.startswith("⚡ 一致加速鱼尾"):
+                b -= 5.0
             return b
 
         def _master_rank_key(c: StockCandidate) -> tuple[int, float]:
-            is_playable = 1 if c.tradeability.verdict != "建议放弃" else 0
+            is_playable = 1 if (c.tradeability.verdict != "建议放弃" and c.execution_playbook.priority_tier != "真龙观察(不追)") else 0
             continuous = (
                 c.score.dragon_status_score * 0.38
                 + c.score.composite_score * 0.32
@@ -880,7 +945,7 @@ class TechLeaderScanner:
             reverse=True,
         )[: limits.top_rally]
 
-        benchmarks = [c for c in all_candidates if c.leader_role == "板块风向标"]
+        benchmarks = [c for c in all_candidates if c.leader_role == "板块风向标" or c.execution_playbook.priority_tier == "真龙观察(不追)"]
         benchmarks.sort(
             key=lambda c: (c.limit_up_days, c.max_lbc_5d, c.seal_amount_yi, c.score.dragon_status_score),
             reverse=True,
@@ -905,6 +970,7 @@ class TechLeaderScanner:
         retained_cnt = sum(1 for c in buyable_picks if c.continuity_count >= 2 or c.multi_day_days >= 2)
         dragon_cnt = sum(1 for c in buyable_picks if c.theme_position_label.startswith("题材龙一"))
         consensus_cnt = sum(1 for c in buyable_picks if c.consensus_tag.startswith(("🔥", "⚡", "🔄")))
+        lhb_matched_cnt = sum(1 for c in all_candidates if c.dragon_tiger is not None)
         report = ScanReport(
             report_id=report_id,
             generated_at=now_cn.strftime("%Y-%m-%d %H:%M:%S"),
@@ -934,9 +1000,18 @@ class TechLeaderScanner:
                 "retained_core_count": retained_cnt,
                 "theme_dragon_count": dragon_cnt,
                 "consensus_dragon_count": consensus_cnt,
+                "lhb_matched_count": lhb_matched_cnt,
                 "benchmark_total": len(benchmarks),
+                "action_gate_level": sentiment.action_gate.gate_level,
             },
         )
+
+        # 11. Attach fast zero-cost baseline Catalyst & Authenticity Brief (LLM upgrade available on-demand / auto via API)
+        try:
+            base_brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=LlmConfig(enabled=False))
+            apply_dragon_brief_to_report(report, base_brief)
+        except Exception:
+            pass
 
         if save_to_db and self.db is not None:
             self.db.save_report(report)
@@ -953,6 +1028,9 @@ class TechLeaderScanner:
         benchmarks: list[StockCandidate],
     ) -> list[str]:
         notes: list[str] = []
+        gate = getattr(sentiment, "action_gate", None)
+        if gate and gate.headline:
+            notes.append(f"短线行情总闸：{gate.headline} — {gate.execution_rule}")
         if sentiment.market_amount_yi < 50.0 and not buyable_picks:
             notes.append(
                 "当前处于盘前/集合竞价时段（两市尚未正式开盘成交），量能与买点筛选将在 09:30 开盘后自动生效；如需查看上一交易日复盘与执行卡，请在下方「历史复盘」中一键载入。"
@@ -969,32 +1047,38 @@ class TechLeaderScanner:
         mainlines = [t for t in themes if t.is_mainline]
         if mainlines:
             ml_txt = " / ".join(f"{t.theme_name}(热度{t.heat_score}, 涨停{t.zt_count}家)" for t in mainlines)
-            notes.append(f"科技主线聚焦：{ml_txt}")
+            notes.append(f"科技主线聚焦（{getattr(sentiment, 'mainline_continuity', '常规轮动')}）：{ml_txt}")
         else:
-            notes.append("科技主线暂无强一致大主线，偏向结构性轮动，建议降低追高预期、精选前排个股。")
+            notes.append("科技主线暂无高热度一致大主线，严禁在弱势震荡中强行制造假主线，以观察或极轻仓核心低吸为主。")
 
         if benchmarks:
             bm_txt = "、".join(f"{b.name}({b.limit_up_days}板)" for b in benchmarks[:3])
-            notes.append(f"板块情绪风向标（买不到但看情绪）：{bm_txt}")
+            notes.append(f"真龙风向标 / 只持不追观察（看情绪不盲追）：{bm_txt}")
 
         if buyable_picks:
             good_picks = [p for p in buyable_picks if p.tradeability.verdict == "优选可做"]
             caution_picks = [p for p in buyable_picks if p.tradeability.verdict == "谨慎试错"]
             avoid_picks = [p for p in buyable_picks if p.tradeability.verdict == "建议放弃"]
-            focus_pool = good_picks or caution_picks or buyable_picks
-            top3 = "、".join(
-                f"{p.name}[{p.theme_position_label or p.execution_playbook.priority_tier}/胜率{p.tradeability.win_rate_score:.0f}/买区{p.execution_playbook.buy_zone_low:.2f}~{p.execution_playbook.buy_zone_high:.2f}]"
-                for p in focus_pool[:3]
-            )
-            horizon = (
-                "09:30 开盘前15分钟"
-                if session == SessionType.AUCTION
-                else ("下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中")
-            )
-            notes.append(
-                f"8维胜率与真龙身位赛马（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
-                f" — {horizon}核心焦点：{top3}"
-            )
+            if gate and gate.gate_color == "red" and not good_picks:
+                notes.append(
+                    f"🔴 行情红灯保护生效：今日「优选可做 0 只」（谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只），"
+                    f"宁可空仓错过、绝不逆势矮子拔将军硬追！"
+                )
+            else:
+                focus_pool = good_picks or caution_picks or buyable_picks
+                top3 = "、".join(
+                    f"{p.name}[{p.execution_playbook.action_verb or p.theme_position_label}/胜率{p.tradeability.win_rate_score:.0f}/买区{p.execution_playbook.buy_zone_low:.2f}~{p.execution_playbook.buy_zone_high:.2f}]"
+                    for p in focus_pool[:3]
+                )
+                horizon = (
+                    "09:30 开盘前15分钟"
+                    if session == SessionType.AUCTION
+                    else ("下午 13:00-15:00" if session == SessionType.MIDDAY else "次日竞价/盘中")
+                )
+                notes.append(
+                    f"9维胜率与真龙身位赛马（优选可做 {len(good_picks)} 只 · 谨慎试错 {len(caution_picks)} 只 · 建议放弃 {len(avoid_picks)} 只）"
+                    f" — {horizon}核心焦点：{top3}"
+                )
             cons_stars = [p for p in buyable_picks if p.consensus_tag.startswith(("🔥", "⚡", "🔄"))]
             if cons_stars:
                 c_txt = "、".join(f"{p.name}({p.consensus_tag})" for p in cons_stars[:3])

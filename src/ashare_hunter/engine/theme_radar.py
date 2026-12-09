@@ -122,10 +122,11 @@ def match_stock_themes(
             if c not in all_matched_concepts:
                 all_matched_concepts.append(c)
 
-    # Multi-theme resonance bonus (e.g. 华为昇腾 + AI算力 + 国产替代)
-    multi_bonus = min((len(theme_scores) - 1) * 14.0, 28.0)
-    industry_factor = 0.90 if is_non_tech_industry else 1.0
-    purity = min(100.0, round((min(top_score, 72.0) + multi_bonus) * industry_factor, 1))
+    # Reward pure primary-theme depth first; cap multi-theme bonus and zero it for non-tech cross-industry stocks
+    # so buzzword-collectors do not outscore genuine vertical dragons.
+    multi_bonus = 0.0 if is_non_tech_industry else min((len(theme_scores) - 1) * 7.0, 14.0)
+    industry_factor = 0.88 if is_non_tech_industry else 1.0
+    purity = min(100.0, round((min(top_score, 84.0) + multi_bonus) * industry_factor, 1))
 
     core_logic = ""
     if concepts and concepts.core_highlights:
@@ -218,11 +219,11 @@ def compute_theme_heat(
         )
 
     heat_list.sort(key=lambda h: h.heat_score, reverse=True)
-    # Mark top 1-2 themes as active mainlines if heat >= 42
+    # Mark top 1-2 themes as active mainlines ONLY when real clustering exists (never manufacture fake mainlines in dead markets!)
     for idx, item in enumerate(heat_list):
-        if item.heat_score >= 42.0 and idx < 2:
+        if item.heat_score >= 42.0 and (item.zt_count >= 2 or item.strong_count >= 5) and idx < 2:
             item.is_mainline = True
-        elif idx == 0 and item.heat_score >= 28.0:
+        elif idx == 0 and item.heat_score >= 38.0 and (item.zt_count >= 3 or item.strong_count >= 6):
             item.is_mainline = True
 
     return heat_list

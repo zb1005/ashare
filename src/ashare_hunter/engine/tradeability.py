@@ -6,6 +6,7 @@ from datetime import date
 from ashare_hunter.models import (
     BoardType,
     DailyBar,
+    DragonTigerInfo,
     LimitPoolItem,
     MarketSentiment,
     RegulatoryNotice,
@@ -24,8 +25,11 @@ RELAY_STRATEGIES = {
     "次日弱转强观察",
     "午盘半路领涨",
     "20cm午盘半路",
+    "20cm弹性先锋",
+    "趋势加速跟随",
     "炸板回封观察",
     "冲板确认跟随",
+    "冲板确认/打板观察",
     "竞价弱转强",
     "竞价换手接力",
     "竞价抢筹先锋",
@@ -401,6 +405,61 @@ def _compute_rolling_deviation(
     return round(best_dev if best_dev is not None else 0.0, 1), used_exact_index
 
 
+def classify_dragon_lifecycle(
+    *,
+    quote: StockQuote,
+    tech: TechnicalMetrics,
+    volume_profile: VolumeProfile,
+    lbc: int,
+    max_lbc_5d: int,
+    dev_10d: float,
+    consensus_status: str,
+    dragon_status_score: float,
+) -> tuple[str, bool, bool]:
+    """Separate genuine dragon identity from its actionable lifecycle stage.
+
+    Returns:
+        (stage_label, is_climax_tail, is_broken_distribution)
+    """
+    is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
+    eff_lbc = max(lbc, max_lbc_5d)
+
+    # 1. Broken / High-level distribution (高位派发/破位退潮)
+    broken_ma10 = tech.ma10 > 0 and quote.price < tech.ma10 * 0.965
+    high_dump = (
+        (tech.ret_20d_pct >= 35.0 or eff_lbc >= 3)
+        and (
+            (volume_profile.volume_grade == "天量滞涨" and tech.vwap_diff_pct < -0.5)
+            or (tech.pullback_from_high_pct >= 6.5 and tech.vwap_diff_pct < -1.0)
+            or quote.pct_chg <= -6.5
+        )
+    )
+    if broken_ma10 or high_dump:
+        return "💀 高位派发/破位退潮", False, True
+
+    # 2. Climax acceleration tail — hold if owned, DO NOT chase (一致加速鱼尾·只持不追)
+    shrunk_accel = lbc >= 4 and quote.turnover_pct > 0 and quote.turnover_pct < 6.0
+    overextended_tail = (
+        (tech.ret_20d_pct >= (75.0 if is_20cm else 55.0) or dev_10d >= 68.0 or lbc >= 5)
+        and tech.bias_ma5_pct >= (12.5 if is_20cm else 9.5)
+    )
+    if shrunk_accel or overextended_tail:
+        return "⚡ 一致加速鱼尾(只持不追)", True, False
+
+    # 3. Golden Dragon Dip / Divergence-to-Consensus (真龙分歧低吸·黄金买点)
+    is_established_dragon = dragon_status_score >= 66.0 or eff_lbc >= 2 or tech.zt_count_20d >= 2
+    near_ma5_healthy = -3.5 <= tech.bias_ma5_pct <= (8.5 if is_20cm else 6.5) and tech.vwap_diff_pct >= -1.2
+    if consensus_status.startswith(("🔥", "⚡", "🔄")) or (is_established_dragon and near_ma5_healthy and not quote.is_one_word_limit_up):
+        return "🎯 真龙分歧低吸(黄金买点)", False, False
+
+    # 4. Healthy turnover main-wave fermentation (换手发酵主升)
+    if (2 <= eff_lbc <= 4) or (tech.is_ma_bullish and tech.ret_20d_pct >= 12.0):
+        return "🔥 换手发酵主升", False, False
+
+    # 5. Early breakout / first-board ignition (底部/首板启动)
+    return "🌱 底部/首板启动", False, False
+
+
 def assess_tradeability(
     *,
     quote: StockQuote,
@@ -421,8 +480,11 @@ def assess_tradeability(
     theme_position_label: str = "",
     trade_date: str = "",
     session: SessionType | None = None,
+    dragon_tiger: DragonTigerInfo | None = None,
+    max_lbc_5d: int = 0,
+    stop_loss_price: float = 0.0,
 ) -> TradeabilityAssessment:
-    """8-dimension practical win-rate & feasibility gate for A-share theme leaders.
+    """9-dimension practical win-rate & feasibility gate for A-share theme leaders.
 
     Explicitly evaluates:
       1. Exchange regulatory severe-deviation red lines + official notice full-body landmine & notice-digestion check
@@ -431,8 +493,9 @@ def assess_tradeability(
       4. Theme echelon completeness (mainline depth vs lone wolf)
       5. Chip structure & turnover health (dead turnover / MA5 bias / shrunk-vol trap)
       6. Intraday VWAP support & volume-price confirmation
-      7. Market sentiment cycle, two-market liquidity & National Team backdrop
+      7. Market sentiment cycle, Action Gate, high-board nuclear check, style & National Team backdrop
       8. Leader recognition, same-theme echelon (龙一 vs 后排跟风) & divergence-to-consensus dragon proof
+      9. Dragon lifecycle stage (启动/分歧低吸 vs 加速鱼尾不追), Dragon-Tiger List (龙虎榜席位排雷) & real R/R ratio
     """
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
     is_relay = buy_strategy in RELAY_STRATEGIES
@@ -901,17 +964,26 @@ def assess_tradeability(
         if is_non_tech_headwind
         else (f"；风格【{sentiment.style_regime}】" if sentiment.style_regime else "")
     )
+    gate = sentiment.action_gate
+    is_red_gate = gate.gate_level == "空仓防守"
+    nuc_cnt = sentiment.high_board_nuclear_count
+    climax_relay_cap = False
 
-    if sentiment.stage in ("冰点期", "退潮期"):
+    if sentiment.stage in ("冰点期", "退潮期") or is_red_gate or (nuc_cnt >= 2 and is_relay):
         if is_relay:
             hard_veto = True
-            veto_reasons.append(f"大盘处于{sentiment.stage}，严禁高位接力")
+            veto_msg = (
+                f"昨日高标核按钮({nuc_cnt}家)，严禁高位接力/追涨"
+                if nuc_cnt >= 2
+                else (f"大盘处于{sentiment.stage}，严禁高位接力" if sentiment.stage in ("冰点期", "退潮期") else "全市场行情总闸亮红灯，严禁追高接力")
+            )
+            veto_reasons.append(veto_msg)
             imp = -16.0 + nt_bonus + style_bonus
             checks.append(
                 TradeabilityCheck(
                     label="周期风格与量能",
                     status="fail",
-                    detail=f"当前处于【{sentiment.stage}】（{sentiment.liquidity_regime}），短线接力胜率骤降{style_note}{nt_note}。",
+                    detail=f"行情总闸【{gate.gate_level}】· 情绪【{sentiment.stage}】（{sentiment.liquidity_regime}），短线接力胜率骤降{style_note}{nt_note}。",
                     impact=imp,
                 )
             )
@@ -921,7 +993,7 @@ def assess_tradeability(
                 TradeabilityCheck(
                     label="周期风格与量能",
                     status="warn",
-                    detail=f"市场处于【{sentiment.stage}】，仅可极轻仓做核心低吸博弈反抽{style_note}{nt_note}。",
+                    detail=f"行情总闸【{gate.gate_level}】· 市场处于【{sentiment.stage}】，仅可极轻仓做核心低吸博弈反抽{style_note}{nt_note}。",
                     impact=imp,
                 )
             )
@@ -935,7 +1007,52 @@ def assess_tradeability(
                 impact=imp,
             )
         )
-    elif sentiment.stage in ("发酵期", "修复期", "高潮期") and sentiment.liquidity_regime != "缩量轮动":
+    elif sentiment.stage in ("高潮期", "高潮分歧"):
+        # CRITICAL FIX: Climax consistency means next-day strong divergence -> NEVER reward chasing relays!
+        if is_relay:
+            climax_relay_cap = True
+            imp = -6.0 + nt_bonus + style_bonus
+            checks.append(
+                TradeabilityCheck(
+                    label="周期风格与量能",
+                    status="warn",
+                    detail=f"⚠️ 情绪进入【{sentiment.stage}】（涨停 {sentiment.zt_count} 家，一致性透支），次日极易强分歧，严禁追高接力与后排补涨{style_note}{nt_note}。",
+                    impact=imp,
+                )
+            )
+        else:
+            imp = 2.0 + nt_bonus + style_bonus
+            checks.append(
+                TradeabilityCheck(
+                    label="周期风格与量能",
+                    status="warn",
+                    detail=f"情绪【{sentiment.stage}】，仅可围绕核心前排等强分歧回踩低吸，切忌一致追高{style_note}{nt_note}。",
+                    impact=imp,
+                )
+            )
+    elif nuc_cnt >= 1 and is_relay:
+        climax_relay_cap = True
+        imp = -10.0 + nt_bonus + style_bonus
+        checks.append(
+            TradeabilityCheck(
+                label="周期风格与量能",
+                status="fail",
+                detail=f"昨日高标现核按钮（{'、'.join(sentiment.high_board_nuclear_stocks[:2])}），负反馈压制高位接力{style_note}{nt_note}。",
+                impact=imp,
+            )
+        )
+    elif gate.mainline_continuity == "一日游电风扇警示" and is_relay:
+        climax_relay_cap = True
+        imp = -7.0 + nt_bonus + style_bonus
+        checks.append(
+            TradeabilityCheck(
+                label="周期风格与量能",
+                status="warn",
+                detail=f"⚠️ 主线呈现「一日游电风扇」特征，追高接力次日易闷杀，仅限核心前排低吸{style_note}{nt_note}。",
+                impact=imp,
+            )
+        )
+    elif sentiment.stage in ("发酵期", "修复期") and sentiment.liquidity_regime != "缩量轮动":
         imp = 8.0 + nt_bonus + style_bonus
         checks.append(
             TradeabilityCheck(
@@ -1046,16 +1163,124 @@ def assess_tradeability(
         elif consensus.status.startswith("🔥"):
             score += 5.0
 
+    # ------------------------------------------------------------------
+    # 9. Dragon Lifecycle Stage, Dragon-Tiger List (龙虎榜席位) & Real R/R
+    # ------------------------------------------------------------------
+    d_status_sc = score_breakdown.dragon_status_score if score_breakdown is not None else 0.0
+    lifecycle_stage, is_climax_tail, is_broken_dist = classify_dragon_lifecycle(
+        quote=quote,
+        tech=tech,
+        volume_profile=volume_profile,
+        lbc=lbc,
+        max_lbc_5d=max_lbc_5d,
+        dev_10d=dev_10d,
+        consensus_status=consensus.status,
+        dragon_status_score=d_status_sc,
+    )
+
+    # Calculate real overhead Risk-Reward Ratio (R/R) against 60d supply ceiling & ATR stop
+    eff_stop = stop_loss_price if stop_loss_price > 0 else round(quote.price * (0.93 if is_20cm else 0.95), 2)
+    risk_pct = max(2.0, ((quote.price - eff_stop) / max(quote.price, 0.01)) * 100.0) if quote.price > 0 else 5.0
+    default_reward_pct = 14.0 if is_20cm else 9.5
+    if tech.overhead_resistance_60d > 0 and tech.upside_to_resistance_pct < 90.0:
+        eff_reward_pct = min(default_reward_pct, max(1.0, tech.upside_to_resistance_pct))
+    else:
+        eff_reward_pct = default_reward_pct
+    rr_ratio = round(eff_reward_pct / risk_pct, 2)
+    poor_rr = tech.overhead_resistance_60d > 0 and tech.upside_to_resistance_pct < 90.0 and rr_ratio < 1.15
+
+    lhb_verdict = dragon_tiger.seat_verdict if dragon_tiger else ""
+    lhb_bad_lasa = lhb_verdict == "🔴 拉萨散户接盘警示"
+    lhb_bad_inst = lhb_verdict == "🔴 机构大举净卖出"
+    lhb_quant_warn = lhb_verdict == "⚠️ 量化做T偏多"
+    lhb_good = lhb_verdict == "🟢 机构/游资锁仓共振"
+
+    if score_breakdown is not None or dragon_tiger is not None:
+        imp9 = 0.0
+        parts9: list[str] = [f"阶段【{lifecycle_stage}】"]
+        status9 = "pass"
+
+        if is_broken_dist:
+            imp9 -= 16.0
+            status9 = "fail"
+            hard_veto = True
+            veto_reasons.append("龙头进入高位派发/破位退潮阶段")
+            parts9.append("高位派发或有效破位，严禁接飞刀")
+        elif is_climax_tail:
+            imp9 -= 12.0 if is_relay else 6.0
+            status9 = "fail" if is_relay else "warn"
+            if is_relay:
+                hard_veto = True
+                veto_reasons.append("龙头处于一致加速鱼尾(只持不追)")
+            parts9.append("累计涨幅偏大/缩量加速进入鱼尾区，有先手可持有、无先手绝不追高")
+        elif lifecycle_stage.startswith("🎯"):
+            imp9 += 4.0
+
+        if lhb_bad_lasa:
+            imp9 -= 14.0
+            status9 = "fail"
+            if is_relay:
+                hard_veto = True
+                veto_reasons.append("龙虎榜拉萨散户天团霸榜接盘")
+            parts9.append(dragon_tiger.seat_summary if dragon_tiger else "龙虎榜拉萨接盘警示")
+        elif lhb_bad_inst:
+            imp9 -= 12.0
+            status9 = "fail"
+            parts9.append(dragon_tiger.seat_summary if dragon_tiger else "龙虎榜机构大举净卖出")
+        elif lhb_good:
+            imp9 += 6.0
+            parts9.append(dragon_tiger.seat_summary if dragon_tiger else "龙虎榜机构/游资锁仓共振")
+        elif lhb_quant_warn:
+            imp9 -= 4.0
+            if status9 == "pass":
+                status9 = "warn"
+            parts9.append(dragon_tiger.seat_summary if dragon_tiger else "龙虎榜量化席位偏多")
+        elif dragon_tiger is not None:
+            parts9.append(dragon_tiger.seat_summary)
+
+        if poor_rr:
+            imp9 -= 6.0
+            if status9 == "pass":
+                status9 = "warn"
+            parts9.append(
+                f"上方 {tech.overhead_resistance_60d:.2f} 元存在前期密集成交压制（空间仅 +{tech.upside_to_resistance_pct:.1f}%，盈亏比 1:{rr_ratio:.1f} 偏低）"
+            )
+        else:
+            res_txt = (
+                f"距前高压制 +{tech.upside_to_resistance_pct:.1f}%"
+                if tech.overhead_resistance_60d > 0 and tech.upside_to_resistance_pct < 90.0
+                else "已创阶段新高无明显套牢峰"
+            )
+            parts9.append(f"盈亏比 1:{rr_ratio:.1f}（{res_txt}）")
+
+        checks.append(
+            TradeabilityCheck(
+                label="阶段·龙虎榜与盈亏比",
+                status=status9,
+                detail="；".join(parts9),
+                impact=round(imp9, 1),
+            )
+        )
+        score += imp9
+
     win_rate_score = round(_clamp(score), 1)
     fail_cnt = sum(1 for c in checks if c.status == "fail")
 
-    # Verdict classification with hard risk vetoes & leader-only discipline
+    # Verdict classification with hard risk vetoes, Action Gate & leader-only discipline
     min_good_score = 82.0 if is_non_tech_headwind else 72.0
     blocked_from_top = (
         is_laggard_follower
         or consensus.status == "⏳ 公告待次日检验渡劫"
         or consensus.status == "💀 渡劫失败(利空兑现)"
         or consensus.selling_strong_override
+        or is_climax_tail
+        or is_broken_dist
+        or lhb_bad_lasa
+        or lhb_bad_inst
+        or poor_rr
+        or is_red_gate
+        or (climax_relay_cap and is_relay)
+        or (not gate.allow_chase_relay and is_relay)
     )
     if not buyable:
         verdict = "仅作情绪锚"
@@ -1076,12 +1301,25 @@ def assess_tradeability(
         verdict = "谨慎试错"
         pos_cap = "单票 ≤ 10%（等分歧确认轻仓试错）"
 
-    highlight_tags = [t for t in (theme_position_label if is_theme_dragon else "", consensus.status) if t]
+    highlight_tags = [
+        t for t in (
+            theme_position_label if is_theme_dragon else "",
+            lifecycle_stage if lifecycle_stage.startswith(("🎯", "⚡", "💀")) else "",
+            lhb_verdict if lhb_verdict.startswith(("🟢", "🔴")) else "",
+            consensus.status,
+        ) if t
+    ]
     hl_txt = f" [{' · '.join(highlight_tags)}]" if highlight_tags else ""
     if veto_reasons:
         summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}触发硬风控：{'；'.join(veto_reasons)}。"
     elif verdict == "优选可做":
-        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}监管安全、真龙身位辨识度强且梯队共振，{pos_cap}。"
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}监管安全、真龙身位辨识度强且盈亏比占优，{pos_cap}。"
+    elif is_red_gate:
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】全市场行情总闸亮红灯（{gate.gate_level}），禁止盲目追买，{pos_cap}。"
+    elif is_climax_tail:
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】虽具真龙底蕴但已进入「一致加速鱼尾」，有先手持有、无先手绝不追最后一棒！"
+    elif lhb_bad_lasa or lhb_bad_inst:
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{lhb_verdict}，主力筹码结构不佳，严控接盘风险！"
     elif consensus.status == "⏳ 公告待次日检验渡劫":
         summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】盘后新发公告待次日 9:25–9:45 检验渡劫，确认分歧转一致前{pos_cap}。"
     elif is_laggard_follower:
@@ -1103,6 +1341,9 @@ def assess_tradeability(
         consensus_status=consensus.status,
         theme_rank=theme_rank,
         theme_position_label=theme_position_label,
+        lifecycle_stage=lifecycle_stage,
+        lhb_verdict=lhb_verdict,
+        risk_reward_ratio=rr_ratio,
         landmine_flags=body_landmines,
         recent_notices=notices,
         checks=checks,

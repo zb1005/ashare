@@ -15,6 +15,7 @@ from ashare_hunter.data.base import DataProvider
 from ashare_hunter.models import (
     ConceptBoard,
     DailyBar,
+    DragonTigerInfo,
     IndexQuote,
     LimitPoolItem,
     MarketSnapshot,
@@ -1189,3 +1190,209 @@ class LiveMarketDataProvider(DataProvider):
             recent_zt_5d=recent_zt_5d,
             warnings=warnings,
         )
+
+    # ------------------------------------------------------------------
+    # Dragon-Tiger List (东方财富龙虎榜 + 买五/卖五席位排雷)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_lasa_seat(name: str) -> bool:
+        return "拉萨" in name and ("东方财富" in name or "东财" in name)
+
+    @staticmethod
+    def _is_inst_seat(name: str) -> bool:
+        return "机构专用" in name or "深股通专用" in name or "沪股通专用" in name
+
+    @staticmethod
+    def _is_quant_seat(name: str) -> bool:
+        quant_hints = (
+            "华鑫证券有限责任公司上海",
+            "华鑫证券股份有限公司上海",
+            "中国国际金融股份有限公司上海",
+            "瑞银证券",
+            "摩根大通",
+            "高盛",
+            "开源证券股份有限公司西安西大街",
+            "量化",
+        )
+        return any(h in name for h in quant_hints)
+
+    @staticmethod
+    def _shorten_seat_name(name: str) -> str:
+        s = (name or "").replace("股份有限公司", "").replace("有限责任公司", "").replace("证券营业部", "")
+        if "东方财富证券拉萨" in s:
+            return "东财拉萨" + s.split("拉萨", 1)[-1][:5]
+        return s[:16]
+
+    def _fetch_lhb_seats_for_stock(
+        self, code: str, lhb_date: str, summary_row: dict[str, Any]
+    ) -> DragonTigerInfo:
+        if self.db is not None:
+            cached = self.db.get_cached_lhb(code, lhb_date, ttl_hours=18)
+            if cached:
+                try:
+                    return DragonTigerInfo.model_validate(cached)
+                except Exception:
+                    pass
+
+        buy_rows: list[dict[str, Any]] = []
+        sell_rows: list[dict[str, Any]] = []
+        for report_name, target in (
+            ("RPT_BILLBOARD_DAILYDETAILSBUY", buy_rows),
+            ("RPT_BILLBOARD_DAILYDETAILSSELL", sell_rows),
+        ):
+            try:
+                r = self._get(
+                    "https://datacenter-web.eastmoney.com/api/data/v1/get",
+                    params={
+                        "reportName": report_name,
+                        "columns": "OPERATEDEPT_NAME,BUY,SELL,NET",
+                        "filter": f'(SECURITY_CODE="{code}")(TRADE_DATE=\'{lhb_date}\')',
+                        "pageSize": "6",
+                        "pageNumber": "1",
+                    },
+                    retries=1,
+                )
+                data = ((r.json().get("result") or {}).get("data") or [])
+                if isinstance(data, list):
+                    target.extend(data[:5])
+            except Exception:
+                continue
+
+        net_buy_yi = round(_to_float(summary_row.get("BILLBOARD_NET_AMT")) / 1e8, 2)
+        buy_total_yi = round(_to_float(summary_row.get("BILLBOARD_BUY_AMT")) / 1e8, 2)
+        sell_total_yi = round(_to_float(summary_row.get("BILLBOARD_SELL_AMT")) / 1e8, 2)
+        explanation = str(summary_row.get("EXPLANATION") or "")[:40]
+
+        inst_buy_amt = 0.0
+        inst_sell_amt = 0.0
+        inst_buy_seats = 0
+        inst_sell_seats = 0
+        lasa_buy_seats = 0
+        quant_buy_seats = 0
+        top_buy_seats: list[str] = []
+        top_sell_seats: list[str] = []
+
+        for row in buy_rows:
+            sn = str(row.get("OPERATEDEPT_NAME") or "")
+            b_amt = _to_float(row.get("BUY")) / 1e8
+            if not sn:
+                continue
+            top_buy_seats.append(f"{self._shorten_seat_name(sn)}({b_amt:.2f}亿)")
+            if self._is_lasa_seat(sn):
+                lasa_buy_seats += 1
+            if self._is_inst_seat(sn):
+                inst_buy_seats += 1
+                inst_buy_amt += b_amt
+            if self._is_quant_seat(sn):
+                quant_buy_seats += 1
+
+        for row in sell_rows:
+            sn = str(row.get("OPERATEDEPT_NAME") or "")
+            s_amt = _to_float(row.get("SELL")) / 1e8
+            if not sn:
+                continue
+            top_sell_seats.append(f"{self._shorten_seat_name(sn)}(-{s_amt:.2f}亿)")
+            if self._is_inst_seat(sn):
+                inst_sell_seats += 1
+                inst_sell_amt += s_amt
+
+        inst_net_yi = round(inst_buy_amt - inst_sell_amt, 2)
+
+        # Seat structure verdict
+        if lasa_buy_seats >= 2 or (lasa_buy_seats >= 1 and net_buy_yi <= -0.35 and inst_buy_seats == 0):
+            verdict = "🔴 拉萨散户接盘警示"
+            summary = f"龙虎榜({lhb_date})买五含 {lasa_buy_seats} 席拉萨散户天团，净买 {net_buy_yi:+.2f} 亿，筹码高度散户化易核按钮"
+        elif inst_net_yi <= -0.50 and (inst_sell_seats >= 2 or net_buy_yi < 0):
+            verdict = "🔴 机构大举净卖出"
+            summary = f"龙虎榜({lhb_date})机构净卖出 {inst_net_yi:+.2f} 亿（卖榜 {inst_sell_seats} 席机构），谨防机构逢高派发"
+        elif (inst_net_yi >= 0.35 and lasa_buy_seats == 0) or (net_buy_yi >= 0.55 and lasa_buy_seats == 0 and quant_buy_seats <= 1):
+            verdict = "🟢 机构/游资锁仓共振"
+            inst_part = f"机构净买 {inst_net_yi:+.2f} 亿、" if inst_buy_seats > 0 else ""
+            summary = f"龙虎榜({lhb_date}){inst_part}总净买 {net_buy_yi:+.2f} 亿且买榜零拉萨散户，主买席位格局优良"
+        elif quant_buy_seats >= 2 and inst_buy_seats == 0:
+            verdict = "⚠️ 量化做T偏多"
+            summary = f"龙虎榜({lhb_date})买榜现 {quant_buy_seats} 席量化通道（净买 {net_buy_yi:+.2f} 亿），次日冲高易兑现波动加大"
+        else:
+            verdict = "🟡 正常游资博弈"
+            summary = f"龙虎榜({lhb_date})总净买 {net_buy_yi:+.2f} 亿（买 {buy_total_yi:.2f} / 卖 {sell_total_yi:.2f} 亿），席位正常换手"
+
+        info = DragonTigerInfo(
+            trade_date=lhb_date,
+            explanation=explanation,
+            net_buy_yi=net_buy_yi,
+            buy_total_yi=buy_total_yi,
+            sell_total_yi=sell_total_yi,
+            inst_net_yi=inst_net_yi,
+            inst_buy_seats=inst_buy_seats,
+            inst_sell_seats=inst_sell_seats,
+            lasa_buy_seats=lasa_buy_seats,
+            quant_buy_seats=quant_buy_seats,
+            top_buy_seats=top_buy_seats[:4],
+            top_sell_seats=top_sell_seats[:3],
+            seat_verdict=verdict,
+            seat_summary=summary,
+        )
+        if self.db is not None:
+            try:
+                self.db.save_cached_lhb(code, lhb_date, info.model_dump())
+            except Exception:
+                pass
+        return info
+
+    def fetch_dragon_tiger_list(self, codes: list[str], trade_date: str = "") -> dict[str, DragonTigerInfo]:
+        """Fetch recent 3-day Dragon-Tiger List (龙虎榜) seat structure for matched candidates."""
+        target_set = {_normalize_code(c) for c in codes if len(_normalize_code(c)) == 6}
+        if not target_set:
+            return {}
+        try:
+            r = self._get(
+                "https://datacenter-web.eastmoney.com/api/data/v1/get",
+                params={
+                    "sortColumns": "TRADE_DATE,SECURITY_CODE",
+                    "sortTypes": "-1,1",
+                    "pageSize": "220",
+                    "pageNumber": "1",
+                    "reportName": "RPT_DAILYBILLBOARD_DETAILSNEW",
+                    "columns": "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,BILLBOARD_NET_AMT,BILLBOARD_BUY_AMT,BILLBOARD_SELL_AMT,EXPLANATION",
+                },
+                retries=1,
+            )
+            rows = ((r.json().get("result") or {}).get("data") or [])
+        except Exception:
+            return {}
+
+        if not isinstance(rows, list) or not rows:
+            return {}
+
+        # Keep latest LHB entry within the most recent 3 distinct LHB trade dates for each target code
+        recent_dates: list[str] = []
+        matched_rows: dict[str, tuple[str, dict[str, Any]]] = {}
+        for row in rows:
+            td = str(row.get("TRADE_DATE") or "")[:10]
+            if not td:
+                continue
+            if td not in recent_dates:
+                if len(recent_dates) >= 3:
+                    break
+                recent_dates.append(td)
+            code = _normalize_code(str(row.get("SECURITY_CODE") or ""))
+            if code in target_set and code not in matched_rows:
+                matched_rows[code] = (td, row)
+
+        if not matched_rows:
+            return {}
+
+        out: dict[str, DragonTigerInfo] = {}
+        workers = min(8, len(matched_rows))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {
+                ex.submit(self._fetch_lhb_seats_for_stock, code, td, row): code
+                for code, (td, row) in matched_rows.items()
+            }
+            for fut in as_completed(futs):
+                code = futs[fut]
+                try:
+                    out[code] = fut.result()
+                except Exception:
+                    continue
+        return out

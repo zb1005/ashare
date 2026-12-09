@@ -197,6 +197,69 @@ class MarketSnapshot(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class MarketActionGate(BaseModel):
+    """Top-level Go / No-Go trading discipline gate separating 'when to attack' from 'when to stay in cash'."""
+
+    gate_level: str = "精选试错"            # 积极进攻 / 精选试错 / 空仓防守
+    gate_color: str = "amber"               # green / amber / red
+    allow_chase_relay: bool = True          # 是否允许高位接力/半路追涨
+    allow_dip_buy: bool = True              # 是否允许核心分歧低吸
+    max_total_position_pct: int = 50        # 建议全市场总仓位上限 (%)
+    high_board_nuclear_count: int = 0       # 昨日 ≥3 板高标今日核按钮/大面家数
+    high_board_nuclear_stocks: list[str] = Field(default_factory=list)
+    mainline_continuity: str = "常规轮动"    # 主线连续发酵 / 常规轮动 / 一日游电风扇警示 / 无明确主线
+    macro_risk_appetite_hint: str = ""      # 联动跨资产风险偏好快照摘要
+    headline: str = ""                      # 一句话总闸定调
+    reasons: list[str] = Field(default_factory=list)
+    execution_rule: str = ""                # 今日明确操作纪律
+
+
+class DragonTigerInfo(BaseModel):
+    """EastMoney Dragon-Tiger List (龙虎榜) seat quality & chip-owner structure."""
+
+    trade_date: str = ""
+    explanation: str = ""
+    net_buy_yi: float = 0.0                 # 龙虎榜净买额（亿元）
+    buy_total_yi: float = 0.0               # 买入总计（亿元）
+    sell_total_yi: float = 0.0              # 卖出总计（亿元）
+    inst_net_yi: float = 0.0                # 机构专用净买额（亿元）
+    inst_buy_seats: int = 0
+    inst_sell_seats: int = 0
+    lasa_buy_seats: int = 0                 # 东方财富拉萨天团占买五席位数
+    quant_buy_seats: int = 0                # 常见量化做T席位占买五席位数
+    top_buy_seats: list[str] = Field(default_factory=list)
+    top_sell_seats: list[str] = Field(default_factory=list)
+    seat_verdict: str = ""                  # 🟢 机构/游资锁仓共振 / 🟡 正常游资博弈 / ⚠️ 量化做T偏多 / 🔴 拉萨散户接盘警示 / 🔴 机构大举净卖出
+    seat_summary: str = ""
+
+
+class DragonCatalystVerdict(BaseModel):
+    """Per-stock catalyst strength & theme authenticity verdict (rule baseline or LLM)."""
+
+    code: str
+    name: str = ""
+    authenticity_grade: str = "产业链强受益"  # 正宗核心真龙 / 产业链强受益 / 情绪接力博弈 / 蹭概念边缘杂毛 / 逻辑证伪警示
+    catalyst_level: str = "行业事件催化"     # 国家级/产业重磅 / 行业事件催化 / 纯资金情绪轮动 / 利空/证伪风险
+    logic_score_delta: float = 0.0          # -10 ~ +8（绝不可突破行情红灯/监管红线/拉萨排雷/加速鱼尾护栏）
+    thesis: str = ""
+    falsification_point: str = ""
+
+
+class StockDragonBrief(BaseModel):
+    """Hybrid Market Catalyst & Dragon Authenticity Brief for the stock terminal."""
+
+    trade_date: str
+    generated_at: str
+    mode: str = "rule_catalyst_engine"      # "llm" | "rule_catalyst_engine"
+    model_name: str = "跨源要闻与龙虎榜规则引擎 (配置 DeepSeek/千问/Ollama 可升级大模型逻辑审查)"
+    market_catalyst_verdict: str = ""
+    mainline_sustainability: str = "结构轮动"  # 中期强主线 / 阶段事件催化 / 一日游电风扇 / 退潮防守
+    key_risks: list[str] = Field(default_factory=list)
+    stock_verdicts: list[DragonCatalystVerdict] = Field(default_factory=list)
+    news_headlines: list[dict[str, str]] = Field(default_factory=list)
+    warning_note: str = ""
+
+
 class MarketSentiment(BaseModel):
     score: float
     stage: str                      # 冰点 / 修复 / 发酵 / 高潮 / 分歧 / 退潮
@@ -225,6 +288,10 @@ class MarketSentiment(BaseModel):
     tech_zt_share_pct: float = 0.0        # 全市场涨停池中科技主线占比 (%)
     top_non_tech_industries: list[str] = Field(default_factory=list)  # 非科技领涨涨停行业前3
     style_advice: str = ""                # 全市场风格温度计提示
+    high_board_nuclear_count: int = 0     # 昨日≥3板高标今日核按钮/跌停/大面家数
+    high_board_nuclear_stocks: list[str] = Field(default_factory=list)
+    mainline_continuity: str = "常规轮动"  # 主线连续发酵 / 常规轮动 / 一日游电风扇警示 / 无明确主线
+    action_gate: MarketActionGate = Field(default_factory=MarketActionGate)
 
 
 class ThemeHeat(BaseModel):
@@ -261,6 +328,8 @@ class TechnicalMetrics(BaseModel):
     is_new_high_20d: bool = False
     is_new_high_60d: bool = False
     zt_count_20d: int = 0
+    overhead_resistance_60d: float = 0.0   # 近45-60日上方最近前高/套牢压力位（0 表示已创新高无明显套牢峰）
+    upside_to_resistance_pct: float = 99.0 # 现价距上方套牢峰的潜在空间 (%)
     intraday_points: list[dict[str, float | str]] = Field(default_factory=list)
 
 
@@ -343,6 +412,9 @@ class TradeabilityAssessment(BaseModel):
     consensus_status: str = ""            # 利空渡劫成功 / 弱转强反包 / 盘中分歧转一致 / 公告待次日检验 / 渡劫失败
     theme_rank: int = 0                   # 同主线内身位排名 (1=题材龙一, 2=龙二, 4+=后排跟风)
     theme_position_label: str = ""        # 题材龙一·空间身位 / 题材龙一·20cm先锋 / 题材龙一·容量中军 / 核心前排 / 后排跟风
+    lifecycle_stage: str = ""             # 🌱 底部/首板启动 | 🔥 换手发酵主升 | 🎯 真龙分歧低吸 | ⚡ 一致加速鱼尾(只持不追) | 💀 高位派发/破位退潮
+    lhb_verdict: str = ""                 # 龙虎榜席位评级摘要
+    risk_reward_ratio: float = 0.0        # 上方压力与下方止损测算的真实盈亏比 (R/R)
     landmine_flags: list[str] = Field(default_factory=list)   # 公告正文排雷识别出的实质暗雷
     recent_notices: list[RegulatoryNotice] = Field(default_factory=list)
     checks: list[TradeabilityCheck] = Field(default_factory=list)
@@ -351,7 +423,10 @@ class TradeabilityAssessment(BaseModel):
 class ExecutionPlaybook(BaseModel):
     """Unambiguous If-Then execution card for high-clarity trading discipline."""
 
-    priority_tier: str = "B级轻仓试错"     # S级核心焦点 / A级优选执行 / B级轻仓试错 / 情绪风向标 / 放弃观望
+    priority_tier: str = "B级轻仓试错"     # S级核心焦点 / A级优选执行 / B级轻仓试错 / 真龙观察(不追) / 情绪风向标 / 放弃观望
+    action_verb: str = ""                 # 核心低吸 / 分歧接力 / 弹性跟随 / 真龙观察(不追) / 空仓回避
+    lifecycle_stage: str = ""
+    risk_reward_ratio: float = 0.0
     buy_zone_low: float = 0.0
     buy_zone_high: float = 0.0
     open_strong_branch: str = ""          # 🟢 强势达标开盘/走势剧本
@@ -419,6 +494,12 @@ class StockCandidate(BaseModel):
     theme_rank: int = 0
     theme_position_label: str = ""  # 同题材身位：题材龙一 / 核心前排 / 后排跟风
     consensus_tag: str = ""         # 分歧转一致/渡劫认证标签
+    lifecycle_stage: str = ""       # 龙头生命周期阶段
+    dragon_tiger: DragonTigerInfo | None = None  # 近3日龙虎榜席位结构
+    catalyst_grade: str = ""        # AI/规则逻辑纯度评级：正宗核心真龙 / 产业链强受益 / 情绪接力博弈 / 蹭概念边缘杂毛 / 逻辑证伪警示
+    catalyst_thesis: str = ""       # 一句话催化与逻辑纯度研判
+    catalyst_falsification: str = "" # 逻辑证伪红线
+    catalyst_score_delta: float = 0.0
 
     # Leader Classification & Action Plan
     leader_role: str = ""           # 双料核心龙 / 人气龙 / 领涨龙 / 趋势中军 / 板块风向标
@@ -465,3 +546,4 @@ class ScanReport(BaseModel):
     summary_notes: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     stats: dict[str, Any] = Field(default_factory=dict)
+    dragon_brief: StockDragonBrief | None = None

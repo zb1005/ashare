@@ -249,7 +249,22 @@ def _plan_trade_action_core(
                 extra_risk_flags=extra_risks,
             )
 
-        if eff_pct > hi_cap + 2.0:
+        if eff_pct > (12.0 if is_20cm else 7.5):
+            extra_risks.append(f"竞价/早盘高开透支 ({eff_pct:+.2f}%)，防一致兑现砸盘")
+            return TradePlanDecision(
+                leader_role=role,
+                buyable=False,
+                unbuyable_reason=f"竞价/早盘高开透支 ({eff_pct:+.2f}%)，防一致性兑现核按钮，严禁开盘盲追",
+                buy_strategy="竞价高开兑现警示",
+                action_plan=(
+                    f"开盘透支涨幅达 {eff_pct:+.2f}%（非一字），极易高开低走兑现！"
+                    f"仅作情绪观察，若开盘后充分释放分歧、回踩分时均线 {key_levels.support_vwap:.2f} 承接企稳不破，再由实时盯盘二次确认。"
+                ),
+                key_levels=key_levels,
+                extra_risk_flags=extra_risks,
+            )
+
+        if eff_pct > hi_cap:
             extra_risks.append(f"竞价/早盘涨幅偏高 ({eff_pct:+.2f}%)，防获利盘兑现")
             return TradePlanDecision(
                 leader_role=role,
@@ -618,8 +633,9 @@ def build_execution_playbook(
     leader_role: str,
     tradeability: TradeabilityAssessment,
     score: ScoreBreakdown,
+    tech: TechnicalMetrics | None = None,
 ) -> ExecutionPlaybook:
-    """Build an unambiguous If-Then execution card with exact RMB zones, 3 opening branches, and stop/target rules."""
+    """Build an unambiguous If-Then execution card with exact RMB zones, action_verb, real R/R, 3 opening branches & stop/target rules."""
     p = max(quote.price, 0.01)
     is_20cm = quote.board in (BoardType.CHINEXT, BoardType.STAR)
     is_auction = session == SessionType.AUCTION
@@ -631,19 +647,25 @@ def build_execution_playbook(
 
     wr = tradeability.win_rate_score
     comp = score.composite_score
+    d_status = score.dragon_status_score
     cons_status = tradeability.consensus_status or ""
     pos_label = tradeability.theme_position_label or ""
+    lifecycle = tradeability.lifecycle_stage or ""
     is_notice_passed_dragon = cons_status.startswith("🔥 利空渡劫成功")
     is_untested_notice = cons_status == "⏳ 公告待次日检验渡劫"
     is_laggard_follower = "后排跟风" in pos_label
+    is_climax_tail = lifecycle.startswith("⚡ 一致加速鱼尾")
+    is_lhb_bad = tradeability.lhb_verdict.startswith("🔴")
     has_blocking_landmine = bool(tradeability.landmine_flags) and not is_notice_passed_dragon
 
-    # 1. Priority tier classification
+    # 1. Priority tier & unambiguous action verb
     if not buyable:
-        tier = "情绪风向标" if leader_role == "板块风向标" else "放弃观望"
+        tier = "情绪风向标" if leader_role == "板块风向标" else ("真龙观察(不追)" if d_status >= 70.0 else "放弃观望")
     elif tradeability.verdict == "建议放弃":
-        tier = "放弃观望"
-    elif is_untested_notice or is_laggard_follower:
+        tier = "真龙观察(不追)" if (is_climax_tail and d_status >= 70.0 and not is_lhb_bad) else "放弃观望"
+    elif is_climax_tail:
+        tier = "真龙观察(不追)"
+    elif is_untested_notice or is_laggard_follower or is_lhb_bad:
         tier = "B级轻仓试错"
     elif tradeability.verdict == "优选可做" and wr >= 78.0 and comp >= 70.0 and not has_blocking_landmine:
         tier = "S级核心焦点"
@@ -652,20 +674,44 @@ def build_execution_playbook(
     else:
         tier = "B级轻仓试错"
 
+    if tier in ("情绪风向标", "真龙观察(不追)"):
+        action_verb = "真龙观察(不追)"
+    elif tier == "放弃观望":
+        action_verb = "空仓回避"
+    elif buy_strategy in ("均线分歧低吸", "趋势中军低吸", "竞价分歧低吸"):
+        action_verb = "核心低吸"
+    elif buy_strategy in ("次日换手接力", "竞价换手接力", "次日弱转强观察", "竞价弱转强", "炸板回封观察"):
+        action_verb = "分歧接力"
+    else:
+        action_verb = "弹性跟随"
+
+    rr_val = tradeability.risk_reward_ratio
+
     # 2. Exact RMB buy zone & take-profit target tailored by strategy
-    if not buyable or tier == "放弃观望":
+    if not buyable or tier in ("放弃观望", "真龙观察(不追)", "情绪风向标"):
         buy_lo, buy_hi = round(min(vwap, ma5), 2), round(p, 2)
         tp_p = round(res_p, 2)
+        if tier == "真龙观察(不追)":
+            obs_strong = "该股具真龙底蕴但当前位置/阶段已透支（只持不追），若已持仓沿 MA5/分时均线锁盈，未持仓坚决不接最后一棒！"
+            obs_normal = f"耐心等待 1–3 日充分分歧换手回踩 MA5 ({ma5:.2f} 元) 附近缩量止跌后，再重新评估低吸买点。"
+            obs_abort = f"若高位放巨量滞涨或有效跌破 {stop_p:.2f} 元，说明主升结束进入退潮，果断离场！"
+        else:
+            obs_strong = "当前不建议直接追买，仅作同主线情绪强弱锚定观察（封单稳固=主线安全）。"
+            obs_normal = "若盘中出现放量分歧开板且回踩均价线承接有力，待重新扫描确认后再评估。"
+            obs_abort = "直接放弃介入：触发风控红线/行情总闸红灯/龙虎榜排雷/竞价高开兑现风险，严禁情绪化追单！"
         return ExecutionPlaybook(
             priority_tier=tier,
+            action_verb=action_verb,
+            lifecycle_stage=lifecycle,
+            risk_reward_ratio=rr_val,
             buy_zone_low=buy_lo,
             buy_zone_high=buy_hi,
-            open_strong_branch="当前不建议直接追买，仅作同主线情绪强弱锚定观察（封单稳固=主线安全）。",
-            open_normal_branch="若盘中出现放量分歧开板且回踩均价线承接有力，待重新扫描确认后再评估。",
-            open_abort_branch="直接放弃介入：触发风控红线/一字顶死/竞价核按钮派发风险，严禁情绪化追单！",
-            position_split="建议 0 仓观望（保留本金等更高确定性机会）",
+            open_strong_branch=obs_strong,
+            open_normal_branch=obs_normal,
+            open_abort_branch=obs_abort,
+            position_split="建议 0 仓观望（保留本金等更高确定性分歧买点）",
             take_profit_price=tp_p,
-            take_profit_rule="空仓观望标的，无需止盈操作。",
+            take_profit_rule="空仓观望标的；若已有先手，放量滞涨或破均价线分批兑现。",
             hard_stop_price=stop_p,
             hard_stop_rule=f"若已持有该票，跌破 {stop_p:.2f} 元或低开破均价线反抽无力即果断止盈/止损。",
         )
@@ -751,7 +797,7 @@ def build_execution_playbook(
             f"开盘即巨量冲高 > +8% 后直线回落破分时均线，或低开跌破 {stop_p:.2f} 元 → 绝不接飞刀，直接放弃！"
         )
     else:
-        # 均线分歧低吸 / 趋势中军低吸 / 冲板确认跟随
+        # 均线分歧低吸 / 趋势中军低吸 / 冲板确认/打板观察
         buy_lo = round(max(ma5 * 0.995, p * 0.965), 2)
         buy_hi = round(min(p * 1.012, max(vwap * 1.005, buy_lo * 1.02)), 2)
         tp_p = round(p * (1.12 if is_20cm else 1.075), 2)
@@ -767,6 +813,14 @@ def build_execution_playbook(
             f"若早盘放巨量（超昨日同时段 1.5x）单边下跌并有效击穿 {stop_p:.2f} 元 → 破位走弱，严禁补仓抄底！"
         )
 
+    # Cap unrealistic take-profit if a heavy 60d supply resistance peak sits closer overhead
+    overhead_note = ""
+    overhead_capped = False
+    if tech is not None and tech.overhead_resistance_60d > p * 1.015 and tech.overhead_resistance_60d < tp_p:
+        tp_p = round(tech.overhead_resistance_60d * 0.992, 2)
+        overhead_note = f"（已贴合 60 日前高密集成交压制 {tech.overhead_resistance_60d:.2f} 元）"
+        overhead_capped = True
+
     if is_untested_notice:
         open_strong = f"【⏳盘后公告待次日检验】先看次日 9:25 竞价不核按钮 + 9:45 放量翻红转一致再升级真龙：{open_strong}"
     elif is_notice_passed_dragon:
@@ -774,6 +828,13 @@ def build_execution_playbook(
 
     if buy_hi < buy_lo:
         buy_lo, buy_hi = buy_hi, buy_lo
+
+    # Recompute exact playbook Risk-Reward Ratio from buy_mid -> tp_p vs stop_p
+    entry_mid = (buy_lo + buy_hi) / 2.0
+    if entry_mid > stop_p > 0 and tp_p > entry_mid:
+        rr_val = round((tp_p - entry_mid) / (entry_mid - stop_p), 2)
+    if overhead_capped and rr_val > 0 and rr_val < 1.05 and tier in ("S级核心焦点", "A级优选执行"):
+        tier = "B级轻仓试错"
 
     if tier == "S级核心焦点":
         pos_split = "首仓 10%（竞价/回踩达标）+ 确认加仓 5%–10%（放量站稳均价/冲板），总上限 20%"
@@ -783,7 +844,8 @@ def build_execution_playbook(
         pos_split = "轻仓试错单笔 5%–8%，不满足放量转强绝不加仓，总上限 ≤ 10%"
 
     tp_rule = (
-        f"第一目标 {tp_p:.2f} 元附近分批兑现一半利润；若封死涨停或稳居分时均价上方锁仓博弈溢价，冲高回撤超 3.5% 破均价清仓。"
+        f"第一目标 {tp_p:.2f} 元{overhead_note}分批兑现一半利润（盈亏比约 1:{rr_val:.1f}）；"
+        f"若封死涨停或稳居分时均价上方锁仓博弈溢价，冲高回撤超 3.5% 破均价清仓。"
     )
     stop_tag_txt = f"【{key_levels.stop_loss_rule_tag}】" if key_levels.stop_loss_rule_tag else ""
     stop_rule = (
@@ -792,6 +854,9 @@ def build_execution_playbook(
 
     return ExecutionPlaybook(
         priority_tier=tier,
+        action_verb=action_verb,
+        lifecycle_stage=lifecycle,
+        risk_reward_ratio=rr_val,
         buy_zone_low=round(buy_lo, 2),
         buy_zone_high=round(buy_hi, 2),
         open_strong_branch=open_strong,
