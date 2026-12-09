@@ -71,6 +71,9 @@
     cntBenchmarks: document.getElementById("cnt-benchmarks"),
     cntLadder: document.getElementById("cnt-ladder"),
     dragonRegimeBadge: document.getElementById("dragon-regime-badge"),
+    macroPresetSelect: document.getElementById("macro-preset-select"),
+    macroCustomNote: document.getElementById("macro-custom-note"),
+    btnSaveMacroBackdrop: document.getElementById("btn-save-macro-backdrop"),
   };
 
   function esc(str) {
@@ -218,6 +221,14 @@
     `;
   }
 
+  function relGradeClass(label, score) {
+    const s = String(label || "");
+    if (s.includes("强顺风") || s.includes("硬逻辑") || Number(score || 0) >= 74) return "strong";
+    if (s.includes("逆风") || (Number(score || 0) > 0 && Number(score || 0) <= 43)) return "headwind";
+    if (s.includes("景气") || Number(score || 0) >= 58) return "good";
+    return "mid";
+  }
+
   function renderThemes(themes) {
     if (!themes || !themes.length) {
       els.themeGrid.innerHTML = '<div class="empty-inline">暂无主线数据</div>';
@@ -232,6 +243,9 @@
           ? `多日底蕴 ${Number(t.multiday_heat_score).toFixed(0)} · 当日 ${Number(t.today_heat_score).toFixed(0)}${t.zt_count_10d ? ` · 10日${t.zt_count_10d}板` : ""}`
           : `涨停 ${t.zt_count} · 强势 ${t.strong_count}`;
         const ret5Txt = t.avg_ret_5d_pct ? ` · 5日${fmtSigned(t.avg_ret_5d_pct, 1)}` : "";
+        const relScore = Number(t.reliability_score ?? 60);
+        const relGrade = t.reliability_grade || "🔵 景气顺风";
+        const relCls = relGradeClass(relGrade, relScore);
         return `
         <button type="button" class="theme-tile ${active}" data-theme-id="${esc(t.theme_id)}">
           <div class="theme-tile-top">
@@ -239,13 +253,18 @@
               ${esc(t.theme_name)}
               ${t.is_mainline ? '<span class="mainline-mark">主线</span>' : ""}
             </span>
-            <span class="theme-tile-score num" title="60%多日持续性底蕴 + 40%当日盘面热度">${Number(t.heat_score).toFixed(1)}</span>
+            <span class="theme-tile-score num" title="60%多日持续性底蕴 + 40%当日盘面热度（叠加大环境可靠性校准）">${Number(t.heat_score).toFixed(1)}</span>
           </div>
           <div class="theme-bar-track"><div class="theme-bar-fill" style="width:${Math.min(100, t.heat_score)}%"></div></div>
           <div class="theme-tile-stats num">
             <span>${esc(mdSub)}</span>
             <span class="${pctClass(t.avg_pct_chg)}">今 ${fmtSigned(t.avg_pct_chg, 1)}${esc(ret5Txt)}</span>
           </div>
+          <div class="theme-rel-row">
+            <span class="theme-rel-pill ${relCls}" title="题材宏观/地缘可靠性 × 20日资金持续性验证">${esc(relGrade)} · ${relScore.toFixed(0)}分</span>
+            ${t.avg_ret_20d_pct ? `<span class="num flat" style="font-size:10px;">20日 ${fmtSigned(t.avg_ret_20d_pct, 1)}</span>` : ""}
+          </div>
+          ${t.macro_tailwind_reason ? `<div class="theme-macro-note" title="${esc(t.macro_tailwind_reason)}">${esc(t.macro_tailwind_reason)}</div>` : ""}
           <div class="theme-tile-reps">${esc((t.top_stocks || []).slice(0, 3).join(" / ") || "暂无活跃标的")}</div>
         </button>
       `;
@@ -293,6 +312,7 @@
     const id = c.unified_identity || "";
     if (act === "🚫 淘汰回避") return true;
     if (id.startsWith("🚫")) return true;
+    if ((c.dragon_buy_tier || "").startsWith("🚫")) return true;
     if (!act && (c.tradeability?.verdict === "建议放弃" || (c.theme_position_label || "").includes("后排跟风"))) return true;
     return false;
   }
@@ -318,13 +338,15 @@
     const preserveAllTab = state.activeTab === "benchmarks" || state.activeTab === "core_dragons";
     const elimCount = preserveAllTab ? 0 : list.filter((c) => isEliminatedCandidate(c)).length;
     if (els.lblShowEliminated) {
-      els.lblShowEliminated.textContent = `显示淘汰/后排杂毛 (${elimCount})`;
+      els.lblShowEliminated.textContent = `显示淘汰/非真龙跟风 (${elimCount})`;
     }
     if (!state.showEliminated && !preserveAllTab) {
       list = list.filter((c) => !isEliminatedCandidate(c));
     }
 
-    if (state.verdictFilter === "attack") {
+    if (state.verdictFilter === "core_only") {
+      list = list.filter((c) => Boolean(c.is_core_dragon) || (c.dragon_buy_tier || "").startsWith("👑"));
+    } else if (state.verdictFilter === "attack") {
       list = list.filter((c) => c.t1_action === "🔥 今日主攻");
     } else if (state.verdictFilter === "dip") {
       list = list.filter((c) => c.t1_action === "🎯 等回踩低吸");
@@ -341,7 +363,7 @@
     if (state.searchQuery.trim()) {
       const q = state.searchQuery.trim().toLowerCase();
       list = list.filter((c) => {
-        const hay = `${c.code} ${c.name} ${c.primary_theme_name} ${(c.matched_concepts || []).join(" ")}`.toLowerCase();
+        const hay = `${c.code} ${c.name} ${c.primary_theme_name} ${c.supply_chain_tag || ""} ${(c.matched_concepts || []).join(" ")}`.toLowerCase();
         return hay.includes(q);
       });
     }
@@ -351,6 +373,13 @@
       // Preserve pure multi-day consensus ordering for the decoupled Core Dragons pool
       sorted.sort((a, b) => (b.score?.dragon_status_score || 0) - (a.score?.dragon_status_score || 0));
     } else if (state.sortBy === "winrate") {
+      const dragonTierRank = {
+        "👑 共识真龙·当下可买": 4,
+        "🔁 同主线核心替补(轻仓)": 3,
+        "👑 共识真龙·等待买点": 2,
+        "👀 主线风向标": 1,
+        "🚫 非真龙跟风(不凑数)": 0,
+      };
       const actionRank = { "🔥 今日主攻": 3, "🎯 等回踩低吸": 2, "👀 只看不买(风向标)": 1, "🚫 淘汰回避": 0 };
       const tierSmooth = { S级核心焦点: 4.5, A级优选执行: 2.5, B级轻仓试错: 0.0, 情绪风向标: -1.5, 放弃观望: -6.0 };
       const verdictSmooth = { 优选可做: 3.5, 谨慎试错: 0.0, 仅作情绪锚: -1.0, 建议放弃: -12.0 };
@@ -382,6 +411,9 @@
         const la = a.focus_locked ? 1 : 0;
         const lb = b.focus_locked ? 1 : 0;
         if (lb !== la) return lb - la;
+        const da = dragonTierRank[a.dragon_buy_tier] ?? 1;
+        const db = dragonTierRank[b.dragon_buy_tier] ?? 1;
+        if (db !== da) return db - da;
         const aa = actionRank[a.t1_action] ?? (a.tradeability?.verdict === "建议放弃" ? 0 : 2);
         const ab = actionRank[b.t1_action] ?? (b.tradeability?.verdict === "建议放弃" ? 0 : 2);
         if (ab !== aa) return ab - aa;
@@ -412,8 +444,29 @@
 
   function regTagClass(r) {
     if (r === "红线警戒") return "danger";
+    if (r === "控异动敏感") return "control";
     if (r === "异动临近") return "near";
     return "safe";
+  }
+
+  function renderDragonTierPill(c) {
+    const t = c.dragon_buy_tier || "";
+    if (!t) return "";
+    let cls = "dead";
+    if (t.includes("当下可买")) cls = "core-buy";
+    else if (t.includes("等待买点") || t.includes("风向标")) cls = "core-wait";
+    else if (t.includes("替补")) cls = "sub";
+    return `<span class="dragon-tier-pill ${cls}" title="真龙优先分层：优先共识真龙本人，替补仅限同主线龙二/中军轻仓，严禁后排凑数">${esc(t)}</span>`;
+  }
+
+  function renderChainReliabilityPill(c) {
+    const sc = c.supply_chain_tag || "";
+    const rl = c.theme_reliability_label || "";
+    const rs = Number(c.theme_reliability_score || 0);
+    if (!sc && !rl) return "";
+    const cls = relGradeClass(rl, rs);
+    const txt = sc && rl ? `${sc} · ${rl}${rs > 0 ? " " + rs.toFixed(0) : ""}` : (sc || rl);
+    return `<span class="chain-rel-pill ${cls}" title="${esc(c.theme_reliability_note || txt)}">${esc(txt)}</span>`;
   }
 
   function renderUnifiedIdentityPill(c) {
@@ -435,7 +488,7 @@
     if (st.includes("已入买区")) cls = "buyzone";
     else if (st.includes("偏高")) cls = "waitdip";
     else if (st.includes("洗盘")) cls = "washout";
-    else if (st.includes("封板") || st.includes("加速") || st.includes("警示")) cls = "sealed";
+    else if (st.includes("封板") || st.includes("加速") || st.includes("警示") || st.includes("控异动")) cls = "sealed";
     else if (st.includes("破位") || st.includes("淘汰")) cls = "broken";
     return `<span class="intraday-pill ${cls}" title="盘中实时买点状态（与多日真龙身份解耦，洗盘不丢真龙身份）">${esc(st)}</span>`;
   }
@@ -555,20 +608,26 @@
 
   function renderStockTable(rows) {
     if (!rows.length) {
-      const hint = !state.showEliminated
-        ? "当前筛选条件下无通过硬风控的核心标的（可勾选上方「显示淘汰/后排杂毛」查看被过滤的股票，或切至「ETF 波段」寻找顺风机会）。"
+      const isBuyableTab = state.activeTab === "buyable";
+      const hint = !state.showEliminated && isBuyableTab
+        ? "当前真龙共识池中的核心真龙均在封板/偏高/风控区，系统已严格拒收非真龙跟风补涨票凑数！建议点下方按钮查看「👑 真龙共识池」每条龙的专属上车路线图，或空仓等待分歧 / 切至「ETF 波段」。"
+        : !state.showEliminated
+        ? "当前筛选条件下无通过硬风控的核心标的（可勾选上方「显示淘汰/非真龙跟风」查看被过滤的股票，或切至「ETF 波段」寻找顺风机会）。"
         : "可以清除主线/行动/策略筛选，或切换「竞价 / 午盘 / 尾盘 14:30 / 收盘」重新扫描。";
       els.workspaceBody.innerHTML = `
         <div class="empty-state">
-          <p class="empty-title">当前筛选条件下暂无标的</p>
+          <p class="empty-title">${isBuyableTab && !state.showEliminated ? "👑 今日真龙暂无当下买点 · 拒绝后排凑数" : "当前筛选条件下暂无标的"}</p>
           <p class="empty-desc">${esc(hint)}</p>
+          ${isBuyableTab ? '<button id="btn-empty-jump-core" class="btn-ghost accent" type="button" style="margin-top:10px;">切换至 👑 真龙共识池 · 查看每条龙上车路线图 →</button>' : ""}
         </div>
       `;
+      document.getElementById("btn-empty-jump-core")?.addEventListener("click", () => switchTab("core_dragons"));
       return;
     }
 
     const isMidday = state.report.session === "midday";
     const isTail = state.report.session === "tail";
+    const isCoreTab = state.activeTab === "core_dragons";
     const tbody = rows
       .map((c, idx) => {
         const popStr = c.popularity_rank ? `#${c.popularity_rank}` : "--";
@@ -585,6 +644,8 @@
         const wrScore = tr.win_rate_score ?? 65;
         const regTxt = tr.regulation_risk || "监管安全";
         const idPill = renderUnifiedIdentityPill(c);
+        const tierPill = renderDragonTierPill(c);
+        const chainPill = renderChainReliabilityPill(c);
         const intradayPill = renderIntradayStatusPill(c);
         const slowTel = renderSlowTelemetry(c);
         const t1Pill = renderT1ActionPill(c);
@@ -599,6 +660,13 @@
         const pinAction = c.focus_locked ? "unpin" : "pin";
         const pinLabel = c.focus_locked ? "🔓" : "📌";
         const pinTitle = c.focus_locked ? "取消手动置顶" : "手动置顶至 TOP 3 核心焦点";
+        const showRoadmapInRow = isCoreTab || c.is_limit_up || regTxt === "控异动敏感";
+        const whyHtml = showRoadmapInRow && c.why_not_buy_now
+          ? `<div class="why-not-line">⏳ <strong>此刻不买：</strong>${esc(c.why_not_buy_now)}</div>`
+          : "";
+        const roadHtml = showRoadmapInRow && c.dragon_roadmap
+          ? `<div class="roadmap-box"><strong>🗺️ 上车路线：</strong>${esc(c.dragon_roadmap)}</div>`
+          : "";
         return `
         <tr data-code="${esc(c.code)}">
           <td class="num flat">${idx + 1}</td>
@@ -606,6 +674,7 @@
             <div class="stock-cell-name">
               <span>${esc(c.name)}</span>
               <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
+              ${tierPill}
               ${lockPill}
               ${state.activeTab === "buyable" && !isEliminatedCandidate(c) ? `<button class="btn-ghost btn-row-pin" data-code="${esc(c.code)}" data-action="${pinAction}" title="${esc(pinTitle)}" type="button" style="padding:0 5px;font-size:11px;line-height:1.4;">${pinLabel}</button>` : ""}
             </div>
@@ -616,21 +685,24 @@
           <td>
             <div>${esc(c.primary_theme_name)}</div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">
+              ${chainPill}
               ${idPill}
               ${catPill}
             </div>
           </td>
-          <td>
+          <td style="${isCoreTab ? "max-width:340px;white-space:normal;" : ""}">
             <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
               ${t1Pill}
               ${intradayPill}
               <span class="reg-tag ${regTagClass(regTxt)}">${esc(regTxt)}</span>
               ${(tr.landmine_flags || []).length && !(c.consensus_tag || "").startsWith("🔥") ? `<span class="reg-tag danger">💣 暗雷</span>` : ""}
             </div>
-            <div class="stock-cell-sub" style="color:var(--text-secondary);margin-top:2px;">
-              ${esc(c.t1_trigger_summary || "")}
-            </div>
-            <div class="stock-cell-sub num" title="9维规则合规度分（含龙虎榜/阶段/盈亏比）">
+            ${
+              showRoadmapInRow && (whyHtml || roadHtml)
+                ? `${whyHtml}${roadHtml}`
+                : `<div class="stock-cell-sub" style="color:var(--text-secondary);margin-top:2px;">${esc(c.t1_trigger_summary || "")}</div>`
+            }
+            <div class="stock-cell-sub num" style="margin-top:3px;" title="9维规则合规度分（含龙虎榜/阶段/盈亏比/宏观可靠性）">
               合规 ${Number(wrScore).toFixed(0)}${rrVal > 0 ? ` · 盈亏比 1:${Number(rrVal).toFixed(1)}` : ""} · 止损 ${Number(c.execution_playbook?.hard_stop_price || c.key_levels?.stop_loss_ref || 0).toFixed(2)}
             </div>
           </td>
@@ -668,10 +740,16 @@
       })
       .join("");
 
+    const st = state.report.stats || {};
     const bannerHtml =
       state.activeTab === "core_dragons"
         ? `<div style="padding:9px 14px;background:rgba(20,184,166,0.09);border-bottom:1px solid rgba(20,184,166,0.28);font-size:12px;color:#99f6e4;">
-            👑 <strong>多日共识科技真龙池（身份稳态 × 买点解耦）</strong>：包含全市场已封板主线锚与正常洗盘中的真龙全名单；只要趋势未破位、逻辑未证伪，盘中涨跌仅更新「实时买点状态」，真龙名单保持全天高度稳定。
+            👑 <strong>多日共识科技真龙作战台（能买龙就买龙 · 每条龙附专属上车路线图）</strong>：全名单稳态展示多日科技真龙（含封板锚与洗盘真龙）；当下可买直接高亮「👑 共识真龙·当下可买」，封板/鱼尾/控异动真龙均标清<strong>为什么此刻不买 + 下一个上车点</strong>。
+          </div>`
+        : state.activeTab === "buyable"
+        ? `<div style="padding:8px 14px;background:rgba(245,158,11,0.08);border-bottom:1px solid rgba(245,158,11,0.24);font-size:12px;color:#fde68a;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <span>🎯 <strong>真龙优先铁律</strong>：当前「👑 共识真龙·当下可买」<b>${Number(st.core_buyable_count || 0)}</b> 只 · 「🔁 同主线核心替补(轻仓≤10%)」<b>${Number(st.substitute_count || 0)}</b> 只 · 低辨识度跟风补涨已自动折叠拒绝凑数。</span>
+            <button id="btn-banner-jump-core" class="link-btn" type="button" style="font-size:12px;">去 👑 真龙共识池看封板龙上车路线 →</button>
           </div>`
         : "";
 
@@ -681,9 +759,9 @@
         <thead>
           <tr>
             <th>#</th>
-            <th>标的 / 多日底蕴与筹码</th>
-            <th>主线与稳态身份</th>
-            <th>T+1 指令 / 盘中买点状态</th>
+            <th>标的 / 真龙分层与底蕴</th>
+            <th>主线 · 产业链可靠性与身份</th>
+            <th>${isCoreTab ? "实时状态 · 为什么不买 &amp; 真龙上车路线图" : "T+1 指令 / 盘中买点状态"}</th>
             <th>买点策略 / 明日退出铁律</th>
             <th>现价 / 涨幅</th>
             <th>分时均线</th>
@@ -696,6 +774,7 @@
       </table>
     `;
 
+    document.getElementById("btn-banner-jump-core")?.addEventListener("click", () => switchTab("core_dragons"));
     const rowMap = new Map(rows.map((r) => [r.code, r]));
     els.workspaceBody.querySelectorAll(".btn-row-pin").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
@@ -1129,7 +1208,26 @@
     `
       : "";
 
+    const roadmapSectionHtml =
+      c.dragon_roadmap || c.why_not_buy_now || c.theme_reliability_note
+        ? `
+      <div class="drawer-section">
+        <h3>
+          🗺️ 真龙上车作战路线图 × 题材宏观可靠性
+          ${renderDragonTierPill(c)}
+          ${renderChainReliabilityPill(c)}
+        </h3>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${c.why_not_buy_now ? `<div class="why-not-line" style="font-size:12px;">⏳ <strong>为什么此刻不买：</strong>${esc(c.why_not_buy_now)}</div>` : ""}
+          ${c.dragon_roadmap ? `<div class="roadmap-box" style="margin-top:0;font-size:12px;"><strong>🎯 这条龙怎么买：</strong>${esc(c.dragon_roadmap)}</div>` : ""}
+          ${c.theme_reliability_note ? `<div style="font-size:11.5px;color:var(--text-secondary);"><strong>🌍 题材宏观顺逆风：</strong>${esc(c.theme_reliability_note)}</div>` : ""}
+        </div>
+      </div>
+    `
+        : "";
+
     els.drawerContent.innerHTML = `
+      ${roadmapSectionHtml}
       ${playbookSectionHtml}
       ${lhbSectionHtml}
       ${catSectionHtml}
@@ -1470,11 +1568,34 @@
       ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">${esc(brief.warning_note)}</div>`
       : "";
 
+    const macroVerdicts = brief.theme_reliability_verdicts || [];
+    const macroEnvHtml =
+      brief.macro_environment_summary || macroVerdicts.length
+        ? `
+      <div class="macro-verdict-strip">
+        ${brief.macro_environment_summary ? `<div><strong>🌍 宏观/地缘题材可靠性定调：</strong>${esc(brief.macro_environment_summary)}</div>` : ""}
+        ${brief.subchain_bias?.note ? `<div style="margin-top:3px;font-size:11.5px;color:#99f6e4;"><strong>🔗 产业链顺逆风对比：</strong>${esc(brief.subchain_bias.note)}</div>` : ""}
+        ${
+          macroVerdicts.length
+            ? `<div class="macro-theme-chips">${macroVerdicts
+                .map((tv) => {
+                  const sc = Number(tv.reliability_score || 60);
+                  const cls = relGradeClass(tv.stance || "", sc);
+                  return `<span class="theme-rel-pill ${cls}" title="${esc(tv.reason || "")}">${esc(tv.theme_name || tv.theme_id)} · ${esc(tv.stance || "")} (${sc.toFixed(0)})</span>`;
+                })
+                .join("")}</div>`
+            : ""
+        }
+      </div>
+    `
+        : "";
+
     body.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
         <span class="macro-sust-pill ${sustCls}">主线持续性定调：${esc(brief.mainline_sustainability || "结构轮动")}</span>
         <span style="font-size:13px;color:var(--text);">${esc(brief.market_catalyst_verdict || "")}</span>
       </div>
+      ${macroEnvHtml}
       ${refereeHtml}
       ${risksHtml}
       ${newsHtml}
@@ -1508,6 +1629,8 @@
         (c.execution_playbook?.priority_tier || "") !== "真龙观察(不追)"
     );
     const attackPicks = playable.filter((c) => c.t1_action === "🔥 今日主攻");
+    const corePlayableCnt = playable.filter((c) => c.dragon_buy_tier === "👑 共识真龙·当下可买" || c.is_core_dragon).length;
+    const subPlayableCnt = playable.filter((c) => (c.dragon_buy_tier || "").startsWith("🔁")).length;
 
     // Gate 1 Red-Light Protection: NEVER force weak stocks into Focus Cards on a red-light crash day!
     if (isRedGate && !attackPicks.length) {
@@ -1528,14 +1651,25 @@
     const organicPool = playable.filter((c) => !c.focus_locked);
     const top3 = [...pinnedPool, ...organicPool].slice(0, 3);
     if (!top3.length) {
-      sec.classList.add("hidden");
+      sec.classList.remove("hidden");
+      if (meta) {
+        meta.textContent = `👑 共识真龙可买 0 只 · 严格拒绝后排跟风凑数`;
+      }
+      grid.innerHTML = `
+        <div class="red-gate-empty-card" style="border-color:rgba(20,184,166,0.45);background:rgba(20,184,166,0.08);">
+          <h3 style="color:#5eead4;">👑 当前主线真龙均在封板/偏高/风控区 · 今日宁可空仓等待真龙分歧，绝不拿后排跟风凑数！</h3>
+          <p style="color:#cbd5e1;">能买龙就买龙，退潮期后排跟风最先掉队。建议点下方按钮直接查看「👑 真龙共识池」中每条真龙的专属上车路线图（开板回封 / 次日竞价弱转强 / 回踩 MA5 低吸价），或切至 ETF 波段。</p>
+          <button id="btn-focus-jump-core" class="btn-ghost accent" type="button" style="margin-top:8px;">查看 👑 真龙共识池 · 每条龙上车路线图 →</button>
+        </div>
+      `;
+      document.getElementById("btn-focus-jump-core")?.addEventListener("click", () => switchTab("core_dragons"));
       return;
     }
 
     const dipCnt = playable.filter((c) => c.t1_action === "🎯 等回踩低吸").length;
     if (meta) {
       const pinNote = pinnedPool.length ? ` · 📌 手动置顶 ${pinnedPool.length} 只` : "";
-      meta.textContent = `🔥 今日主攻 ${attackPicks.length} 只 · 🎯 等回踩低吸 ${dipCnt} 只 · 👑 6维多日共识 TOP ${top3.length}${pinNote}`;
+      meta.textContent = `👑 真龙可买 ${corePlayableCnt} · 🔁 核心替补 ${subPlayableCnt} · 🔥 主攻 ${attackPicks.length} · 🎯 低吸 ${dipCnt}${pinNote}`;
     }
 
     const cardCls = (c) => {
@@ -1550,6 +1684,8 @@
         const tr = c.tradeability || {};
         const lm = tr.landmine_flags || [];
         const idBadge = renderUnifiedIdentityPill(c);
+        const tierBadge = renderDragonTierPill(c);
+        const chainBadge = renderChainReliabilityPill(c);
         const intradayBadge = renderIntradayStatusPill(c);
         const slowTel = renderSlowTelemetry(c);
         const t1Badge = renderT1ActionPill(c);
@@ -1564,8 +1700,6 @@
         const isManual = Boolean(c.focus_locked);
         const lockBadge = isManual
           ? `<span class="lock-badge manual">${esc(c.focus_lock_note || "📌 手动锁定")}</span>`
-          : c.focus_lock_note
-          ? `<span class="lock-badge">${esc(c.focus_lock_note)}</span>`
           : "";
         return `
           <div class="focus-card ${cardCls(c)}" data-focus-code="${esc(c.code)}">
@@ -1575,12 +1709,14 @@
                   ${t1Badge}
                   <strong style="font-size:15px;">#${idx + 1} ${esc(c.name)}</strong>
                   <span class="num flat" style="font-size:11px;">${esc(c.code)}</span>
-                  ${idBadge}
+                  ${tierBadge}
                   ${intradayBadge}
                   ${lockBadge}
                 </div>
                 ${slowTel}
                 <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                  ${chainBadge}
+                  ${idBadge}
                   ${stageBadge}
                   ${lhbBadge}
                   ${catBadge}
@@ -1596,7 +1732,7 @@
               </div>
             </div>
 
-            ${c.t1_trigger_summary ? `<div style="font-size:12px;color:#7dd3fc;background:rgba(14,165,233,0.10);border:1px solid rgba(56,189,248,0.28);border-radius:6px;padding:6px 9px;margin-bottom:7px;"><strong>买点触发：</strong>${esc(c.t1_trigger_summary)}</div>` : ""}
+            ${c.dragon_roadmap ? `<div class="roadmap-box" style="margin-top:0;margin-bottom:7px;"><strong>🗺️ 上车路线：</strong>${esc(c.dragon_roadmap)}</div>` : (c.t1_trigger_summary ? `<div style="font-size:12px;color:#7dd3fc;background:rgba(14,165,233,0.10);border:1px solid rgba(56,189,248,0.28);border-radius:6px;padding:6px 9px;margin-bottom:7px;"><strong>买点触发：</strong>${esc(c.t1_trigger_summary)}</div>` : "")}
 
             <div class="focus-price-strip num">
               <div><label>精确买入区间</label><strong class="up">${Number(pb.buy_zone_low || 0).toFixed(2)}~${Number(pb.buy_zone_high || 0).toFixed(2)}</strong></div>
@@ -2107,10 +2243,64 @@
     window.open(`/api/reports/${encodeURIComponent(state.report.report_id)}/html`, "_blank");
   });
 
-  // Auto-load latest saved report & AI config on startup
+  async function loadMacroBackdrop() {
+    try {
+      const res = await fetch("/api/stock/macro-backdrop");
+      if (!res.ok) return;
+      const d = await res.json();
+      if (els.macroPresetSelect && d.preset) {
+        els.macroPresetSelect.value = d.preset;
+      }
+      if (els.macroCustomNote) {
+        els.macroCustomNote.value = d.custom_note || "";
+      }
+    } catch {
+      // Ignore startup fetch error
+    }
+  }
+
+  async function saveMacroBackdrop(triggerRescan = true) {
+    const preset = els.macroPresetSelect ? els.macroPresetSelect.value : "auto";
+    const customNote = els.macroCustomNote ? els.macroCustomNote.value.trim() : "";
+    if (els.btnSaveMacroBackdrop) {
+      els.btnSaveMacroBackdrop.disabled = true;
+      els.btnSaveMacroBackdrop.textContent = "保存中...";
+    }
+    try {
+      const res = await fetch("/api/stock/macro-backdrop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preset, custom_note: customNote }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const d = await res.json();
+      setStatus(`🌍 已保存宏观顺逆风锚【${d.preset_label || preset}】${triggerRescan && state.report ? "，正在按最新题材可靠性重新扫描..." : "，下次扫描立即生效。"}`);
+      if (triggerRescan && state.report && !state.loading) {
+        await runScan();
+      }
+    } catch (err) {
+      setStatus(`保存宏观环境锚失败：${err.message}`, true);
+    } finally {
+      if (els.btnSaveMacroBackdrop) {
+        els.btnSaveMacroBackdrop.disabled = false;
+        els.btnSaveMacroBackdrop.textContent = "保存并重扫";
+      }
+    }
+  }
+
+  els.btnSaveMacroBackdrop?.addEventListener("click", () => saveMacroBackdrop(true));
+  els.macroCustomNote?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveMacroBackdrop(true);
+    }
+  });
+
+  // Auto-load latest saved report, macro backdrop & AI config on startup
   (async function bootstrap() {
     syncSessionButtons();
     loadAiConfig(false);
+    loadMacroBackdrop();
     try {
       const res = await fetch("/api/reports/latest");
       const data = await res.json();

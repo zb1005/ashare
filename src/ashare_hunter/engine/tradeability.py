@@ -39,6 +39,8 @@ DIP_STRATEGIES = {
     "均线分歧低吸",
     "趋势中军低吸",
     "竞价分歧低吸",
+    "真龙分歧低吸",
+    "尾盘分歧低吸",
 }
 
 ADMIN_REDLINE_TITLE_KW = ("立案", "停牌核查", "强制退市", "退市风险", "重大违法")
@@ -483,6 +485,8 @@ def assess_tradeability(
     dragon_tiger: DragonTigerInfo | None = None,
     max_lbc_5d: int = 0,
     stop_loss_price: float = 0.0,
+    theme_reliability_score: float = 0.0,
+    theme_reliability_label: str = "",
 ) -> TradeabilityAssessment:
     """9-dimension practical win-rate & feasibility gate for A-share theme leaders.
 
@@ -565,12 +569,34 @@ def assess_tradeability(
 
     # ------------------------------------------------------------------
     # 1. Regulatory Red-Line, Official Notice Body Scan & Notice Digestion
+    #    Layered discipline:
+    #      - Hard red line (红线警戒 + hard_veto): official severe/suspension notices, insider selling at high,
+    #        dev_10d >= 98% / dev_30d >= 195%, OR chasing/relaying/non-dragon at dev_10d >= 85% / dev_30d >= 175%.
+    #      - Dragon control-zone dip tolerance (控异动敏感): intact established dragon doing non-relay dip/washout
+    #        in 82% <= dev_10d < 98% (or 170% <= dev_30d < 195%) without severe/selling notices -> capped to <=10%
+    #        light-position dip play rather than blanket-eliminating the dragon in favor of laggards!
     # ------------------------------------------------------------------
+    is_established_dragon_for_reg = bool(
+        (score_breakdown is not None and score_breakdown.dragon_status_score >= 72.0)
+        or (theme_position_label or "").startswith("题材龙一")
+    )
+    is_dragon_control_dip = (
+        not severe_notices
+        and "停牌核查/立案警示" not in body_landmines
+        and not has_selling_or_unlock
+        and not is_relay
+        and is_established_dragon_for_reg
+        and dev_10d < 98.0
+        and dev_30d < 195.0
+        and (dev_10d >= 82.0 or dev_30d >= 170.0)
+        and quote.pct_chg < (12.0 if is_20cm else 6.0)
+    )
     if (
         severe_notices
         or "停牌核查/立案警示" in body_landmines
-        or dev_10d >= 85.0
-        or dev_30d >= 175.0
+        or dev_10d >= 98.0
+        or dev_30d >= 195.0
+        or (not is_dragon_control_dip and (dev_10d >= 85.0 or dev_30d >= 175.0))
         or (has_selling_or_unlock and not consensus.selling_strong_override and (dev_10d >= 65.0 or lbc >= 3))
         or (lbc >= 7 and sentiment.regulation_env in ("高压压制", "严控异动"))
     ):
@@ -592,13 +618,28 @@ def assess_tradeability(
             veto_reasons.append("逼近交易所严重异动/停牌核查红线")
             detail = (
                 f"{idx_tag} 10日 {dev_10d:+.1f}%（距+100%红线仅余 {headroom_100:.1f}%），30日 {dev_30d:+.1f}%；"
-                f"随时面临重点监控/控异动砸盘！"
+                f"随时面临重点监控/停牌核查，坚决回避追高！"
             )
         imp = -22.0
         checks.append(
             TradeabilityCheck(
                 label="监管红线与公告排雷",
                 status="fail",
+                detail=detail,
+                impact=imp,
+            )
+        )
+    elif is_dragon_control_dip:
+        reg_risk = "控异动敏感"
+        imp = -11.0
+        detail = (
+            f"真龙控异动敏感区（{idx_tag} 10日 {dev_10d:+.1f}%，距+100%停牌红线余 {headroom_100:.1f}% / 30日 {dev_30d:+.1f}%）："
+            f"主力常通过压盘横盘/收小阴控制异动空间，严禁追高打板，仅限 ≤1成极轻仓分歧低吸、快进快出！"
+        )
+        checks.append(
+            TradeabilityCheck(
+                label="监管红线与公告排雷",
+                status="warn",
                 detail=detail,
                 impact=imp,
             )
@@ -1263,6 +1304,15 @@ def assess_tradeability(
         )
         score += imp9
 
+    is_macro_headwind = bool(
+        theme_reliability_label == "🟠 宏观逆风承压"
+        or (0.0 < theme_reliability_score <= 43.0)
+    )
+    if is_macro_headwind:
+        score -= 6.0
+    elif theme_reliability_score >= 76.0:
+        score += 3.0
+
     win_rate_score = round(_clamp(score), 1)
     fail_cnt = sum(1 for c in checks if c.status == "fail")
 
@@ -1270,6 +1320,7 @@ def assess_tradeability(
     min_good_score = 82.0 if is_non_tech_headwind else 72.0
     blocked_from_top = (
         is_laggard_follower
+        or is_macro_headwind
         or consensus.status == "⏳ 公告待次日检验渡劫"
         or consensus.status == "💀 渡劫失败(利空兑现)"
         or consensus.selling_strong_override
@@ -1297,6 +1348,12 @@ def assess_tradeability(
     ):
         verdict = "优选可做"
         pos_cap = "单票 15%–20%（高合规核心，分批执行）"
+    elif reg_risk == "控异动敏感":
+        verdict = "谨慎试错"
+        pos_cap = "真龙控异动极轻仓 ≤ 10%（仅限分歧低吸，严禁追高打板）"
+    elif is_macro_headwind:
+        verdict = "谨慎试错"
+        pos_cap = "宏观逆风轻仓 ≤ 8%（严禁追高，优先切入顺风主线真龙）"
     else:
         verdict = "谨慎试错"
         pos_cap = "单票 ≤ 10%（等分歧确认轻仓试错）"
@@ -1307,6 +1364,7 @@ def assess_tradeability(
             lifecycle_stage if lifecycle_stage.startswith(("🎯", "⚡", "💀")) else "",
             lhb_verdict if lhb_verdict.startswith(("🟢", "🔴")) else "",
             consensus.status,
+            theme_reliability_label if theme_reliability_label in ("🟢 硬逻辑顺风", "🟠 宏观逆风承压") else "",
         ) if t
     ]
     hl_txt = f" [{' · '.join(highlight_tags)}]" if highlight_tags else ""
@@ -1314,6 +1372,10 @@ def assess_tradeability(
         summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}触发硬风控：{'；'.join(veto_reasons)}。"
     elif verdict == "优选可做":
         summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}监管安全、真龙身位辨识度强且盈亏比占优，{pos_cap}。"
+    elif reg_risk == "控异动敏感":
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}进入真龙控异动敏感区（10日偏离 {dev_10d:+.1f}%），严禁追高打板，{pos_cap}。"
+    elif is_macro_headwind:
+        summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】{hl_txt}背后题材/细分产业链处于宏观地缘逆风区（可靠性 {theme_reliability_score:.0f} 分），{pos_cap}。"
     elif is_red_gate:
         summary = f"【{verdict} · 合规分 {win_rate_score:.0f}】全市场行情总闸亮红灯（{gate.gate_level}），禁止盲目追买，{pos_cap}。"
     elif is_climax_tail:

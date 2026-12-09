@@ -829,6 +829,8 @@ def build_execution_playbook(
         tier = "真龙观察(不追)" if (is_climax_tail and d_status >= 70.0 and not is_lhb_bad) else "放弃观望"
     elif is_climax_tail:
         tier = "真龙观察(不追)"
+    elif tradeability.regulation_risk == "控异动敏感":
+        tier = "B级轻仓试错"
     elif is_untested_notice or is_laggard_follower or is_lhb_bad:
         tier = "B级轻仓试错"
     elif tradeability.verdict == "优选可做" and wr >= 78.0 and comp >= 70.0 and not has_blocking_landmine:
@@ -995,7 +997,7 @@ def build_execution_playbook(
     # Cap unrealistic take-profit if a heavy 60d supply resistance peak sits closer overhead
     overhead_note = ""
     overhead_capped = False
-    if tech is not None and tech.overhead_resistance_60d > p * 1.015 and tech.overhead_resistance_60d < tp_p:
+    if tech is not None and tech.overhead_resistance_60d > p * 1.035 and tech.overhead_resistance_60d < tp_p:
         tp_p = round(tech.overhead_resistance_60d * 0.992, 2)
         overhead_note = f"（已贴合 60 日前高密集成交压制 {tech.overhead_resistance_60d:.2f} 元）"
         overhead_capped = True
@@ -1007,6 +1009,11 @@ def build_execution_playbook(
 
     if buy_hi < buy_lo:
         buy_lo, buy_hi = buy_hi, buy_lo
+    # Guarantee buy_zone_high stays cleanly below take_profit_price
+    if tp_p > 0 and buy_hi >= tp_p * 0.985:
+        buy_hi = round(max(buy_lo, min(buy_hi, tp_p * 0.975)), 2)
+        if tp_p <= buy_hi * 1.02:
+            tp_p = round(buy_hi * 1.045, 2)
 
     # Recompute exact playbook Risk-Reward Ratio from buy_mid -> tp_p vs stop_p
     entry_mid = (buy_lo + buy_hi) / 2.0
@@ -1015,7 +1022,9 @@ def build_execution_playbook(
     if overhead_capped and rr_val > 0 and rr_val < 1.05 and tier in ("S级核心焦点", "A级优选执行"):
         tier = "B级轻仓试错"
 
-    if tier == "S级核心焦点":
+    if tradeability.regulation_risk == "控异动敏感":
+        pos_split = "真龙控异动区极轻仓 5%–10%（严禁追高打板，仅限回踩 MA5/均价分歧低吸、快进快出）"
+    elif tier == "S级核心焦点":
         pos_split = "首仓 10%（竞价/回踩达标）+ 确认加仓 5%–10%（放量站稳均价/冲板），总上限 20%"
     elif tier == "A级优选执行":
         pos_split = "首仓 10%（触发买区）+ 确认加仓 5%（午后强势锁仓），总上限 15%"

@@ -994,6 +994,37 @@ class HunterDatabase:
                 (cache_key, code, trade_date, mode, payload_json, now_ts),
             )
 
+    # ------------------------------------------------------------------
+    # Theme Macro Backdrop & Cached LLM Macro Verdicts
+    # ------------------------------------------------------------------
+    def get_macro_backdrop(self) -> dict[str, Any]:
+        saved = self.get_setting("macro_theme_backdrop") or {}
+        preset = str(saved.get("preset") or "auto").strip() or "auto"
+        custom_note = str(saved.get("custom_note") or "").strip()
+        return {"preset": preset, "custom_note": custom_note}
+
+    def save_macro_backdrop(self, preset: str, custom_note: str = "") -> dict[str, Any]:
+        val = {
+            "preset": (preset or "auto").strip() or "auto",
+            "custom_note": (custom_note or "").strip()[:240],
+        }
+        self.set_setting("macro_theme_backdrop", val)
+        return val
+
+    def get_llm_theme_macro_cache(self, ttl_days: int = 3) -> dict[str, Any] | None:
+        saved = self.get_setting("llm_theme_macro_cache")
+        if not saved:
+            return None
+        updated_at = int(saved.get("updated_at") or 0)
+        if updated_at > 0 and (int(time.time()) - updated_at) > max(ttl_days, 1) * 86400:
+            return None
+        return saved
+
+    def save_llm_theme_macro_cache(self, payload: dict[str, Any]) -> None:
+        data = dict(payload or {})
+        data["updated_at"] = int(time.time())
+        self.set_setting("llm_theme_macro_cache", data)
+
 
 
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
   <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261209v18" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261209v19" />
 </head>
 <body>
   <div class="app-shell">
@@ -145,11 +145,23 @@
 
           <div class="panel theme-panel">
             <div class="panel-header">
-              <h2>科技主线热力雷达</h2>
+              <h2>科技主线热力 × 题材宏观可靠性雷达</h2>
               <button id="btn-clear-theme" class="link-btn hidden" type="button">清除主线筛选</button>
             </div>
+            <div id="macro-backdrop-bar" class="macro-backdrop-bar">
+              <span class="macro-bar-label" title="结合实时要闻、20日资金、AI研判与大环境背景，评估国产替代/华为/海外CPO等产业链顺逆风">🌍 宏观环境锚</span>
+              <select id="macro-preset-select" class="ctrl-select compact" aria-label="宏观环境顺逆风预设">
+                <option value="auto" selected>🤖 自动（实时要闻+资金+AI）</option>
+                <option value="chip_sanction_domestic">🛡️ 芯片封锁·强华为国产/弱海外CPO</option>
+                <option value="overseas_ai_boom">🚀 海外算力/CPO共振</option>
+                <option value="domestic_policy_tech">🏛️ 新质生产力政策主升</option>
+                <option value="neutral">⚖️ 纯盘面资金（无预设）</option>
+              </select>
+              <input id="macro-custom-note" class="search-input" type="text" placeholder="可选大环境备注（如：美芯片封锁，强国产替代、弱海外CPO）" />
+              <button id="btn-save-macro-backdrop" class="btn-ghost accent" type="button" style="padding:3px 9px;font-size:11px;white-space:nowrap;">保存并重扫</button>
+            </div>
             <div id="theme-grid" class="theme-grid">
-              <div class="empty-inline">扫描后展示 AI / 国产替代 / 华为 / 泛科技实时主线热度</div>
+              <div class="empty-inline">扫描后展示 AI / 国产替代 / 华为 / 泛科技实时主线热度与宏观顺逆风可靠性</div>
             </div>
           </div>
         </section>
@@ -160,8 +172,8 @@
         <section id="stock-catalyst-section" class="panel etf-macro-panel hidden" aria-label="T+1 减法裁判与主线催化审查">
           <div class="panel-header" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
             <div>
-              <h2>T+1 减法裁判 × 实时主线催化与真龙纯度审查（每日仅 0–2 枪）</h2>
-              <span id="stock-catalyst-meta" class="meta-stamp">结合实时财经要闻、龙虎榜席位结构、65日筹码压力与可选大模型裁判，明确今天最值得出手的 0–2 枪及淘汰理由</span>
+              <h2>T+1 减法裁判 × 题材宏观可靠性与真龙纯度审查（每日仅 0–2 枪）</h2>
+              <span id="stock-catalyst-meta" class="meta-stamp">结合实时财经要闻、地缘与产业链顺逆风、龙虎榜席位与可选大模型裁判，只打真龙绝不凑数</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <button id="btn-run-stock-ai-catalyst" class="btn-ghost accent" type="button" style="padding:5px 11px;font-size:12px;">
@@ -179,10 +191,10 @@
           <div class="panel-header" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <h2 style="margin:0;">多日共识真龙 TOP 3 · 身份稳态 × 盘中买点状态解耦</h2>
+                <h2 style="margin:0;">👑 真龙优先 TOP 3 · 共识真龙可买优先 × 拒绝后排凑数</h2>
                 <span id="dragon-regime-badge" class="regime-badge hidden"></span>
               </div>
-              <span class="meta-stamp">由 6 维多日共识引擎（5/10/20日超额、大资金堆量、10日空间韧性、龙虎榜席位、产业纯度）自然稳态选龙，告别盘中跳票；支持手动 📌 收藏置顶</span>
+              <span class="meta-stamp">优先展示「👑 共识真龙·当下可买」，仅在主线发酵期允许同主线龙二/中军轻仓替补；若真龙全封死或高潮/退潮，宁可空仓等待真龙分歧，绝不拿后排跟风凑数</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span id="focus-picks-meta" class="meta-stamp"></span>
@@ -195,10 +207,10 @@
         <section class="panel workspace-panel">
           <div class="workspace-toolbar">
             <nav class="tab-strip" role="tablist" aria-label="个股视图切换">
-              <button class="tab-btn active" data-tab="buyable" role="tab" type="button">
+              <button class="tab-btn active" data-tab="buyable" role="tab" type="button" title="能买龙就买龙：优先共识真龙本人，严卡核心替补门槛，绝不拿后排跟风凑数">
                 精选可买核心 <span id="cnt-buyable" class="tab-cnt">0</span>
               </button>
-              <button class="tab-btn" data-tab="core_dragons" role="tab" type="button" title="身份与盘中买点解耦：含已封板与正常洗盘中的多日科技真龙全名单，全天高度稳态">
+              <button class="tab-btn" data-tab="core_dragons" role="tab" type="button" title="多日共识科技真龙全名单（含已封板与洗盘真龙），每只真龙均附「为什么此刻不买 + 专属上车路线图」">
                 👑 真龙共识池 <span id="cnt-core-dragons" class="tab-cnt">0</span>
               </button>
               <button class="tab-btn" data-tab="popularity" role="tab" type="button">
@@ -224,14 +236,15 @@
             <div class="filter-tools" id="table-filters">
               <input id="search-input" class="search-input" type="search" placeholder="搜索代码 / 名称 / 概念..." />
               <select id="verdict-filter" class="ctrl-select compact" aria-label="按 T+1 行动筛选">
-                <option value="all">全部有效标的</option>
+                <option value="all">全部有效核心</option>
+                <option value="core_only">仅看 👑 共识真龙本人</option>
                 <option value="attack">仅看 🔥 今日主攻</option>
                 <option value="dip">仅看 🎯 等回踩低吸</option>
                 <option value="good">仅看优选可做</option>
               </select>
-              <label class="chk-pill" title="默认隐藏后排跟风、蹭概念杂毛与触发硬风控的淘汰标的，勾选后可展开查看">
+              <label class="chk-pill" title="默认隐藏非真龙跟风、蹭概念杂毛与触发硬风控的淘汰标的，勾选后可展开查看">
                 <input id="chk-show-eliminated" type="checkbox" />
-                <span id="lbl-show-eliminated">显示淘汰/后排杂毛 (0)</span>
+                <span id="lbl-show-eliminated">显示淘汰/非真龙跟风 (0)</span>
               </label>
               <select id="strategy-filter" class="ctrl-select compact" aria-label="按策略筛选">
                 <option value="all">全部买点策略</option>
@@ -634,9 +647,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261209v18"></script>
-  <script src="/static/etf.js?v=20261209v18"></script>
-  <script src="/static/national_team.js?v=20261209v18"></script>
-  <script src="/static/monitor.js?v=20261209v18"></script>
+  <script src="/static/app.js?v=20261209v19"></script>
+  <script src="/static/etf.js?v=20261209v19"></script>
+  <script src="/static/national_team.js?v=20261209v19"></script>
+  <script src="/static/monitor.js?v=20261209v19"></script>
 </body>
 </html>

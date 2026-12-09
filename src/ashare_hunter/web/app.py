@@ -34,6 +34,7 @@ from ashare_hunter.engine.scanner import (
     apply_daily_focus_lock_to_report,
     reconcile_unified_identity_and_t1_action,
 )
+from ashare_hunter.engine.theme_reliability import MACRO_BACKDROP_PRESETS
 from ashare_hunter.etf.models import EtfWatchlistItem, load_etf_config
 from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
 from ashare_hunter.etf.reporting import (
@@ -192,6 +193,11 @@ class StockFocusLockRequest(BaseModel):
     report_id: str | None = None
     code: str = ""
     action: str = "pin"  # "pin" | "unpin" | "reset"
+
+
+class MacroBackdropUpdateRequest(BaseModel):
+    preset: str = "auto"
+    custom_note: str = ""
 
 
 def create_app(config: StrategyConfig | None = None) -> FastAPI:
@@ -1026,7 +1032,11 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
                 "cached": True,
             }
 
-        brief = analyze_stock_dragon_catalysts(report=report, llm_cfg=llm_cfg)
+        brief = analyze_stock_dragon_catalysts(
+            report=report,
+            llm_cfg=llm_cfg,
+            macro_backdrop=db.get_macro_backdrop(),
+        )
         apply_dragon_brief_to_report(report, brief)
         if brief.stock_verdicts:
             try:
@@ -1046,6 +1056,19 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
                 )
             except Exception:
                 pass
+        if brief.mode == "llm" and (brief.theme_reliability_verdicts or brief.subchain_bias):
+            try:
+                db.save_llm_theme_macro_cache(
+                    {
+                        "trade_date": report.trade_date,
+                        "model_name": brief.model_name,
+                        "macro_environment_summary": brief.macro_environment_summary,
+                        "theme_reliability_verdicts": brief.theme_reliability_verdicts,
+                        "subchain_bias": brief.subchain_bias,
+                    }
+                )
+            except Exception:
+                pass
         reconcile_unified_identity_and_t1_action(report)
         apply_daily_focus_lock_to_report(report, db, save_lock=True, manual_only=True)
         db.save_report(report)
@@ -1054,6 +1077,39 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             "report": report.model_dump(),
             "active_llm": active_llm,
             "cached": False,
+        }
+
+    @app.get("/api/stock/macro-backdrop")
+    def get_stock_macro_backdrop() -> dict[str, Any]:
+        saved = db.get_macro_backdrop()
+        llm_cache = db.get_llm_theme_macro_cache(ttl_days=3)
+        return {
+            "preset": saved["preset"],
+            "custom_note": saved["custom_note"],
+            "presets": [
+                {
+                    "id": v["id"],
+                    "label": v["label"],
+                    "short_label": v["short_label"],
+                    "description": v["description"],
+                }
+                for v in MACRO_BACKDROP_PRESETS.values()
+            ],
+            "llm_macro_cache": llm_cache,
+        }
+
+    @app.post("/api/stock/macro-backdrop")
+    def update_stock_macro_backdrop(req: MacroBackdropUpdateRequest) -> dict[str, Any]:
+        preset_id = (req.preset or "auto").strip()
+        if preset_id not in MACRO_BACKDROP_PRESETS:
+            raise HTTPException(status_code=400, detail=f"不支持的宏观预设: {preset_id}")
+        saved = db.save_macro_backdrop(preset=preset_id, custom_note=req.custom_note)
+        return {
+            "ok": True,
+            "preset": saved["preset"],
+            "custom_note": saved["custom_note"],
+            "preset_label": MACRO_BACKDROP_PRESETS[preset_id]["short_label"],
+            "summary": MACRO_BACKDROP_PRESETS[preset_id]["summary"],
         }
 
     @app.post("/api/stock/focus-lock")

@@ -14,6 +14,10 @@ from ashare_hunter.ai.llm_analyst import (
 )
 from ashare_hunter.config import LlmConfig
 from ashare_hunter.engine.theme_radar import NON_TECH_PRIMARY_INDUSTRIES
+from ashare_hunter.engine.theme_reliability import (
+    classify_supply_chain,
+    detect_news_macro_signals,
+)
 from ashare_hunter.models import (
     DragonCatalystVerdict,
     ScanReport,
@@ -62,10 +66,10 @@ def _match_stock_news(cand: StockCandidate, news_dicts: list[dict[str, str]]) ->
     return out
 
 
-def _select_stocks_for_catalyst_review(report: ScanReport, max_items: int = 12) -> list[StockCandidate]:
+def _select_stocks_for_catalyst_review(report: ScanReport, max_items: int = 14) -> list[StockCandidate]:
     picked: list[StockCandidate] = []
     seen: set[str] = set()
-    for pool in (report.buyable_picks, report.benchmarks):
+    for pool in (report.core_dragons, report.buyable_picks, report.benchmarks):
         for c in pool:
             if c.code not in seen and len(picked) < max_items:
                 seen.add(c.code)
@@ -73,13 +77,25 @@ def _select_stocks_for_catalyst_review(report: ScanReport, max_items: int = 12) 
     return picked
 
 
-def _is_hard_blocked_stock(c: StockCandidate) -> bool:
+def _is_logic_broken_stock(c: StockCandidate) -> bool:
+    """True only when the stock's thesis/structure is genuinely broken or falsified (not merely overextended/sealed)."""
     lhb_bad = bool(c.dragon_tiger and c.dragon_tiger.seat_verdict.startswith("🔴"))
+    distributing = c.lifecycle_stage.startswith("💀 高位派发")
+    failed_trial = c.tradeability.consensus_status == "💀 渡劫失败(利空兑现)"
+    severe_landmine = any(
+        any(k in flag for k in ("减持", "立案", "处罚", "业绩暴雷", "退市", "ST"))
+        for flag in (c.tradeability.landmine_flags or [])
+    )
+    return lhb_bad or distributing or failed_trial or severe_landmine
+
+
+def _is_hard_blocked_stock(c: StockCandidate) -> bool:
+    """True when the stock must be blocked from immediate buy recommendations (t1_final_picks / positive delta)."""
     stage_bad = c.lifecycle_stage.startswith(("⚡ 一致加速鱼尾", "💀 高位派发"))
     return (
-        c.tradeability.verdict == "建议放弃"
+        _is_logic_broken_stock(c)
+        or c.tradeability.verdict == "建议放弃"
         or c.tradeability.regulation_risk == "红线警戒"
-        or lhb_bad
         or stage_bad
     )
 
@@ -131,7 +147,7 @@ def _build_rule_dragon_brief(
         key_risks.append("严格执行「宁做龙一分歧、不做后排跟风」，触发止损铁律绝不扛单。")
 
     # 3. Per-stock authenticity & catalyst verdicts
-    review_pool = _select_stocks_for_catalyst_review(report, max_items=12)
+    review_pool = _select_stocks_for_catalyst_review(report, max_items=14)
     verdicts: list[DragonCatalystVerdict] = []
     for c in review_pool:
         matched_n = _match_stock_news(c, news_dicts)
@@ -144,7 +160,7 @@ def _build_rule_dragon_brief(
 
         has_boilerplate_clarify = "官方撇清/业务占比极小" in c.tradeability.landmine_flags
 
-        if _is_hard_blocked_stock(c) or c.tradeability.consensus_status == "💀 渡劫失败(利空兑现)":
+        if _is_logic_broken_stock(c):
             grade = "逻辑证伪警示"
             cat_lv = "利空/证伪风险"
             delta = -7.0
@@ -152,9 +168,9 @@ def _build_rule_dragon_brief(
                 lhb.seat_summary
                 if lhb_bad and lhb
                 else (
-                    "处于一致加速鱼尾或高位派发阶段，风险收益比失衡，严禁追最后一棒。"
-                    if c.lifecycle_stage.startswith(("⚡", "💀"))
-                    else "触发监管红线/公告暗雷或行情总闸硬风控，当前不具备安全博弈逻辑。"
+                    "处于高位派发/利空兑现阶段，筹码结构受损，严禁接飞刀。"
+                    if c.lifecycle_stage.startswith("💀") or c.tradeability.consensus_status == "💀 渡劫失败(利空兑现)"
+                    else "触发实质公告暗雷/筹码排雷硬风控，当前不具备安全博弈逻辑。"
                 )
             )
             falsi = "待风险出清、充分换手回调并重新获得主力资金净买入后再观察。"
@@ -204,6 +220,9 @@ def _build_rule_dragon_brief(
                 else "以短线资金情绪套利为主，缺乏独立硬催化，胜率高度依赖大盘情绪与龙一脸色。"
             )
             falsi = "大盘炸板率上升或板块分歧时切忌接盘，严格止损。"
+
+        if _is_hard_blocked_stock(c) and not _is_logic_broken_stock(c):
+            delta = min(delta, 0.0)
 
         verdicts.append(
             DragonCatalystVerdict(
@@ -265,6 +284,29 @@ def _build_rule_dragon_brief(
         "② 次日若低开跌破止损锚且 15 分钟反抽不过分时均价，无条件认错离场，绝不把短线做成被动长线！"
     )
 
+    news_macro = detect_news_macro_signals(news_items=news_dicts)
+    theme_rel_verdicts: list[dict[str, Any]] = [
+        {
+            "theme_id": t.theme_id,
+            "theme_name": t.theme_name,
+            "reliability_score": round(float(t.reliability_score or 60.0), 1),
+            "stance": (
+                "强顺风"
+                if (t.reliability_score or 60.0) >= 74.0
+                else ("景气顺风" if (t.reliability_score or 60.0) >= 58.0 else ("结构分化" if (t.reliability_score or 60.0) >= 44.0 else "逆风承压"))
+            ),
+            "reason": t.macro_tailwind_reason or "结合20日资金持续性与实时要闻评估",
+        }
+        for t in report.themes
+    ]
+    macro_summary = (
+        report.macro_backdrop_summary
+        or ("；".join(news_macro["signals"][:2]) if news_macro["signals"] else "当前无极端地缘事件冲击，以20日主线资金趋势与龙一强度为锚。")
+    )
+    subchain_bias = dict(news_macro["chain_deltas"])
+    if news_macro["signals"]:
+        subchain_bias["note"] = "；".join(news_macro["signals"][:2])
+
     return StockDragonBrief(
         trade_date=report.trade_date,
         generated_at=now_str,
@@ -272,6 +314,9 @@ def _build_rule_dragon_brief(
         model_name="跨源要闻与龙虎榜规则引擎 (配置 DeepSeek/千问/Ollama 可升级大模型逻辑审查)",
         market_catalyst_verdict=market_verdict,
         mainline_sustainability=sust,
+        macro_environment_summary=macro_summary,
+        theme_reliability_verdicts=theme_rel_verdicts,
+        subchain_bias=subchain_bias,
         key_risks=key_risks[:4],
         stock_verdicts=verdicts,
         news_headlines=news_dicts[:10],
@@ -287,8 +332,9 @@ def analyze_stock_dragon_catalysts(
     report: ScanReport,
     llm_cfg: LlmConfig,
     news_items: list[dict[str, str]] | None = None,
+    macro_backdrop: dict[str, Any] | None = None,
 ) -> StockDragonBrief:
-    """Hybrid Short-Term Catalyst & Authenticity Strategist (live news + LHB + ActionGate + optional LLM)."""
+    """Hybrid Short-Term Catalyst, Theme Macro Reliability & Authenticity Strategist (live news + LHB + ActionGate + optional LLM)."""
     if news_items is not None:
         news_dicts = news_items
     elif report.data_source == "live":
@@ -309,14 +355,28 @@ def analyze_stock_dragon_catalysts(
 
     sent = report.sentiment
     gate = sent.action_gate
-    review_pool = _select_stocks_for_catalyst_review(report, max_items=12)
+    review_pool = _select_stocks_for_catalyst_review(report, max_items=14)
+
+    backdrop_txt = report.macro_backdrop_summary or ""
+    if macro_backdrop:
+        cn = str(macro_backdrop.get("custom_note") or "").strip()
+        pr = str(macro_backdrop.get("preset") or "auto").strip()
+        if cn or pr != "auto":
+            backdrop_txt = f"用户设定宏观模式={pr}；备注={cn or '无'}；系统摘要={backdrop_txt}"
+
+    theme_lines = [
+        f"- {t.theme_id} ({t.theme_name}): 热度{t.heat_score:.1f}(多日{t.multiday_heat_score:.0f}/今{t.today_heat_score:.0f}) | 10日涨停{t.zt_count_10d}家次 | 20日均涨{t.avg_ret_20d_pct:+.1f}% | 现可靠性{t.reliability_score:.0f}({t.reliability_grade})"
+        for t in report.themes
+    ]
+    themes_block = "\n".join(theme_lines) or "（无主线明细）"
 
     gate_block = (
         f"交易日：{report.trade_date}（{report.session_label}）\n"
         f"行情总闸：{gate.gate_level}（总仓上限 {gate.max_total_position_pct}% · 允许接力={gate.allow_chase_relay}）\n"
         f"情绪周期：{sent.stage}（{sent.score}分）| 涨停{sent.zt_count} / 炸板{sent.zb_count}(炸板率{sent.broken_rate_pct}%) / 跌停{sent.dt_count} | 昨板溢价 {sent.yzt_avg_premium_pct:+.2f}%\n"
         f"高标核按钮：{sent.high_board_nuclear_count}家（{'、'.join(sent.high_board_nuclear_stocks) or '无'}）| 最高连板 {sent.max_lbc}板 | 主线持续性：{gate.mainline_continuity}\n"
-        f"市场风格：{sent.style_regime}（科技涨停占比 {sent.tech_zt_share_pct:.0f}%）| 跨资产风偏：{gate.macro_risk_appetite_hint or '未联动'}"
+        f"市场风格：{sent.style_regime}（科技涨停占比 {sent.tech_zt_share_pct:.0f}%）| 跨资产风偏：{gate.macro_risk_appetite_hint or '未联动'}\n"
+        f"当前宏观与地缘背景：{backdrop_txt or '请结合实时要闻与当前中美科技/芯片博弈大环境自主研判'}"
     )
     news_block = "\n".join(
         f"- [{n.get('time', '')} {n.get('category', '')}] {n.get('title', '')}：{n.get('summary', '')[:95]}"
@@ -326,9 +386,11 @@ def analyze_stock_dragon_catalysts(
     stock_lines: list[str] = []
     for c in review_pool:
         lhb_txt = c.dragon_tiger.seat_verdict if c.dragon_tiger else "近期未上龙虎榜"
+        sc_tag = c.supply_chain_tag or "泛科技链"
+        rel_txt = f"{c.theme_reliability_label or '中性'}({c.theme_reliability_score:.0f}分)"
         stock_lines.append(
-            f"- {c.code} {c.name}（行业:{c.industry or '未知'} | 主线:{c.primary_theme_name} | 统一身份:{c.unified_identity or c.theme_position_label or '普通'}）: "
-            f"今日{c.pct_chg:+.2f}% / {c.limit_up_days}连板(5日最高{c.max_lbc_5d}板) / 成交{c.amount_yi:.1f}亿 / 换手{c.turnover_pct:.1f}% | "
+            f"- {c.code} {c.name}（行业:{c.industry or '未知'} | 主线:{c.primary_theme_name} | 产业链:{sc_tag}·{rel_txt} | 真龙分层:{c.dragon_buy_tier or c.unified_identity or c.theme_position_label or '普通'}）: "
+            f"今日{c.pct_chg:+.2f}% / {c.limit_up_days}连板(10日最高{max(c.max_lbc_10d, c.max_lbc_5d)}板) / 成交{c.amount_yi:.1f}亿 / 换手{c.turnover_pct:.1f}% | "
             f"阶段:{c.lifecycle_stage or '常规'} | 龙虎榜:{lhb_txt} | 监管:{c.tradeability.regulation_risk}(暗雷:{','.join(c.tradeability.landmine_flags) or '无'}) | "
             f"量化结论:{c.tradeability.verdict}(分{c.tradeability.win_rate_score:.0f}, T+1动作:{c.t1_action or '-'}, 买区:{c.execution_playbook.buy_zone_low:.2f}~{c.execution_playbook.buy_zone_high:.2f}, 盈亏比1:{c.execution_playbook.risk_reward_ratio:.1f}) | "
             f"F10核心逻辑:{(c.core_logic or '')[:80]}"
@@ -336,32 +398,36 @@ def analyze_stock_dragon_catalysts(
     stocks_block = "\n".join(stock_lines)
 
     system_prompt = (
-        "你是A股顶级短线游资与产业基本面双修的首席 T+1 减法裁判官。A股实行 T+1（今天买了明天才能卖），每一次出手都极其宝贵。\n"
-        "你的核心职责是做「极致减法」、帮交易员提高胜率、严防踩坑：\n"
-        "1. 严格区分「国家级/产业重磅真催化」vs「一日游电风扇/小作文情绪套利」；\n"
+        "你是A股顶级短线游资与宏观产业基本面双修的首席 T+1 减法裁判官。A股实行 T+1（今天买了明天才能卖），每一次出手都极其宝贵。\n"
+        "你的核心职责是遵循「能买龙就买龙、绝不拿后排凑数、重视题材背后的宏观可靠性」三大铁律，帮交易员提高胜率：\n"
+        "1. 评估四大科技主线（domestic_sub国产替代 / huawei华为生态 / ai AI人工智能 / frontier_tech泛科技前沿）及细分产业链（国产自主可控链 vs 海外算力/CPO链 vs 国产AI模型应用链 vs 前沿硬科技链）的宏观与地缘顺逆风可靠性——例如美对华芯片封锁/关税升级时，华为与国产替代逻辑最硬（强顺风），而海外CPO出口链往往逆风承压；若海外算力资本开支超预期且管制缓和，则海外CPO顺风。\n"
         "2. 严格区分「正宗核心真龙」vs「蹭概念边缘杂毛」（注意：A股连板龙头的例行异动公告几乎都会写“主营未变/业务占比小”，不要把有机构共振或真实产业链地位的龙一误判成杂毛，但主营完全无关的伪概念股必须大胆淘汰！）；\n"
         "3. 绝对风控铁律：凡是量化已判「建议放弃」「红线警戒」「拉萨散户接盘警示」「机构大举净卖出」「一致加速鱼尾(只持不追)」「高位派发」的股票，"
         "你只能给 '逻辑证伪警示' 或 '蹭概念边缘杂毛'，且 logic_score_delta 必须 <= 0，绝不可放进 t1_final_picks！行情总闸红灯时 t1_final_picks 必须为空数组 []！\n"
-        "4. t1_final_picks 最多只选 0~2 只今天最值得扣动扳机的股票（宁缺毋滥，没有好买点就返回 []），并在 t1_skip_reasons 中写明为什么其余标的宁可错过。\n"
+        "4. t1_final_picks 最多只选 0~2 只今天最值得扣动扳机的真龙股票（宁缺毋滥，没有好买点就返回 []，严禁用后排跟风凑数！），并在 t1_skip_reasons 中写明为什么其余标的宁可错过。\n"
         "严禁编造未提供的事实！只输出一个合法 JSON 对象，含以下键：\n"
         "1. market_catalyst_verdict: 字符串(2句话，明确回答今天这波行情值不值得出手、核心催化成色如何)\n"
         "2. mainline_sustainability: 必须为 '中期强主线'|'阶段事件催化'|'一日游电风扇'|'退潮防守' 之一\n"
-        "3. key_risks: 字符串数组(2-3条，当下最要命的吃面风险点)\n"
-        "4. t1_final_picks: 数组(0~2条)，每条含 {code, name, action('🔥 今日主攻'|'🎯 等回踩低吸'), buy_zone, reason(1句话讲透为什么它是今天最值得出手的1枪), next_day_exit(1句话写死明天怎么卖/怎么止损)}\n"
-        "5. t1_skip_reasons: 字符串数组(2-3条，明确解释为什么其他候选宁可错过不乱出手)\n"
-        "6. t1_next_day_plan: 字符串(1-2句话，T+1次日早盘兑现与止损总纲)\n"
-        "7. stock_verdicts: 数组(覆盖上面列出的股票代码)，每条含 {"
+        "3. macro_environment_summary: 字符串(1-2句话，明确当前地缘/政策/中美科技博弈大环境对A股科技各细分产业链的顺逆风影响)\n"
+        "4. theme_reliability_verdicts: 数组，覆盖 domestic_sub / huawei / ai / frontier_tech，每条含 {theme_id, reliability_score(0-100浮点数), stance('强顺风'|'景气顺风'|'结构分化'|'逆风承压'), reason(1句话讲透题材背后宏观逻辑可靠性)}\n"
+        "5. subchain_bias: 对象，含 {domestic_core(-15到+15), overseas_cpo(-15到+15), domestic_ai(-15到+15), frontier(-15到+15), note(1句话对比国产自主可控链 vs 海外CPO链等强弱)}\n"
+        "6. key_risks: 字符串数组(2-3条，当下最要命的吃面风险点)\n"
+        "7. t1_final_picks: 数组(0~2条)，每条含 {code, name, action('🔥 今日主攻'|'🎯 等回踩低吸'), buy_zone, reason(1句话讲透为什么它是今天最值得出手的1枪), next_day_exit(1句话写死明天怎么卖/怎么止损)}\n"
+        "8. t1_skip_reasons: 字符串数组(2-3条，明确解释为什么其他候选宁可错过不乱出手)\n"
+        "9. t1_next_day_plan: 字符串(1-2句话，T+1次日早盘兑现与止损总纲)\n"
+        "10. stock_verdicts: 数组(覆盖上面列出的股票代码)，每条含 {"
         "code, name, "
         "authenticity_grade('正宗核心真龙'|'产业链强受益'|'情绪接力博弈'|'蹭概念边缘杂毛'|'逻辑证伪警示'), "
         "catalyst_level('国家级/产业重磅'|'行业事件催化'|'纯资金情绪轮动'|'利空/证伪风险'), "
         "logic_score_delta(浮点数 -10 到 +8), "
-        "thesis(1句话讲透正宗度、催化真伪与筹码质量), "
+        "thesis(1句话讲透正宗度、催化真伪、产业链顺逆风与筹码质量), "
         "falsification_point(1句话写明次日或盘中逻辑证伪信号)}"
     )
     user_prompt = (
-        f"【一、短线行情总闸与情绪周期】\n{gate_block}\n\n"
-        f"【二、实时重磅财经与行业快讯】\n{news_block}\n\n"
-        f"【三、核心候选龙头明细】\n{stocks_block}"
+        f"【一、短线行情总闸、情绪周期与宏观背景】\n{gate_block}\n\n"
+        f"【二、四大科技主线当前多日资金与热度】\n{themes_block}\n\n"
+        f"【三、实时重磅财经与行业快讯】\n{news_block}\n\n"
+        f"【四、核心真龙与候选标的明细】\n{stocks_block}"
     )
 
     endpoint, headers, payload, timeout = build_llm_chat_payload(
@@ -370,7 +436,7 @@ def analyze_stock_dragon_catalysts(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        max_tokens=2400,
+        max_tokens=3200,
         temperature=0.2,
         json_mode=True,
     )
@@ -384,7 +450,10 @@ def analyze_stock_dragon_catalysts(
         )
         parsed = parse_llm_json_response(resp)
 
-        cand_map = {c.code: c for c in (list(report.buyable_picks) + list(report.benchmarks))}
+        cand_map = {
+            c.code: c
+            for c in (list(report.core_dragons) + list(report.buyable_picks) + list(report.benchmarks))
+        }
         verdicts: list[DragonCatalystVerdict] = []
         seen_v: set[str] = set()
         for rv in (parsed.get("stock_verdicts") or []):
@@ -405,12 +474,14 @@ def analyze_stock_dragon_catalysts(
             except (TypeError, ValueError):
                 delta = 0.0
 
-            # Hard Guardrail: LLM can NEVER upgrade hard-blocked/Lasa/climax-tail/red-gate stocks!
+            # Hard Guardrail: LLM can NEVER upgrade logic-broken or hard-blocked/climax-tail/red-gate stocks!
             c_ref = cand_map.get(code)
-            if c_ref and _is_hard_blocked_stock(c_ref):
+            if c_ref and _is_logic_broken_stock(c_ref):
                 grade = "逻辑证伪警示"
                 cat_lv = "利空/证伪风险"
                 delta = min(delta, -4.0)
+            elif c_ref and _is_hard_blocked_stock(c_ref):
+                delta = min(delta, 0.0)
             elif gate.gate_color == "red":
                 delta = min(delta, 0.0)
 
@@ -429,6 +500,50 @@ def analyze_stock_dragon_catalysts(
         for rb_v in rule_brief.stock_verdicts:
             if rb_v.code not in seen_v:
                 verdicts.append(rb_v)
+
+        # Parse LLM theme reliability verdicts & subchain_bias safely
+        theme_name_by_id = {t.theme_id: t.theme_name for t in report.themes}
+        llm_theme_verdicts: list[dict[str, Any]] = []
+        seen_tids: set[str] = set()
+        for tv in (parsed.get("theme_reliability_verdicts") or []):
+            if not isinstance(tv, dict):
+                continue
+            tid = str(tv.get("theme_id") or "").strip()
+            if not tid or tid in seen_tids:
+                continue
+            seen_tids.add(tid)
+            try:
+                r_sc = round(max(15.0, min(98.0, float(tv.get("reliability_score") or 60.0))), 1)
+            except (TypeError, ValueError):
+                r_sc = 60.0
+            st = str(tv.get("stance") or "结构分化").strip()
+            if st not in ("强顺风", "景气顺风", "结构分化", "逆风承压"):
+                st = "强顺风" if r_sc >= 74 else ("景气顺风" if r_sc >= 58 else ("结构分化" if r_sc >= 44 else "逆风承压"))
+            llm_theme_verdicts.append(
+                {
+                    "theme_id": tid,
+                    "theme_name": theme_name_by_id.get(tid, str(tv.get("theme_name") or tid)),
+                    "reliability_score": r_sc,
+                    "stance": st,
+                    "reason": str(tv.get("reason") or "").strip()[:120],
+                }
+            )
+        if not llm_theme_verdicts:
+            llm_theme_verdicts = rule_brief.theme_reliability_verdicts
+
+        raw_sb = parsed.get("subchain_bias") if isinstance(parsed.get("subchain_bias"), dict) else {}
+        llm_subchain: dict[str, Any] = {}
+        for k in ("domestic_core", "overseas_cpo", "domestic_ai", "frontier"):
+            try:
+                llm_subchain[k] = round(max(-15.0, min(15.0, float(raw_sb.get(k) or 0.0))), 1)
+            except (TypeError, ValueError):
+                llm_subchain[k] = 0.0
+        if raw_sb.get("note"):
+            llm_subchain["note"] = str(raw_sb.get("note")).strip()[:160]
+        elif rule_brief.subchain_bias.get("note"):
+            llm_subchain["note"] = rule_brief.subchain_bias["note"]
+
+        macro_env_summary = str(parsed.get("macro_environment_summary") or rule_brief.macro_environment_summary).strip()[:200]
 
         # Sanitize T+1 Final Referee picks (hard guardrail: max 2, never hard-blocked, empty on Red Gate)
         t1_final_picks: list[dict[str, str]] = []
@@ -469,6 +584,9 @@ def analyze_stock_dragon_catalysts(
             model_name=f"{llm_cfg.provider} / {llm_cfg.resolved_model()}",
             market_catalyst_verdict=str(parsed.get("market_catalyst_verdict") or rule_brief.market_catalyst_verdict).strip(),
             mainline_sustainability=sust,
+            macro_environment_summary=macro_env_summary,
+            theme_reliability_verdicts=llm_theme_verdicts,
+            subchain_bias=llm_subchain,
             key_risks=key_risks,
             stock_verdicts=verdicts,
             news_headlines=news_dicts[:10],
@@ -484,12 +602,63 @@ def analyze_stock_dragon_catalysts(
 
 
 def apply_dragon_brief_to_report(report: ScanReport, brief: StockDragonBrief) -> ScanReport:
-    """Apply StockDragonBrief verdicts idempotently onto a ScanReport without violating hard risk guardrails."""
+    """Apply StockDragonBrief verdicts (stock purity + LLM macro theme reliability) idempotently onto a ScanReport."""
     v_map = {v.code: v for v in brief.stock_verdicts}
     is_red_gate = report.sentiment.action_gate.gate_color == "red"
 
+    # Apply LLM macro theme reliability verdicts back onto report.themes when present
+    theme_map = {t.theme_id: t for t in report.themes}
+    if brief.mode == "llm" and brief.theme_reliability_verdicts:
+        for tv in brief.theme_reliability_verdicts:
+            tid = str(tv.get("theme_id") or "").strip()
+            t_obj = theme_map.get(tid)
+            if t_obj is None:
+                continue
+            try:
+                llm_sc = float(tv.get("reliability_score") or t_obj.reliability_score)
+            except (TypeError, ValueError):
+                llm_sc = t_obj.reliability_score
+            # Blend 55% LLM macro reliability + 45% quantitative multi-day reliability
+            blended = round(max(15.0, min(98.0, llm_sc * 0.55 + t_obj.reliability_score * 0.45)), 1)
+            t_obj.reliability_score = blended
+            t_obj.reliability_grade = (
+                "🟢 强顺风硬主线"
+                if blended >= 74.0
+                else ("🔵 景气顺风" if blended >= 58.0 else ("🟡 结构分化" if blended >= 44.0 else "🟠 宏观逆风承压"))
+            )
+            r_txt = str(tv.get("reason") or "").strip()
+            if r_txt:
+                t_obj.macro_tailwind_reason = f"AI研判：{r_txt}"
+        if brief.macro_environment_summary:
+            report.macro_backdrop_summary = f"🧠 AI宏观定调：{brief.macro_environment_summary}"
+
+    sb = brief.subchain_bias if (brief.mode == "llm" and isinstance(brief.subchain_bias, dict)) else {}
+
     def _apply_list(items: list[StockCandidate]) -> None:
         for c in items:
+            # Refresh stock theme reliability when LLM updated themes/subchain_bias
+            if brief.mode == "llm" and (brief.theme_reliability_verdicts or sb):
+                t_obj = theme_map.get(c.primary_theme_id)
+                sc_tag, sc_code = classify_supply_chain(
+                    matched_concepts=c.matched_concepts,
+                    core_logic=c.core_logic,
+                    name=c.name,
+                    primary_theme_id=c.primary_theme_id,
+                    industry=c.industry,
+                )
+                c.supply_chain_tag = c.supply_chain_tag or sc_tag
+                base_rel = t_obj.reliability_score if t_obj else (c.theme_reliability_score or 58.0)
+                chain_d = float(sb.get(sc_code) or 0.0) if sc_code in sb else 0.0
+                new_rel = round(max(15.0, min(98.0, base_rel + chain_d * 0.85)), 1)
+                c.theme_reliability_score = new_rel
+                c.theme_reliability_label = (
+                    "🟢 硬逻辑顺风"
+                    if new_rel >= 74.0
+                    else ("🔵 景气顺风" if new_rel >= 58.0 else ("🟡 中性轮动" if new_rel >= 44.0 else "🟠 宏观逆风承压"))
+                )
+                if sb.get("note"):
+                    c.theme_reliability_note = f"{c.supply_chain_tag} · {sb['note']}"
+
             v = v_map.get(c.code)
             if v is None:
                 continue

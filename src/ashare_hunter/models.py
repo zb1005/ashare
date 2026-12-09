@@ -255,6 +255,9 @@ class StockDragonBrief(BaseModel):
     model_name: str = "跨源要闻与龙虎榜规则引擎 (配置 DeepSeek/千问/Ollama 可升级大模型逻辑审查)"
     market_catalyst_verdict: str = ""
     mainline_sustainability: str = "结构轮动"  # 中期强主线 / 阶段事件催化 / 一日游电风扇 / 退潮防守
+    macro_environment_summary: str = ""        # 当前宏观/地缘/政策大环境定调（如芯片封锁国产替代顺风 vs 海外算力链承压）
+    theme_reliability_verdicts: list[dict[str, Any]] = Field(default_factory=list)  # 各科技主线题材可靠性研判
+    subchain_bias: dict[str, Any] = Field(default_factory=dict)                     # 细分产业链顺逆风偏置（国产自主可控 vs 海外CPO等）
     key_risks: list[str] = Field(default_factory=list)
     stock_verdicts: list[DragonCatalystVerdict] = Field(default_factory=list)
     news_headlines: list[dict[str, str]] = Field(default_factory=list)
@@ -305,6 +308,10 @@ class ThemeHeat(BaseModel):
     heat_score: float = 0.0
     multiday_heat_score: float = 0.0        # 近5–10日多日持续发酵底蕴分 (0-100)
     today_heat_score: float = 0.0           # 当日瞬时盘面热度分 (0-100)
+    reliability_score: float = 60.0         # 题材宏观可靠性分 (0-100)：宏观地缘顺逆风 × 20日资金持续性 × 主线逻辑硬度
+    reliability_grade: str = "🔵 景气顺风"   # 🟢 强顺风硬主线 / 🔵 景气顺风 / 🟡 结构分化 / 🟠 宏观逆风承压
+    macro_tailwind_reason: str = ""         # 题材背后大环境/地缘/政策顺逆风一句话定调
+    macro_delta: float = 0.0                # 宏观顺逆风修正分 (-22 ~ +24)
     is_mainline: bool = False
     zt_count: int = 0
     zt_count_10d: int = 0                   # 近10个交易日累计涨停家次
@@ -552,12 +559,22 @@ class StockCandidate(BaseModel):
 
     # Unified Single-Source-of-Truth T+1 Identity & Decoupled Intraday Action State
     unified_identity: str = ""      # 👑 主线真龙 / ⚡ 20cm弹性核心 / 🛡️ 容量中军 / 👀 情绪风向标 / 👀 前排备选 / 🚫 后排跟风 / 🚫 蹭概念杂毛
-    intraday_status: str = ""       # 解耦实时状态：🔥 已入买区 / 🎯 偏高待回踩 / 💧 分歧洗盘盯MA5 / 🔒 已封板(主线锚) / ⏳ 等待确认 / 💀 破位退潮
+    intraday_status: str = ""       # 解耦实时状态：🔥 已入买区 / 🎯 偏高待回踩 / 💧 分歧洗盘盯MA5 / 🔒 已封板(主线锚) / ⚠️ 控异动区·仅低吸 / ⏳ 等待确认 / 💀 破位退潮
     t1_action: str = ""             # 🔥 今日主攻 / 🎯 等回踩低吸 / 👀 只看不买(风向标) / 🚫 淘汰回避
     t1_trigger_summary: str = ""    # 一句话买点触发价/距离/条件（不再全是"谨慎试错"）
     t1_next_day_exit: str = ""      # T+1 明日兑现与硬止损铁律（买入前就写清明天怎么卖）
     focus_locked: bool = False      # 是否被用户手动收藏置顶（不再依赖人为自动硬锁）
     focus_lock_note: str = ""       # 如 "📌 手动置顶" / "👑 多日真龙共识"
+
+    # Dragon-First Tiering, Exclusive Onboarding Roadmap & Theme Macro Reliability
+    is_core_dragon: bool = False        # 是否位列全市场多日共识真龙池 TOP 10
+    dragon_buy_tier: str = ""           # 👑 共识真龙·当下可买 / 👑 共识真龙·等待买点 / 🔁 同主线核心替补(轻仓) / 🚫 非真龙跟风(不凑数)
+    why_not_buy_now: str = ""           # 为什么此刻不买（为空表示已入理想买区）
+    dragon_roadmap: str = ""            # 该真龙专属上车路线图（封板回封/次日弱转强竞价区间/回踩MA5低吸价位）
+    supply_chain_tag: str = ""          # 细分产业链属性：国产自主可控链 / 海外算力/CPO链 / 国产AI模型应用链 / 前沿硬科技链
+    theme_reliability_score: float = 0.0  # 个股背后题材与细分产业链宏观可靠性分 (0-100)
+    theme_reliability_label: str = ""     # 🟢 硬逻辑顺风 / 🔵 景气顺风 / 🟡 中性轮动 / 🟠 宏观逆风承压
+    theme_reliability_note: str = ""      # 一句话题材宏观顺逆风说明
 
 
 class LadderTier(BaseModel):
@@ -586,6 +603,7 @@ class ScanReport(BaseModel):
     stats: dict[str, Any] = Field(default_factory=dict)
     dragon_brief: StockDragonBrief | None = None
     dragon_regime_label: str = ""   # 当前情绪周期匹配的真龙范式说明（如 趋势中军抱团 / 空间连板顺风）
+    macro_backdrop_summary: str = "" # 当前生效的题材宏观顺逆风定调（实时要闻/用户设定/AI催化融合）
     t1_window_hint: str = ""        # A股 T+1 时段纪律提示（09:30防冲动 / 14:30黄金尾盘确认等）
     etf_synergy_hint: str = ""      # 当个股主攻=0时联动展示ETF波段可做机会提示
     locked_focus_codes: list[str] = Field(default_factory=list)  # 手动置顶或核心焦点代码列表

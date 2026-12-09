@@ -2596,3 +2596,155 @@ html, body {
   gap: 6px 12px;
   margin-top: 8px;
 }
+
+/* Macro Backdrop Selector, Theme Reliability & Dragon-First Roadmap Styles */
+.macro-backdrop-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11.5px;
+}
+.macro-backdrop-bar .macro-bar-label {
+  font-weight: 700;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+.macro-backdrop-bar select {
+  max-width: 260px;
+  font-size: 11.5px;
+  padding: 3px 7px;
+}
+.macro-backdrop-bar input {
+  flex: 1 1 180px;
+  min-width: 140px;
+  font-size: 11.5px;
+  padding: 4px 8px;
+}
+.theme-rel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 10.5px;
+}
+.theme-rel-pill,
+.chain-rel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.theme-rel-pill.strong,
+.chain-rel-pill.strong {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.44);
+}
+.theme-rel-pill.good,
+.chain-rel-pill.good {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.40);
+}
+.theme-rel-pill.mid,
+.chain-rel-pill.mid {
+  background: rgba(148, 163, 184, 0.15);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+}
+.theme-rel-pill.headwind,
+.chain-rel-pill.headwind {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fdba74;
+  border: 1px solid rgba(249, 115, 22, 0.55);
+}
+.theme-macro-note {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  text-align: left;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.dragon-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.dragon-tier-pill.core-buy {
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.26), rgba(245, 158, 11, 0.24));
+  color: #fef08a;
+  border: 1px solid rgba(245, 158, 11, 0.62);
+}
+.dragon-tier-pill.core-wait {
+  background: rgba(20, 184, 166, 0.18);
+  color: #5eead4;
+  border: 1px solid rgba(20, 184, 166, 0.48);
+}
+.dragon-tier-pill.sub {
+  background: rgba(139, 92, 246, 0.18);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}
+.dragon-tier-pill.dead {
+  background: rgba(100, 116, 139, 0.18);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.30);
+}
+
+.reg-tag.control {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fed7aa;
+  border: 1px solid rgba(249, 115, 22, 0.58);
+}
+
+.roadmap-box {
+  margin-top: 5px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(20, 184, 166, 0.09);
+  border: 1px solid rgba(20, 184, 166, 0.32);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #ccfbf1;
+}
+.why-not-line {
+  font-size: 11px;
+  color: #fcd34d;
+  margin-top: 3px;
+  line-height: 1.38;
+}
+.macro-verdict-strip {
+  margin: 8px 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  font-size: 12px;
+}
+.macro-theme-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+

@@ -54,16 +54,32 @@ def render_markdown_report(report: ScanReport) -> str:
         )
         lines.append(f"- **核心指数**：{idx_str}")
 
-    lines.extend(["", "## 三、科技主线热力雷达（AI / 国产替代 / 华为 / 泛科技）", ""])
-    lines.append("| 科技主线 | 热度分 | 状态 | 涨停数 | 强势股(≥5%) | 平均涨幅 | 活跃成交额 | 代表标的 |")
+    lines.extend(["", "## 三、科技主线热力 × 题材宏观可靠性雷达", ""])
+    if report.macro_backdrop_summary:
+        lines.append(f"> 🌍 **当前宏观顺逆风定调**：{report.macro_backdrop_summary}")
+        lines.append("")
+    lines.append("| 科技主线 | 热度分 | 宏观可靠性 | 状态 | 涨停数 | 强势股(≥5%) | 平均涨幅 | 代表标的 |")
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
     for t in report.themes:
         flag = "主线共振" if t.is_mainline else "轮动跟踪"
         reps = "、".join(t.top_stocks[:3]) if t.top_stocks else "-"
         lines.append(
-            f"| **{t.theme_name}** | **{t.heat_score:.1f}** | {flag} | {t.zt_count} | {t.strong_count} | "
-            f"{t.avg_pct_chg:+.2f}% | {t.total_amount_yi:.1f}亿 | {reps} |"
+            f"| **{t.theme_name}** | **{t.heat_score:.1f}** | {t.reliability_grade} ({t.reliability_score:.0f}) | {flag} | {t.zt_count} | {t.strong_count} | "
+            f"{t.avg_pct_chg:+.2f}% | {reps} |"
         )
+
+    if report.core_dragons:
+        lines.extend(["", "## 三（续）、👑 真龙共识池与专属上车路线图（能买龙就买龙）", ""])
+        for i, cd in enumerate(report.core_dragons[:10], 1):
+            lines.append(
+                f"{i}. **{cd.name}** (`{cd.code}`) — `{cd.dragon_buy_tier or cd.unified_identity}` | "
+                f"{cd.primary_theme_name} · `{cd.supply_chain_tag or '泛科技链'}` {cd.theme_reliability_label} | "
+                f"共识 **{cd.score.dragon_status_score:.1f}** | 现价 `{cd.price:.2f}` ({cd.pct_chg:+.2f}%) | `{cd.intraday_status}`"
+            )
+            if cd.why_not_buy_now:
+                lines.append(f"   - ⏳ **为什么此刻不买**：{cd.why_not_buy_now}")
+            if cd.dragon_roadmap:
+                lines.append(f"   - 🗺️ **真龙上车路线图**：{cd.dragon_roadmap}")
 
     lines.extend(["", f"## 四、精选可买入核心标的（{horizon}）", ""])
     if report.buyable_picks:
@@ -74,14 +90,18 @@ def render_markdown_report(report: ScanReport) -> str:
         for idx, cand in enumerate(report.buyable_picks, 1):
             lines.append(_fmt_stock_row(idx, cand))
 
-        lines.extend(["", "### 重点标的精确执行卡与 8 维风控拆解", ""])
+        lines.extend(["", "### 重点标的精确执行卡与 9 维风控拆解", ""])
         for cand in report.buyable_picks[:8]:
             kl = cand.key_levels
             tr = cand.tradeability
             pb = cand.execution_playbook
             lines.append(
-                f"#### {cand.name} (`{cand.code}`) — 【{pb.priority_tier} · {tr.verdict} {tr.win_rate_score:.0f}分】{cand.leader_role} · {cand.buy_strategy}（综合 {cand.score.composite_score:.1f}）"
+                f"#### {cand.name} (`{cand.code}`) — 【{cand.dragon_buy_tier or pb.priority_tier} · {tr.verdict} {tr.win_rate_score:.0f}分】{cand.leader_role} · {cand.buy_strategy}（共识 {cand.score.dragon_status_score:.1f} / 综合 {cand.score.composite_score:.1f}）"
             )
+            if cand.dragon_roadmap:
+                lines.append(f"- **🗺️ 真龙上车路线图**：{cand.dragon_roadmap}")
+            if cand.supply_chain_tag:
+                lines.append(f"- **🌍 产业链可靠性**：`{cand.supply_chain_tag}` · {cand.theme_reliability_label} ({cand.theme_reliability_score:.0f}分) — {cand.theme_reliability_note}")
             lines.append(
                 f"- **能否做体检**：**{tr.verdict}**（{tr.position_cap}）| 监管红线：`{tr.regulation_risk}`（10日指数偏离 `{tr.dev_10d_pct:+.1f}%` / 余 `{tr.headroom_to_100_pct:.1f}%`）| 高度：{tr.height_status}"
             )

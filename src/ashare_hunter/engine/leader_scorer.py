@@ -121,6 +121,8 @@ def score_candidate(
     max_lbc_10d: int = 0,
     zt_days_10d: int = 0,
     theme_amt_share_pct: float = 0.0,
+    theme_reliability_score: float = 0.0,
+    supply_chain_tag: str = "",
 ) -> tuple[ScoreBreakdown, list[str], list[str]]:
     """Compute 6-Dimension Slow Multi-Day Dragon Consensus + Dual-Track Popularity/Rally scores (0-100)."""
     reasons: list[str] = []
@@ -316,6 +318,15 @@ def score_candidate(
     elif cached_grade == "逻辑证伪警示":
         purity_raw = min(16.0, purity_raw - 45.0)
         purity_veto_pen = 22.0
+    if theme_reliability_score > 0.0:
+        rel_adj = _clamp((theme_reliability_score - 58.0) * 0.28, -10.0, 9.0)
+        purity_raw += rel_adj
+        if theme_reliability_score >= 76.0:
+            sc_part = f"({supply_chain_tag})" if supply_chain_tag else ""
+            reasons.append(f"题材宏观强顺风{sc_part}（可靠性 {theme_reliability_score:.0f} 分）")
+        elif theme_reliability_score <= 43.0:
+            sc_part = f"({supply_chain_tag})" if supply_chain_tag else ""
+            risk_flags.append(f"题材/产业链处于宏观逆风承压区{sc_part}（可靠性 {theme_reliability_score:.0f} 分），严禁盲追高")
     purity_catalyst_score = round(_clamp(purity_raw), 1)
 
     # Dim 6: 当日健康度校验 (仅占 9-10% 权重，防核按钮但不让盘中微波动洗牌)
