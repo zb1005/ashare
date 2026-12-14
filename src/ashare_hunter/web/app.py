@@ -44,6 +44,8 @@ from ashare_hunter.etf.reporting import (
     save_etf_markdown_report,
 )
 from ashare_hunter.etf.swing_engine import EtfSwingScanner
+from ashare_hunter.etf_t.engine import EtfTMonitorService, build_etf_t_watch_item
+from ashare_hunter.etf_t.models import ETF_T_PRESETS, EtfTWatchItem
 from ashare_hunter.models import SessionType, StockDeepAudit
 from ashare_hunter.monitor.copilot import (
     IntradayMonitorService,
@@ -198,6 +200,60 @@ class StockFocusLockRequest(BaseModel):
 class MacroBackdropUpdateRequest(BaseModel):
     preset: str = "auto"
     custom_note: str = ""
+
+
+class EtfTAddRequest(BaseModel):
+    code: str                          # 单个6位代码或逗号/空格分隔批量代码
+    t_mode: str = "both"               # "both" | "positive" | "reverse"
+    sensitivity: str = "balanced"      # "aggressive" | "balanced" | "conservative"
+    base_shares: int = 0
+    base_cost: float = 0.0
+    t_lot_shares: int = 0
+    target_spread_pct: float = 0.0
+    custom_buy_price: float = 0.0
+    custom_sell_price: float = 0.0
+    fee_rate_bps: float = 1.0
+    t0_eligible: bool | None = None
+    notes: str = ""
+    source: str = "live"               # "live" | "mock"
+
+
+class EtfTUpdateRequest(BaseModel):
+    t_mode: str | None = None
+    sensitivity: str | None = None
+    base_shares: int | None = None
+    base_cost: float | None = None
+    t_lot_shares: int | None = None
+    target_spread_pct: float | None = None
+    custom_buy_price: float | None = None
+    custom_sell_price: float | None = None
+    fee_rate_bps: float | None = None
+    t0_eligible: bool | None = None
+    notes: str | None = None
+
+
+class EtfTImportWatchRequest(BaseModel):
+    source: str = "live"               # "live" | "mock"
+    codes: list[str] | None = None
+
+
+class EtfTOpenLegRequest(BaseModel):
+    direction: str                     # "LONG_T" | "SHORT_T"
+    price: float
+    shares: int | None = None
+
+
+class EtfTCloseLegRequest(BaseModel):
+    close_price: float
+    update_base_cost: bool = True
+    note: str = ""
+
+
+class EtfTTickRequest(BaseModel):
+    simulate: bool = False
+    sim_step: int = 1
+    source: str = "live"               # "live" | "mock"
+    notify_webhook: bool = False
 
 
 def create_app(config: StrategyConfig | None = None) -> FastAPI:
@@ -667,6 +723,226 @@ def create_app(config: StrategyConfig | None = None) -> FastAPI:
             "candidates": [c.model_dump() for c in candidates],
             "codes": [x.code for x in items],
         }
+
+    # ------------------------------------------------------------------
+    # ETF Intraday 做T (T+0 / Swing-T) Live Tracker & Alerting API
+    # ------------------------------------------------------------------
+    etf_t_service = EtfTMonitorService(cfg, db=db)
+
+    @app.get("/api/etf-t/presets")
+    def get_etf_t_presets() -> dict[str, Any]:
+        return {"presets": ETF_T_PRESETS}
+
+    @app.get("/api/etf-t/watchlist")
+    def get_etf_t_watchlist() -> dict[str, Any]:
+        items = db.list_etf_t_watchlist()
+        return {"items": [x.model_dump() for x in items], "total": len(items)}
+
+    @app.post("/api/etf-t/watchlist")
+    def add_etf_t_watchlist(req: EtfTAddRequest) -> dict[str, Any]:
+        raw_tokens = [t.strip() for t in re.split(r"[,，;；\s]+", req.code or "") if t.strip()]
+        if not raw_tokens:
+            raise HTTPException(status_code=400, detail="请输入至少一个 6 位 ETF 代码（支持逗号批量添加，如 512480, 588000, 513180）")
+
+        provider = (
+            MockEtfDataProvider()
+            if req.source == "mock"
+            else LiveEtfDataProvider(db=db, max_workers=min(cfg.app.max_workers, 12), timeout=cfg.app.request_timeout_sec)
+        )
+        added: list[EtfTWatchItem] = []
+        errors: list[str] = []
+        for tok in raw_tokens[:12]:
+            try:
+                item = build_etf_t_watch_item(
+                    tok,
+                    provider=provider,
+                    t_mode=req.t_mode,
+                    sensitivity=req.sensitivity,
+                    base_shares=req.base_shares,
+                    base_cost=req.base_cost,
+                    t_lot_shares=req.t_lot_shares,
+                    target_spread_pct=req.target_spread_pct,
+                    custom_buy_price=req.custom_buy_price,
+                    custom_sell_price=req.custom_sell_price,
+                    fee_rate_bps=req.fee_rate_bps,
+                    t0_eligible=req.t0_eligible,
+                    notes=req.notes,
+                )
+                existing = db.get_etf_t_watch_item(item.code)
+                if existing and existing.active_leg:
+                    item.active_leg = existing.active_leg
+                    item.active_leg_price = existing.active_leg_price
+                    item.active_leg_shares = existing.active_leg_shares
+                    item.active_leg_time = existing.active_leg_time
+                added.append(item)
+            except Exception as exc:
+                errors.append(f"{tok}: {exc}")
+
+        if not added:
+            raise HTTPException(status_code=400, detail="；".join(errors) or "未能识别有效的 ETF 代码")
+
+        db.upsert_etf_t_watch_items(added, replace_all=False)
+        for it in added:
+            etf_t_service._last_signal_code.pop(it.code, None)
+        return {
+            "added": [x.model_dump() for x in added],
+            "errors": errors,
+            "total": len(db.list_etf_t_watchlist()),
+        }
+
+    @app.post("/api/etf-t/import-from-etf-watchlist")
+    def import_etf_watchlist_to_etf_t(req: EtfTImportWatchRequest) -> dict[str, Any]:
+        if req.codes:
+            target_codes = [re.sub(r"[^0-9]", "", c)[-6:] for c in req.codes if len(re.sub(r"[^0-9]", "", c)) >= 6]
+        else:
+            wl = db.list_etf_watchlist()
+            target_codes = [x.code for x in wl]
+        if not target_codes:
+            raise HTTPException(status_code=404, detail="「ETF 波段自选」池中暂无自选标的，请先收藏或直接输入 ETF 代码添加")
+
+        existing_codes = {x.code for x in db.list_etf_t_watchlist()}
+        to_add = [c for c in dict.fromkeys(target_codes) if c not in existing_codes]
+        if not to_add:
+            cur = db.list_etf_t_watchlist()
+            return {"added": [], "skipped": len(target_codes), "total": len(cur), "items": [x.model_dump() for x in cur]}
+
+        provider = (
+            MockEtfDataProvider()
+            if req.source == "mock"
+            else LiveEtfDataProvider(db=db, max_workers=min(cfg.app.max_workers, 12), timeout=cfg.app.request_timeout_sec)
+        )
+        added: list[EtfTWatchItem] = []
+        errors: list[str] = []
+        for c in to_add[:15]:
+            try:
+                added.append(build_etf_t_watch_item(c, provider=provider))
+            except Exception as exc:
+                errors.append(f"{c}: {exc}")
+
+        if added:
+            db.upsert_etf_t_watch_items(added, replace_all=False)
+        cur = db.list_etf_t_watchlist()
+        return {
+            "added": [x.model_dump() for x in added],
+            "skipped": len(target_codes) - len(to_add),
+            "errors": errors,
+            "total": len(cur),
+            "items": [x.model_dump() for x in cur],
+        }
+
+    @app.patch("/api/etf-t/watchlist/{code}")
+    def update_etf_t_watch_item(code: str, req: EtfTUpdateRequest) -> dict[str, Any]:
+        clean_code = re.sub(r"[^0-9]", "", code or "")[-6:]
+        item = db.get_etf_t_watch_item(clean_code)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"做T跟踪池中未找到 {clean_code}")
+        if req.t_mode is not None and req.t_mode in ("both", "positive", "reverse"):
+            item.t_mode = req.t_mode
+        if req.sensitivity is not None and req.sensitivity in ("aggressive", "balanced", "conservative"):
+            item.sensitivity = req.sensitivity
+        if req.base_shares is not None:
+            item.base_shares = max(0, int(req.base_shares))
+        if req.base_cost is not None:
+            item.base_cost = round(max(0.0, float(req.base_cost)), 3)
+        if req.t_lot_shares is not None and req.t_lot_shares > 0:
+            item.t_lot_shares = max(100, (int(req.t_lot_shares) // 100) * 100)
+        if req.target_spread_pct is not None:
+            item.target_spread_pct = round(max(0.0, float(req.target_spread_pct)), 2)
+        if req.custom_buy_price is not None:
+            item.custom_buy_price = round(max(0.0, float(req.custom_buy_price)), 3)
+        if req.custom_sell_price is not None:
+            item.custom_sell_price = round(max(0.0, float(req.custom_sell_price)), 3)
+        if req.fee_rate_bps is not None:
+            item.fee_rate_bps = round(max(0.0, min(30.0, float(req.fee_rate_bps))), 2)
+        if req.t0_eligible is not None:
+            item.t0_eligible = bool(req.t0_eligible)
+        if req.notes is not None:
+            item.notes = req.notes.strip()
+        db.upsert_etf_t_watch_items([item], replace_all=False)
+        etf_t_service._last_signal_code.pop(clean_code, None)
+        return {"item": item.model_dump()}
+
+    @app.delete("/api/etf-t/watchlist/{code}")
+    def delete_etf_t_watch_item(code: str) -> dict[str, Any]:
+        clean_code = re.sub(r"[^0-9]", "", code or "")[-6:]
+        removed = db.remove_etf_t_watch_item(clean_code)
+        etf_t_service._last_signal_code.pop(clean_code, None)
+        etf_t_service._last_alert_ts.pop(clean_code, None)
+        return {"removed": removed, "total": len(db.list_etf_t_watchlist())}
+
+    @app.delete("/api/etf-t/watchlist")
+    def clear_etf_t_watchlist() -> dict[str, Any]:
+        db.clear_etf_t_watchlist()
+        etf_t_service.reset_state()
+        return {"cleared": True}
+
+    @app.post("/api/etf-t/watchlist/{code}/open-leg")
+    def open_etf_t_leg(code: str, req: EtfTOpenLegRequest) -> dict[str, Any]:
+        try:
+            item = etf_t_service.open_t_leg(code, direction=req.direction, price=req.price, shares=req.shares)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"item": item.model_dump()}
+
+    @app.post("/api/etf-t/watchlist/{code}/close-leg")
+    def close_etf_t_leg(code: str, req: EtfTCloseLegRequest) -> dict[str, Any]:
+        try:
+            item, record = etf_t_service.close_t_leg(
+                code,
+                close_price=req.close_price,
+                update_base_cost=req.update_base_cost,
+                note=req.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"item": item.model_dump(), "trade": record.model_dump()}
+
+    @app.post("/api/etf-t/watchlist/{code}/cancel-leg")
+    def cancel_etf_t_leg(code: str) -> dict[str, Any]:
+        try:
+            item = etf_t_service.cancel_t_leg(code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"item": item.model_dump()}
+
+    @app.post("/api/etf-t/tick")
+    def run_etf_t_tick(req: EtfTTickRequest) -> dict[str, Any]:
+        tick = etf_t_service.tick(
+            simulate=req.simulate,
+            sim_step=req.sim_step,
+            source=req.source,
+            notify_webhook=req.notify_webhook,
+        )
+        return {"tick": tick.model_dump()}
+
+    @app.get("/api/etf-t/alerts")
+    def get_etf_t_alerts(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": [a.model_dump() for a in db.list_etf_t_alerts(limit=limit)]}
+
+    @app.delete("/api/etf-t/alerts")
+    def clear_etf_t_alerts() -> dict[str, Any]:
+        db.clear_etf_t_alerts()
+        return {"cleared": True}
+
+    @app.get("/api/etf-t/trades")
+    def get_etf_t_trades(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        trades = db.list_etf_t_trades(limit=limit)
+        today_str = datetime.now(CHINA_TZ).strftime("%Y-%m-%d")
+        summary = etf_t_service._compute_today_summary(db.list_etf_t_watchlist(), today_str)
+        return {
+            "items": [t.model_dump() for t in trades],
+            "summary": summary,
+        }
+
+    @app.delete("/api/etf-t/trades/{trade_id}")
+    def delete_etf_t_trade(trade_id: str) -> dict[str, Any]:
+        removed = db.remove_etf_t_trade(trade_id)
+        return {"removed": removed}
+
+    @app.delete("/api/etf-t/trades")
+    def clear_etf_t_trades() -> dict[str, Any]:
+        db.clear_etf_t_trades()
+        return {"cleared": True}
 
     # ------------------------------------------------------------------
     # National Team (国家队) Broad-Based ETF Flow Tracker API

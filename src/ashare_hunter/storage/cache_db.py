@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ashare_hunter.etf.models import EtfMeta, EtfScanReport, EtfWatchlistItem
+from ashare_hunter.etf_t.models import EtfTAlert, EtfTTradeRecord, EtfTWatchItem
 from ashare_hunter.models import ScanReport, StockConcepts
 from ashare_hunter.monitor.models import MonitorAlert, WatchItem
 from ashare_hunter.national_team.models import EtfHolderMeta, NationalTeamReport
@@ -191,6 +192,36 @@ class HunterDatabase:
                     trade_date TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS etf_t_watchlist (
+                    code TEXT PRIMARY KEY,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS etf_t_alerts (
+                    alert_id TEXT PRIMARY KEY,
+                    created_at INTEGER NOT NULL,
+                    code TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_etf_t_alerts_time
+                    ON etf_t_alerts(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS etf_t_trades (
+                    trade_id TEXT PRIMARY KEY,
+                    trade_date TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    net_profit_yuan REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_etf_t_trades_time
+                    ON etf_t_trades(created_at DESC);
                 """
             )
 
@@ -1025,6 +1056,126 @@ class HunterDatabase:
         data["updated_at"] = int(time.time())
         self.set_setting("llm_theme_macro_cache", data)
 
+    # ------------------------------------------------------------------
+    # ETF Intraday 做T (T+0 / Swing-T) Watchlist, Alerts & Trade Ledger
+    # ------------------------------------------------------------------
+    def list_etf_t_watchlist(self) -> list[EtfTWatchItem]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM etf_t_watchlist ORDER BY sort_order ASC, updated_at DESC"
+            ).fetchall()
+            out: list[EtfTWatchItem] = []
+            for r in rows:
+                try:
+                    out.append(EtfTWatchItem.model_validate_json(r["payload_json"]))
+                except Exception:
+                    continue
+            return out
 
+    def get_etf_t_watch_item(self, code: str) -> EtfTWatchItem | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM etf_t_watchlist WHERE code = ?",
+                (code,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                return EtfTWatchItem.model_validate_json(row["payload_json"])
+            except Exception:
+                return None
 
+    def upsert_etf_t_watch_items(self, items: list[EtfTWatchItem], *, replace_all: bool = False) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            if replace_all:
+                conn.execute("DELETE FROM etf_t_watchlist")
+            rows = [(it.code, idx, now, it.model_dump_json()) for idx, it in enumerate(items)]
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO etf_t_watchlist (code, sort_order, updated_at, payload_json)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(code) DO UPDATE SET
+                        updated_at=excluded.updated_at,
+                        payload_json=excluded.payload_json
+                    """,
+                    rows,
+                )
 
+    def remove_etf_t_watch_item(self, code: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM etf_t_watchlist WHERE code = ?", (code,))
+            return cur.rowcount > 0
+
+    def clear_etf_t_watchlist(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM etf_t_watchlist")
+
+    def save_etf_t_alerts(self, alerts: list[EtfTAlert]) -> None:
+        if not alerts:
+            return
+        now = int(time.time())
+        rows = [(a.alert_id, now, a.code, a.severity, a.model_dump_json()) for a in alerts]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO etf_t_alerts (alert_id, created_at, code, severity, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def list_etf_t_alerts(self, limit: int = 50) -> list[EtfTAlert]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM etf_t_alerts ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[EtfTAlert] = []
+            for r in rows:
+                try:
+                    out.append(EtfTAlert.model_validate_json(r["payload_json"]))
+                except Exception:
+                    continue
+            return out
+
+    def clear_etf_t_alerts(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM etf_t_alerts")
+
+    def save_etf_t_trade(self, trade: EtfTTradeRecord) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO etf_t_trades (
+                    trade_id, trade_date, code, created_at, net_profit_yuan, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (trade.trade_id, trade.trade_date, trade.code, now, trade.net_profit_yuan, trade.model_dump_json()),
+            )
+
+    def list_etf_t_trades(self, limit: int = 100) -> list[EtfTTradeRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM etf_t_trades ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[EtfTTradeRecord] = []
+            for r in rows:
+                try:
+                    out.append(EtfTTradeRecord.model_validate_json(r["payload_json"]))
+                except Exception:
+                    continue
+            return out
+
+    def remove_etf_t_trade(self, trade_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM etf_t_trades WHERE trade_id = ?", (trade_id,))
+            return cur.rowcount > 0
+
+    def clear_etf_t_trades(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM etf_t_trades")

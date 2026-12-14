@@ -205,6 +205,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_team.add_argument("--no-save", action="store_true", help="不写入本地 SQLite 历史存档")
     p_team.set_defaults(func=cmd_team)
 
+    p_etft = sub.add_parser("etf-t", help="ETF 日内做T实时跟踪与时机提醒（支持自选添加、正T/反T信号与 Webhook 推送）")
+    p_etft.add_argument("--add", default=None, help="添加自选做T ETF 代码（6位，逗号分隔，如 512480,588000,513180）")
+    p_etft.add_argument("--remove", default=None, help="移出做T ETF 代码（逗号分隔）")
+    p_etft.add_argument("--import-watch", action="store_true", help="从「ETF 波段自选」池一键导入到做T跟踪池")
+    p_etft.add_argument("--interval", type=int, default=10, help="自动刷新间隔秒数（默认 10 秒）")
+    p_etft.add_argument("--once", action="store_true", help="仅刷新一次并退出")
+    p_etft.add_argument("--simulate", action="store_true", help="演练模拟模式（休市时段也可体验正T低吸/反T高抛提醒）")
+    p_etft.add_argument("--mock", action="store_true", help="使用离线模拟 ETF 行情")
+    p_etft.add_argument("--notify", action="store_true", help="触发做T时机时实时推送至飞书/钉钉/企微 Webhook")
+    p_etft.set_defaults(func=cmd_etf_t)
+
     return parser
 
 
@@ -373,6 +384,93 @@ def cmd_etf(args: argparse.Namespace) -> int:
         html_path = save_etf_html_report(report, reports_dir)
         print(f"ETF Markdown 日报已导出: {md_path}")
         print(f"ETF HTML 独立报告已导出: {html_path}")
+    return 0
+
+
+def cmd_etf_t(args: argparse.Namespace) -> int:
+    import re
+    import time
+
+    from ashare_hunter.etf.provider import LiveEtfDataProvider, MockEtfDataProvider
+    from ashare_hunter.etf_t.engine import EtfTMonitorService, build_etf_t_watch_item
+
+    cfg = load_config(args.config)
+    db = HunterDatabase(cfg.resolve_path(cfg.app.db_path))
+    provider = (
+        MockEtfDataProvider()
+        if args.mock
+        else LiveEtfDataProvider(db=db, max_workers=min(cfg.app.max_workers, 12), timeout=cfg.app.request_timeout_sec)
+    )
+
+    if getattr(args, "add", None):
+        for raw in re.split(r"[,，;；\s]+", str(args.add)):
+            if not raw.strip():
+                continue
+            try:
+                it = build_etf_t_watch_item(raw.strip(), provider=provider)
+                db.upsert_etf_t_watch_items([it], replace_all=False)
+                t_badge = "T+0回转" if it.t0_eligible else "T+1需底仓"
+                print(f"已添加自选做T ETF: {it.name}({it.code}) [{t_badge}] 14日ATR={it.atr14_pct:.2f}%")
+            except Exception as exc:
+                print(f"添加 {raw} 失败: {exc}")
+
+    if getattr(args, "remove", None):
+        for raw in re.split(r"[,，;；\s]+", str(args.remove)):
+            code = re.sub(r"[^0-9]", "", raw)[-6:]
+            if len(code) == 6:
+                db.remove_etf_t_watch_item(code)
+                print(f"已移出做T ETF: {code}")
+
+    if getattr(args, "import_watch", False):
+        existing = {x.code for x in db.list_etf_t_watchlist()}
+        for w in db.list_etf_watchlist():
+            if w.code in existing:
+                continue
+            try:
+                it = build_etf_t_watch_item(w.code, provider=provider)
+                db.upsert_etf_t_watch_items([it], replace_all=False)
+                print(f"已从自选导入做T池: {it.name}({it.code})")
+            except Exception as exc:
+                print(f"导入 {w.code} 失败: {exc}")
+
+    svc = EtfTMonitorService(cfg, db=db, etf_provider=provider)
+    step = 1
+    while True:
+        tick = svc.tick(
+            simulate=args.simulate,
+            sim_step=step,
+            source="mock" if args.mock else "live",
+            notify_webhook=args.notify,
+        )
+        st = tick.stats
+        print("=" * 108)
+        print(
+            f"ETF 做T实时跟踪 | {tick.tick_time} | {tick.t_window_label} | "
+            f"跟踪 {st.get('total', 0)} 只 | 正T低吸 {st.get('buy_t', 0)} | 反T高抛 {st.get('sell_t', 0)} | 闭环兑现 {st.get('close_t', 0)}"
+        )
+        print("-" * 108)
+        if not tick.items:
+            print("  当前做T自选池为空，可使用 --add 512480,588000,513180 或 --import-watch 添加 ETF。")
+        for s in tick.items:
+            w = s.watch
+            t_tag = "T+0" if w.t0_eligible else "T+1"
+            leg_tag = f"[{w.active_leg}@{w.active_leg_price:.3f} {s.active_leg_net_pct:+.2f}%]" if w.active_leg and s.active_leg_net_pct is not None else ""
+            print(
+                f"  [{s.action_verb:<4}] {w.name[:10]:<10}({w.code}·{t_tag}) {leg_tag} "
+                f"现价 {s.price:>6.3f}({s.pct_chg:+6.2f}%) 均价 {s.live_vwap:>6.3f}({s.vwap_diff_pct:+5.2f}%) "
+                f"RSI6 {s.intraday_rsi6:>4.0f} 布林 {s.intraday_boll_pos_pct:>4.0f}% | {s.single_side_regime}"
+            )
+            print(f"      -> {s.guidance}")
+        if tick.new_alerts:
+            print("-" * 108)
+            print("★ 新触发做T时机提醒:")
+            for a in tick.new_alerts:
+                print(f"  [{a.timestamp}] {a.title}: {a.message}")
+        print("=" * 108)
+        if args.once:
+            break
+        step += 1
+        time.sleep(max(3, args.interval))
     return 0
 
 

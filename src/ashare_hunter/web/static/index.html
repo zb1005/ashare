@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · 国家队动向终端</title>
-  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、国家队控盘宽基 ETF 动向追踪" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261209v20" />
+  <title>A股科技龙头 · 盘中盯盘 · ETF 波段 · ETF 做T · 国家队动向终端</title>
+  <meta name="description" content="A股午盘(11:30)与收盘(15:00)科技主线龙头扫描、盘中实时盯盘与即时操作指导、全市场规模第一与自选 ETF 双信号波段、ETF 日内做T实时跟踪与时机提醒、国家队控盘宽基 ETF 动向追踪" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261214v21" />
 </head>
 <body>
   <div class="app-shell">
@@ -15,8 +15,8 @@
         <div class="brand-group">
           <div class="brand-mark" aria-hidden="true">龙</div>
           <div>
-            <h1 class="brand-title">A股龙头 · 盯盘 · ETF · 国家队</h1>
-            <p class="brand-sub" id="brand-subtitle">竞价/午盘/尾盘T+1/收盘选龙 → 盘中实时盯盘(含自选) → 规模第一/自选 ETF → 国家队宽基动向</p>
+            <h1 class="brand-title">A股龙头 · 盯盘 · ETF波段/做T · 国家队</h1>
+            <p class="brand-sub" id="brand-subtitle">选龙复盘 → 盘中盯盘 → ETF 波段自选 → ETF 日内做T实时提醒 → 国家队宽基动向</p>
           </div>
         </div>
 
@@ -24,6 +24,7 @@
           <button id="btn-mode-stock" class="mode-btn active" data-mode="stock" role="tab" type="button">个股科技龙头</button>
           <button id="btn-mode-monitor" class="mode-btn" data-mode="monitor" role="tab" type="button">盘中实时盯盘 <span id="nav-mon-badge" class="nav-badge hidden">0</span></button>
           <button id="btn-mode-etf" class="mode-btn" data-mode="etf" role="tab" type="button">ETF 波段自选</button>
+          <button id="btn-mode-etft" class="mode-btn" data-mode="etft" role="tab" type="button">ETF 做T跟踪 <span id="nav-etft-badge" class="nav-badge hidden">0</span></button>
           <button id="btn-mode-team" class="mode-btn" data-mode="team" role="tab" type="button">国家队动向</button>
         </nav>
       </div>
@@ -96,6 +97,30 @@
           <button id="btn-etf-export-md" class="btn-ghost" type="button" disabled>导出 MD</button>
           <button id="btn-etf-export-html" class="btn-ghost" type="button" disabled>独立报告</button>
         </div>
+      </div>
+
+      <!-- ETF Intraday 做T Controls -->
+      <div id="etft-controls" class="controls-group hidden">
+        <select id="etft-source-select" class="ctrl-select" aria-label="ETF 做T 数据源">
+          <option value="live" selected>实盘实时行情</option>
+          <option value="mock">离线模拟数据</option>
+        </select>
+
+        <select id="etft-interval-select" class="ctrl-select" aria-label="刷新频率">
+          <option value="5">每 5 秒盯T</option>
+          <option value="10" selected>每 10 秒盯T</option>
+          <option value="15">每 15 秒盯T</option>
+          <option value="30">每 30 秒盯T</option>
+          <option value="0">仅手动刷新</option>
+        </select>
+
+        <button id="btn-etft-toggle" class="btn-primary" type="button">开始自动盯T</button>
+        <button id="btn-etft-refresh" class="btn-ghost" type="button">立即刷新</button>
+        <button id="btn-etft-sim" class="btn-ghost" type="button" title="休市时段可逐步演练：急跌企稳正T低吸 → 冲高滞涨兑现/反T高抛 → 午后回踩背离 → 14:48尾盘平T">演练模拟</button>
+
+        <label class="chk-pill"><input id="chk-etft-sound" type="checkbox" checked /><span>声音提醒</span></label>
+        <label class="chk-pill" title="触发正T/反T/闭环时弹出浏览器系统桌面通知"><input id="chk-etft-desktop" type="checkbox" /><span>桌面通知</span></label>
+        <label class="chk-pill" title="触发做T时机时推送至已配置的飞书/钉钉/企微 Webhook"><input id="chk-etft-webhook" type="checkbox" /><span>推Webhook</span></label>
       </div>
 
       <!-- National Team Controls -->
@@ -483,6 +508,109 @@
       </main>
     </div>
 
+    <!-- ==================== VIEW 3.5: ETF INTRADAY T+0 / SWING-T TRACKER ==================== -->
+    <div id="etft-view" class="hidden">
+      <section id="etft-index-ribbon" class="index-ribbon" aria-label="ETF 做T 时段与指数状态">
+        <div class="index-placeholder">添加自选 ETF 代码或点击下方热门做T标的，即可启动分时均线 + 布林带 + RSI 拐点 + IOPV 折溢价实时做T时机提醒</div>
+      </section>
+
+      <main class="main-content">
+        <!-- Row 1: Real-Time Doing-T KPIs & Presets + Live Alert Stream -->
+        <section class="overview-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>ETF 做T 实时态势 &amp; 今日战绩</h2>
+              <span id="etft-meta-stamp" class="meta-stamp">--</span>
+            </div>
+            <div id="etft-status-kpis" class="etf-kpis kpis-6" style="margin-bottom:10px;">
+              <div class="kpi-cell"><label>正T低吸</label><strong class="num up">0</strong></div>
+              <div class="kpi-cell"><label>反T高抛</label><strong class="num" style="color:var(--cyan);">0</strong></div>
+              <div class="kpi-cell"><label>待平T闭环</label><strong class="num" style="color:var(--amber);">0</strong></div>
+              <div class="kpi-cell"><label>准备预警</label><strong class="num">0</strong></div>
+              <div class="kpi-cell"><label>今日做T</label><strong class="num">0 笔</strong></div>
+              <div class="kpi-cell"><label>今日净赚</label><strong class="num flat">0.0元</strong></div>
+            </div>
+            <div class="etft-presets-wrap">
+              <div class="etft-presets-head">
+                <span class="meta-stamp">⚡ 热门高波/T+0 做T标的（点击一键加入）：</span>
+                <button id="btn-etft-import-watch" class="link-btn" type="button" title="将「ETF 波段自选」中已收藏的自选 ETF 一键导入做T跟踪池">从「ETF自选池」导入</button>
+              </div>
+              <div id="etft-presets-bar" class="etft-presets-bar"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>盘中做T即时时机提醒流（低吸 / 高抛 / 闭环 / 尾盘平T）</h2>
+              <button id="btn-etft-clear-alerts" class="link-btn" type="button">清空记录</button>
+            </div>
+            <div id="etft-alerts-feed" class="alerts-feed">
+              <div class="empty-inline">开启自动盯T或点击「演练模拟」后，正T低吸拐点、反T高抛滞涨、闭环兑现与 14:45 尾盘平T将在此实时弹出并响铃提醒。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Row 2: Main ETF 做T Workspace (Watchlist Add Bar + Battle Cards + Ledger) -->
+        <section class="panel" style="padding:16px 18px;">
+          <div class="workspace-toolbar" style="padding:0 0 12px;border-bottom:1px solid var(--border);margin-bottom:12px;">
+            <nav class="tab-strip" role="tablist" aria-label="ETF 做T 子视图切换">
+              <button class="etft-subtab-btn active" data-etft-tab="cards" role="tab" type="button">
+                实时做T盯盘面板 <span id="etft-cnt-cards" class="tab-cnt">0</span>
+              </button>
+              <button class="etft-subtab-btn" data-etft-tab="ledger" role="tab" type="button">
+                做T战绩与成本摊薄账本 <span id="etft-cnt-ledger" class="tab-cnt">0</span>
+              </button>
+            </nav>
+
+            <div class="filter-tools">
+              <select id="etft-filter-signal" class="ctrl-select compact" aria-label="按做T信号筛选">
+                <option value="all">全部自选 ETF</option>
+                <option value="triggered">仅看触发低吸 / 高抛 / 闭环</option>
+                <option value="open_leg">仅看进行中 T 单（待闭环）</option>
+                <option value="prepare">仅看接近触发区（准备预警）</option>
+                <option value="t0">仅看真 T+0 回转 ETF</option>
+              </select>
+              <button id="btn-etft-clear-list" class="btn-ghost" type="button">清空做T池</button>
+            </div>
+          </div>
+
+          <!-- Custom Self-Selected ETF Quick-Add Bar -->
+          <div class="etf-watch-bar" style="margin-bottom:14px;border-radius:8px;border:1px solid var(--border);">
+            <form id="etft-add-form" class="etf-watch-form" style="flex-wrap:wrap;gap:8px;">
+              <span class="etf-watch-bar-title">⚡ 自选添加做T ETF</span>
+              <input id="etft-add-code" class="search-input" style="width:185px;" type="text" placeholder="6位代码（支持逗号批量）" autocomplete="off" />
+              <select id="etft-add-mode" class="ctrl-select compact" aria-label="做T方向">
+                <option value="both" selected>双向做T（正T+反T）</option>
+                <option value="positive">仅正T（先低吸后高抛）</option>
+                <option value="reverse">仅反T（先高抛后接回）</option>
+              </select>
+              <select id="etft-add-sens" class="ctrl-select compact" aria-label="触发灵敏度">
+                <option value="balanced" selected>灵敏度：均衡（推荐）</option>
+                <option value="aggressive">灵敏度：激进（高频）</option>
+                <option value="conservative">灵敏度：稳健（高确定性）</option>
+              </select>
+              <input id="etft-add-base-shares" class="search-input num" style="width:108px;" type="number" step="100" min="0" placeholder="底仓股数(选填)" />
+              <input id="etft-add-base-cost" class="search-input num" style="width:108px;" type="number" step="0.001" min="0" placeholder="底仓成本(3位)" />
+              <input id="etft-add-lot" class="search-input num" style="width:105px;" type="number" step="100" min="100" placeholder="单笔T股数(1000)" />
+              <button id="btn-etft-add-submit" class="btn-ghost accent" type="submit">+ 加入自选做T</button>
+            </form>
+            <span class="meta-stamp">自动识别 T+0 跨境/黄金 vs T+1 股票ETF，按 14 日 ATR 动态校准分时均线与布林带阈值（ETF 免印花税，默认万1佣金）</span>
+          </div>
+
+          <!-- Sub-view 1: Live 做T Cards -->
+          <div id="etft-cards-grid" class="mon-cards-grid">
+            <div class="empty-state" style="grid-column:1/-1;">
+              <p class="empty-title">当前 ETF 做T 自选池为空</p>
+              <p class="empty-desc">可在上方输入任意 6 位 ETF 代码（如 512480, 588000, 513180, 518880）加入做T跟踪，或点击上方「热门做T标的」一键体验实时分时做T提醒。</p>
+            </div>
+          </div>
+
+          <!-- Sub-view 2: Completed 做T Trade Ledger -->
+          <div id="etft-ledger-view" class="hidden"></div>
+        </section>
+      </main>
+    </div>
+
     <!-- ==================== VIEW 4: NATIONAL TEAM ETF TRACKER ==================== -->
     <div id="team-view" class="hidden">
       <main class="main-content">
@@ -647,9 +775,10 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261209v20"></script>
-  <script src="/static/etf.js?v=20261209v20"></script>
-  <script src="/static/national_team.js?v=20261209v20"></script>
-  <script src="/static/monitor.js?v=20261209v20"></script>
+  <script src="/static/app.js?v=20261214v21"></script>
+  <script src="/static/etf.js?v=20261214v21"></script>
+  <script src="/static/etf_t.js?v=20261214v21"></script>
+  <script src="/static/national_team.js?v=20261214v21"></script>
+  <script src="/static/monitor.js?v=20261214v21"></script>
 </body>
 </html>

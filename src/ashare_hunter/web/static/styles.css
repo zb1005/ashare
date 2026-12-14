@@ -2821,4 +2821,304 @@ html, body {
   color: #99f6e4;
 }
 
+/* ============================================================================
+   ETF Intraday 做T (T+0 / Swing-T) Real-Time Tracker Styles
+   ============================================================================ */
+.etft-subtab-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.etft-subtab-btn:hover {
+  color: var(--text);
+  background: var(--surface-elevated);
+}
+
+.etft-subtab-btn.active {
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
+.etft-presets-wrap {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.etft-presets-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.etft-presets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.etft-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.etft-preset-chip:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.etft-preset-chip.added {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.etft-preset-chip .t0-mini {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+
+.etft-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.etft-pill.t0 {
+  background: rgba(56, 189, 248, 0.20);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.etft-pill.t1 {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid var(--border);
+}
+
+.etft-pill.regime-ok {
+  background: rgba(34, 197, 94, 0.14);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.32);
+}
+
+.etft-pill.regime-up {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.42);
+}
+
+.etft-pill.regime-down {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.etft-pill.div {
+  background: rgba(168, 85, 247, 0.22);
+  color: #e9d5ff;
+  border: 1px solid rgba(168, 85, 247, 0.48);
+}
+
+.etft-pill.pos {
+  background: rgba(56, 189, 248, 0.12);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.etft-verb-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 4px;
+  letter-spacing: 0.3px;
+}
+
+.etft-verb-badge.buy {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fecaca;
+  border: 1px solid rgba(239, 68, 68, 0.65);
+}
+
+.etft-verb-badge.sell {
+  background: rgba(56, 189, 248, 0.24);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.62);
+}
+
+.etft-verb-badge.close {
+  background: rgba(245, 158, 11, 0.30);
+  color: #fef08a;
+  border: 1px solid rgba(245, 158, 11, 0.72);
+}
+
+.etft-verb-badge.prep {
+  background: rgba(234, 179, 8, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(234, 179, 8, 0.45);
+}
+
+.etft-verb-badge.risk {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fed7aa;
+  border: 1px solid rgba(249, 115, 22, 0.55);
+}
+
+.etft-verb-badge.wait {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid var(--border);
+}
+
+.mon-signal-pill.etft-sig-pill-buy {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+}
+
+.mon-signal-pill.etft-sig-pill-sell {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+
+.mon-signal-pill.etft-sig-pill-close {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+
+.mon-signal-pill.etft-sig-pill-prep {
+  background: rgba(234, 179, 8, 0.12);
+  color: #fcd34d;
+  border: 1px solid rgba(234, 179, 8, 0.32);
+}
+
+.mon-signal-pill.etft-sig-pill-risk,
+.mon-signal-pill.etft-sig-pill-wait {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.mon-card.etft-sig-buy {
+  border-color: rgba(239, 68, 68, 0.68);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18);
+}
+
+.mon-card.etft-sig-sell {
+  border-color: rgba(56, 189, 248, 0.68);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.18);
+}
+
+.mon-card.etft-sig-close {
+  border-color: rgba(245, 158, 11, 0.78);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.24);
+}
+
+.mon-card.etft-sig-prep {
+  border-color: rgba(234, 179, 8, 0.45);
+}
+
+.etft-active-leg {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.09);
+  font-size: 12px;
+}
+
+.etft-active-leg.long {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.etft-active-leg-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.etft-ladder-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ladder-cell {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 6px;
+  text-align: center;
+}
+
+.ladder-cell label {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ladder-cell strong {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ladder-cell.buy strong { color: #4ade80; }
+.ladder-cell.buy-soft strong { color: #86efac; }
+.ladder-cell.mid strong { color: var(--amber); }
+.ladder-cell.sell-soft strong { color: #fca5a5; }
+.ladder-cell.sell strong { color: #f87171; }
+
+.alert-row.etft-sev-buy {
+  border-left-color: var(--up);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.alert-row.etft-sev-sell {
+  border-left-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.09);
+}
+
+.alert-row.etft-sev-close {
+  border-left-color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.alert-row.etft-sev-warn {
+  border-left-color: #eab308;
+  background: rgba(234, 179, 8, 0.07);
+}
+
 

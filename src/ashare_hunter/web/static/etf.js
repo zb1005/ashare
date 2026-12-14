@@ -234,6 +234,47 @@
     }
   }
 
+  async function sendEtfToEtfT(code, btnEl) {
+    if (!code) return;
+    const origText = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "加入做T中...";
+    }
+    try {
+      const src = els.etfSource ? els.etfSource.value : "live";
+      const resp = await fetch("/api/etf-t/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, source: src }),
+      });
+      if (!resp.ok) {
+        let msg = await resp.text();
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed.detail) msg = parsed.detail;
+        } catch {}
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const d = await resp.json();
+      if (btnEl) {
+        btnEl.textContent = `✓ 已入做T (${d.total})`;
+      }
+      if (typeof window.__refreshEtftBadge === "function") {
+        window.__refreshEtftBadge(d.total);
+      }
+      const item = (d.added || [])[0];
+      const tTag = item?.t0_eligible ? "T+0回转" : "T+1需底仓";
+      setStatus(`已将 ${item?.name || code}(${code} · ${tTag}) 加入「ETF 做T跟踪」，切换至顶部「ETF 做T跟踪」即可实时盯T提醒。`);
+    } catch (err) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText || "⚡ 送入做T";
+      }
+      setStatus(`加入 ETF 做T 失败：${err.message}`, true);
+    }
+  }
+
   function buildDailyChart(series, w = 104, h = 28, showBands = false) {
     if (!series || series.length < 2) {
       return '<span class="flat" style="font-size:11px;">暂无日线</span>';
@@ -491,6 +532,7 @@
 
           <div class="focus-card-actions">
             <button class="btn-ghost btn-focus-etf-detail" data-code="${esc(c.code)}" type="button">8维体检 &amp; AI逻辑</button>
+            <button class="btn-ghost btn-focus-etf-t" data-code="${esc(c.code)}" type="button" style="border-color:rgba(56,189,248,0.45);color:#7dd3fc;">⚡ 送入做T</button>
             <button class="btn-ghost accent btn-focus-etf-monitor" data-code="${esc(c.code)}" type="button">+ 送入盘中盯盘</button>
           </div>
         </article>
@@ -503,6 +545,11 @@
       btn.addEventListener("click", () => {
         const cand = map.get(btn.getAttribute("data-code"));
         if (cand) openEtfDrawer(cand);
+      });
+    });
+    els.etfFocusGrid.querySelectorAll(".btn-focus-etf-t").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendEtfToEtfT(btn.getAttribute("data-code"), btn);
       });
     });
     els.etfFocusGrid.querySelectorAll(".btn-focus-etf-monitor").forEach((btn) => {
@@ -860,6 +907,7 @@
       <span class="etf-verb-pill ${verbPillClass(p.action_verb)}">${esc(p.action_verb || "观望等待")}</span>
       <span class="tier-badge ${tm.cls}">${esc(p.priority_tier || "持有观望")}</span>
       <button id="btn-drawer-etf-star" class="btn-ghost" type="button" style="padding:2px 8px;font-size:12px;">${starred ? "★ 已在自选" : "☆ 加入自选"}</button>
+      <button id="btn-drawer-etf-t" class="btn-ghost" type="button" style="padding:2px 8px;font-size:12px;border-color:rgba(56,189,248,0.45);color:#7dd3fc;">⚡ 送入做T</button>
       <button id="btn-drawer-etf-monitor" class="btn-ghost accent" type="button" style="padding:2px 8px;font-size:12px;">+ 送入盘中盯盘</button>
     `;
     els.drawerSubtitle.textContent = `${c.category} · ${c.is_custom_only ? "个人自选标的" : `规模第1/${c.peer_count}只`} (${Number(c.scale_yi).toFixed(1)}亿) · 现价 ${Number(c.price).toFixed(3)} (${fmtSigned(c.pct_chg)}) · 合规分 ${Number(p.win_rate_score ?? 65).toFixed(0)}`;
@@ -871,6 +919,10 @@
         const nowStar = etfState.watchlistCodes.has(c.code);
         drawerStarBtn.textContent = nowStar ? "★ 已在自选" : "☆ 加入自选";
       });
+    }
+    const drawerEtftBtn = document.getElementById("btn-drawer-etf-t");
+    if (drawerEtftBtn) {
+      drawerEtftBtn.addEventListener("click", () => sendEtfToEtfT(c.code, drawerEtftBtn));
     }
     const drawerMonBtn = document.getElementById("btn-drawer-etf-monitor");
     if (drawerMonBtn) {
